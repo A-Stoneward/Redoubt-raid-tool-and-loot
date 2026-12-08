@@ -1,0 +1,283 @@
+local addon,A=...
+A.version='0.8.2'
+-- Legacy schema marker; season changes are handled separately by OpenSeason.
+A.dataResetId='fresh-start-0.3.1'
+-- Forever launch tier. Names come from the beta Legacy Challenges.
+A.Instances={
+    {name='Hyjal Summit',size=20,bosses={'Bandalar','Ancient of Decay','Time-Lost Battalion','Sylvestris Dusksong','Old Gloomlurker','Gharalis the Abyssal','Kathris the Haunted','Anara Chillwind','Elder Minderel','Tracker Stillwind','Council of Thorns','Nythus the Dreambound','The Wild King'}},
+    {name="Onyxia's Lair",size=40,bosses={'Onyxia'}},
+    {name='Barrow Deeps',size=10,bosses={'Chillhowl','Elder Tangleclaw','Khalith the Dreadspinner','Well of Sorrow','Amethrax',"Del'lynar Songwood",'Ravus and Darlissa','Sonya Darkhallow'}},
+    {name='UBRS',size=10,bosses={'Pyroguard Emberseer','Solakar Flamewreath','Jed Runewatcher','Goraluk Anvilcrack','Warchief Rend Blackhand','Gyth','The Beast','Lord Valthalak','General Drakkisath'}},
+}
+
+A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD
+/rr                 open / close
+/rr rm              toggle the independent Raid Monitor
+/rr mains           compare Mains with one online guild member
+/rr historysync     full history sync with online addon users
+/rr historysync status / cancel     show progress / stop your full sync
+
+/rr Main +20 ep Reason
+/rr Main -10 gp Correction reason
+/rr Main wiped      Wipe penalty (Settings) / wipnul celý raid
+/rr decay           between raids: reduce every Main's EP and GP by 20%; GP minimum 50
+/rr boss Bandalar
+
+Use the mouse wheel to scroll lists.
+History groups expand in place; multiple raids can stay open. Search finds matching groups and events.
+Outside-raid changes are grouped between raid sessions. History has a scrollbar and alternating rows.
+Raid Monitor closes only with /rr rm or its Raid Control button; Escape leaves it open.
+Raid Monitor: drag either heading to move; drag the bottom-left corner to scale; /rr rm works with the main window closed.
+It shows healer mana and every druid's Rebirth. Only raiders assigned the HEALER role are included in mana monitoring.
+Remote Rebirth status needs Redoubt Raid Tool 0.3.35+ on each druid. Unknown is never assumed Ready.
+Click a boss in Boss Progress to open the Boss Kill assessment; the Raid Control button is now Raid Monitor.
+Drag the bottom-right corner to resize. Click the minimap icon to open / close.
+Command bar: Enter or Run executes; arrow opens recent commands.
+Use /rr, /redoubt, /redoubtraid, or enter the command without a prefix.
+
+Raid members register automatically using officer-confirmed Main identities.
+Officers read the entire Officer Note as the Main. All guild members can relay confirmed identities.
+New players start at EP 0 / GP 50; GP cannot fall below 50.
+Missing notes wait for guild data; no player is guessed.
+All characters of a player share points. Guild groups each Main with their character class icons.
+Main points command: /rr Main +/-number ep/gp reason (sign and reason required).
+Default Boss EP on Confirm: kill +5, top damage +1, death -1, major fuckup -5.
+Special assignments: +1 / +2 / +3 EP. Checked categories stack, once per Main per boss.
+Settings: edit each Boss Kill EP value and item-slot GP factor, then Save settings.
+GP = round(100 x 1.03^(item level - reference item level) x slot factor x quality factor).
+Reference item level starts at 100 and can be edited. Poor through rare cost 0, epic x1, legendary x3.
+Award History shows each recorded drop and its outcome. After bidding closes, confirm the winner or record Disenchant / Guild Bank for an item without bidders.
+Settings affect new awards only. They are saved per profile and included in Export / Import.
+/rr Main wiped: configurable in EP values (default -10 EP), with reason "wipnul celý raid". EP minimum remains 0.
+Use the shared Main account name, not an alt's character name. Names may contain spaces.
+Main lookup and EP/GP ignore letter case. Changes are recorded once for the shared account.
+Guild rank comes from the current guild roster. Browsing Guild never changes balances.
+Prio = EP / GP, with a minimum of 50 GP.
+Decay applies once per shared account, including offline players. Fractional points are retained.
+Existing rank priorities are retained, then Prio, then character name.
+Confirmed attendance awards 10 EP per Main once per raid. Only Guild Master, Officer and Officer Alt can change EP/GP.
+Loot sessions: Ctrl+Shift+Left Click a bag item. Settings controls bidding time (5-300 seconds; default 15). The ML counts down the last 5 seconds in group chat. The announcement includes the GP price.
+Raid / Active Loot Session shows competitions from this raid only. Type + or - in raid/party chat.
+After End Raid, click an awarded item in Award History to see its session, bidders and winner.
+The timer announces bidding closed. The ML can select a bidder or another eligible raider. Confirm announces the winner and charges GP once.
+Cancel, Reassign and Undo GP are available to the session owner in the tab.
+Break Time opens a minute picker and sends a raid warning when permitted.
+Guild history merges at login, broadcasts each change and checks once per minute (0.5.20+).
+All guild ranks can relay verified entries. Only Guild Master / Officer / Officer Alt can create changes.
+Guild main ranks: Newbie, Member, Raider, Core Raider, Carry, Officer, Guild Master.
+Alt and Officer Alt are always alternate characters.
+Export generates a complete guild backup, including balances and all history.
+Copy it into BackupTool.html to save a TXT file outside WoW.
+Import: open TXT in BackupTool.html, copy into Import, then review and confirm.
+Restore replaces the current profile; it never replays EP/GP awards.]]
+function A.Print(s) DEFAULT_CHAT_FRAME:AddMessage('|cffff5555Redoubt:|r '..tostring(s)) end
+function A.Data() return A.db.profiles[A.db.profile] end
+function A.GuildMembers() return A.currentGuildMembers or A.Data().guildSnapshot or {} end
+function A.RestoreBackup(bundle,expectedDatabase,expectedState)
+    if A.Access then A.Access.Require(expectedDatabase) end
+    assert(A.Data()==expectedDatabase and A.Backup.ProfileToken(A.Data())==expectedState,'Data changed while confirming. Review the import again.')
+    -- Validate a private copy completely before the single profile replacement.
+    local stage=A.Model.Copy(bundle);A.Backup.Validate(stage)
+    A.Model.EnsureMinimumGP(stage.database,A.Compat.Actor(),A.Compat.Now())
+    stage.database.guildSnapshot=A.Model.Copy(stage.guild)
+    -- Ignore transport metadata in imported files. Only an explicit live officer
+    -- restore creates a new journal transaction; server-confirmed trust stays local.
+    if A.Sync then A.Sync.PrepareRestore(expectedDatabase,stage.database)else stage.database.guildSync=nil end
+    A.db.preImportBackup={profile=A.db.profile,database=A.Model.Copy(expectedDatabase),guild=A.Model.Copy(A.GuildMembers())}
+    A.db.profiles[A.db.profile]=stage.database
+    if A.Sync then A.Sync.Commit(stage.database) end
+    A.currentGuildMembers=stage.guild;A.currentRaidMembers=nil
+    if A.UI then
+        A.UI.selected=nil;A.UI.offset=0;A.UI.guildOffset=0;A.UI.lootOffset=0;A.UI.historyOffset=0;A.UI.bossOffset=0
+        if A.UI.exportEdit then A.UI.exportEdit:SetText('');A.UI.exportSummary:SetText('State restored. Generate a new backup to export the current data.') end
+    end
+end
+function A.Roster()
+
+    return A.Compat.Roster()
+end
+function A.RaidRoster()
+    return A.Compat.RaidRoster()
+end
+function A.SyncRaid(requestGuild,observeNotes)
+    if requestGuild then A.Compat.RequestGuildRoster() end
+    local guild,complete,observed,online=A.Compat.GuildMembers(requestGuild or observeNotes)
+    if complete and A.Sync then A.Sync.UseRoster(guild) end
+    if observed and A.Sync then A.Sync.PublishNotes(A.Data(),observed,online)
+    elseif complete and (requestGuild or observeNotes) and A.MainDirectory.observed then A.MainDirectory.Observe(A.Data(),nil) end
+    if complete then A.Data().guildSnapshot=A.Model.Copy(guild) end
+    A.currentGuildMembers=complete and guild or A.Data().guildSnapshot or guild
+    local raidRoster=A.RaidRoster()
+    A.currentRaidMembers=A.Model.SyncRaid(A.Data(),raidRoster,guild,A.Compat.Actor(),A.Compat.Now(),complete)
+    return A.currentRaidMembers,guild,raidRoster
+end
+function A.Names()
+    local names={}; for _,r in ipairs(A.SyncRaid(false)) do names[#names+1]=r.character end; return names
+end
+
+function A.Safe(fn)
+    local ok,err=pcall(fn)
+    if not ok then
+        A.Print(err)
+        return false
+    end
+    if A.db and A.db.pendingLocalHistoryClear then return true end -- reload already requested
+    if A.Sync and A.Sync.dirty then A.Sync.Commit(A.Data()) end
+    if A.UI then A.UI.Refresh() end
+    return true
+end
+function A.StartRaid(name)
+    A.Access.RequireRaidControl(A.Data())
+    A.SyncRaid(true)
+    local names=A.Names() -- Resolve before mutating the model.
+    local d=A.Data(); local actor,now=A.Compat.Actor(),A.Compat.Now()
+    local seen={}; for _,n in ipairs(names) do assert(not seen[n],'Duplicitni identita.'); seen[n]=true end
+    A.Model.StartRaid(d,name,actor,now)
+    A.SyncRaid(false)
+    if #names>0 then A.Model.Checkpoint(d,'Start',names,actor,now) end
+end
+-- Reuse the roster collected by SyncRaid; UI navigation does not change membership.
+function A.RefreshClasses(requestGuild)
+    local _,guild,raidRoster=A.SyncRaid(requestGuild~=false,true)
+    local d=A.Data();local index={}
+    local function add(rows)
+        for _,r in ipairs(rows or {}) do
+            local k=A.Compat.NameKey(r.name)
+            if k and A.Compat.ValidClass(r.class) then index[k]=r.class end
+        end
+    end
+    add(guild);add((IsInRaid and IsInRaid()) and raidRoster or A.Roster())
+    for name in pairs(d.characters) do
+        local c=index[A.Compat.NameKey(name)]
+        if c and d.classes[name]~=c then d.classes[name]=c;if A.Sync then A.Sync.Dirty(d) end end
+    end
+end
+local function commandGuild()
+
+    -- Use current guild membership with the officer-maintained identity directory.
+    A.Compat.RequestGuildRoster()
+    local guild=A.Compat.GuildMembers() -- MainPoints takes an optional loot undo after this argument.
+    return guild
+end
+function A.Command(raw)
+    if not A.db then A.Print('Databaze neni inicializovana.'); return false end
+    if not raw or not raw:match('%S') then A.UI.Toggle(); return end
+    local cmd,rest=raw:match('^%s*(%S+)%s*(.-)%s*$'); cmd=cmd:lower()
+    if cmd=='historysync' and rest=='status' then
+        A.Print(A.HistorySync.run and A.SyncDebug.Brief(A.HistorySync.run) or A.HistorySync.last or 'No history sync running.');return true,true
+    elseif cmd=='historysync' and rest=='cancel' then
+        A.Print(A.HistorySync.StopFull('cancelled locally'));return true,true
+    end
+    local handlesOwnConfirmation=false
+    local ok=A.Safe(function()
+        local d=A.Data(); local M=A.Model; local actor,stamp=A.Compat.Actor(),A.Compat.Now()
+        local main,amount,currency,reason=raw:match('^%s*(.-)%s+([+-]%d+%.?%d*)%s+(%a+)%s+(.-)%s*$')
+        if main then
+            if A.Sync then A.Sync.Flush() end
+            M.MainPoints(d,main,currency:lower(),amount,reason,actor,stamp,commandGuild())
+            handlesOwnConfirmation=true -- suppress the command bar's duplicate success echo
+
+            return
+        end
+        local wipedMain,action=raw:match('^%s*(.-)%s+(%a+)%s*$')
+        if wipedMain and action:lower()=='wiped' then
+            if A.Sync then A.Sync.Flush() end
+            M.MainPoints(d,wipedMain,'ep',A.Rules.WipeEP(d),'wipnul celý raid',actor,stamp,commandGuild())
+            handlesOwnConfirmation=true
+
+            return
+        end
+        if cmd=='decay' then
+            assert(rest=='','Pouzij /rr decay bez dalsich parametru.')
+            M.Decay(d,actor,stamp);return
+        elseif cmd=='rm' then A.Print(A.UI.ToggleMonitor() and 'Raid Monitor zapnut' or 'Raid Monitor vypnut');return
+        elseif cmd=='mains' and rest=='' then A.Print(A.Sync.RefreshMains());return
+        elseif cmd=='historysync' and rest=='' then A.Print(A.Sync.RefreshHistory());return
+        elseif cmd=='boss' then
+            A.Access.RequireRaidControl(d)
+            A.SyncRaid(false)
+            local assessments={};for _,member in ipairs(A.currentRaidMembers or {}) do assessments[#assessments+1]={character=member.character,bossKill=true} end
+            A.BossChat.Confirm(d,rest,actor,stamp,assessments);handlesOwnConfirmation=true;return
+        else error('Format: /rr Main +10 ep duvod nebo /rr Main -5 gp duvod. Napoveda je v Settings.') end
+    end)
+    return ok,handlesOwnConfirmation
+end
+local frame=CreateFrame('Frame'); A.eventFrame=frame
+local rosterQueued,wantGuild=false,false
+local function refreshRoster()
+    local request=wantGuild;rosterQueued=false;wantGuild=false
+    A.Safe(function() A.RefreshClasses(request) end)
+end
+local function scheduleRoster(request)
+    wantGuild=wantGuild or request
+    if rosterQueued then return end
+    rosterQueued=true
+    if C_Timer and C_Timer.After then C_Timer.After(.12,refreshRoster)
+    else
+        local elapsed=0
+        frame:SetScript('OnUpdate',function(self,dt)
+            elapsed=elapsed+dt;if elapsed>=.12 then self:SetScript('OnUpdate',nil);refreshRoster() end
+        end)
+    end
+end
+frame:RegisterEvent('ADDON_LOADED')
+frame:SetScript('OnEvent',function(_,event,name,success)
+    if event=='ADDON_LOADED' then
+        if name~=addon then return end
+        SLASH_REDOUBTRAID1='/rr'; SLASH_REDOUBTRAID2='/redoubtraid'; SLASH_REDOUBTRAID3='/redoubt'; SlashCmdList.REDOUBTRAID=A.Command
+        local ok,err=pcall(function()
+            A.didReset=false
+            if not RedoubtRaidDB or (RedoubtRaidDB.schema~=2 and RedoubtRaidDB.season==nil and RedoubtRaidDB.dataResetId~=A.dataResetId) then
+                local ui=RedoubtRaidDB and type(RedoubtRaidDB.ui)=='table' and A.Model.Copy(RedoubtRaidDB.ui) or {scale=1}
+                RedoubtRaidDB={schema=2,dataResetId=A.dataResetId,profile='Redoubt',profiles={Redoubt=A.Model.New()},ui=ui}
+                A.didReset=true
+            end
+            RedoubtRaidDB_Pre02=nil
+            assert(RedoubtRaidDB.schema==2,'Nepodporovana verze databaze.')
+            A.Model.OpenSeason(RedoubtRaidDB);RedoubtRaidDB.dataResetId=A.dataResetId
+            A.db=RedoubtRaidDB; A.db.ui=A.db.ui or {scale=1}
+            A.db.ui.demoSize=nil;A.db.ui.demoGuildSetup=nil -- discard obsolete local preferences
+            A.db.ui.customClassIcons=nil; A.db.ui.bundledClassIcons=nil
+            assert(A.db.profiles and A.db.profiles[A.db.profile],'Chybi aktivni databaze.')
+            if A.LocalHistory.ApplyRequested(A.db) then
+                A.Print('Local history cleared. Guild copies are unchanged. Use Full history sync to recover records, or sync at your next login.')
+            end
+            for _,profile in pairs(A.db.profiles) do
+                A.Model.RepairRaidEnds(profile)
+                if profile.rules then A.Rules.Validate(profile.rules) end
+            end
+        end)
+        if not ok then A.db=nil; A.Print(err); return end
+        if A.UI and A.UI.CreateMinimapButton then A.UI.CreateMinimapButton() end
+        if A.Monitor then A.Monitor.Init() end
+        if A.Buffs then A.Buffs.Init() end
+        if A.Loot then A.Loot.Init() end
+        if A.Sync then A.Sync.Init() end
+        if A.Drops then A.Drops.Init() end
+        if A.Group then A.Group.Init() end
+        frame:RegisterEvent('GROUP_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_ENTERING_WORLD');pcall(frame.RegisterEvent,frame,'PARTY_LEADER_CHANGED')
+        frame:RegisterEvent('GUILD_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_GUILD_UPDATE');frame:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+        frame:UnregisterEvent('ADDON_LOADED')
+        if A.didReset then A.Print('Nova prazdna databaze a historie pripravena. Reset se nebude opakovat.') end
+        A.Print(A.version..' pripraven. /rr')
+    elseif event=='PARTY_LEADER_CHANGED' and A.db then
+        if A.UI then A.UI.Refresh() end
+    elseif event=='GET_ITEM_INFO_RECEIVED' and A.db then
+        if A.UI and A.UI.historyRequests then
+            local item='item:'..tostring(name)
+            if A.UI.historyRequests[item] and success~=false then
+                A.UI.historyRequests[item]=nil
+                if A.UI.frame and A.UI.frame:IsShown() and A.UI.view=='History' then A.UI.RefreshHistory() end
+            end
+        end
+        if success~=false and A.UI and A.UI.frame and A.UI.frame:IsShown() then
+            if A.UI.view=='Loot' then A.UI.RefreshLoot() elseif A.UI.view=='Raid' and A.UI.dropShown then A.UI.RefreshDrop() end
+        end
+    elseif A.db then
+        if event=='PLAYER_ENTERING_WORLD' then A.HistorySync.World(name,success) end
+        -- Roster updates register new identities once; they never award points.
+        local world=event=='PLAYER_ENTERING_WORLD' or event=='PLAYER_GUILD_UPDATE'
+        if world and A.UI and A.UI.CreateMinimapButton then A.UI.CreateMinimapButton() end
+        scheduleRoster(world or event=='GROUP_ROSTER_UPDATE')
+    end
+end)

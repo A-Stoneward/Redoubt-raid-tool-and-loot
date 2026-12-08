@@ -1,0 +1,42 @@
+name: Publish addon release
+on:
+  push:
+    branches: [main]
+    paths: ['dist/*.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the install ZIP and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^## Version: *//p' RedoubtRaidTool/RedoubtRaidTool.toc | tr -d '\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          asset="RedoubtRaidTool-${version}-Forever.zip"
+          (cd dist && sha256sum --strict -c "$asset.sha256")
+          python3 - "dist/$asset" <<'PY'
+          import pathlib, subprocess, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = [i.filename for i in z.infolist() if not i.is_dir()]
+              source = subprocess.check_output(['git', 'ls-files', '-z', 'RedoubtRaidTool/']).decode().split('\0')[:-1]
+              if len(names) != len(set(names)) or set(names) != set(source):
+                  sys.exit('ZIP files differ from committed addon sources')
+              if any(z.read(n) != pathlib.Path(n).read_bytes() for n in names):
+                  sys.exit('ZIP contents differ from committed addon sources')
+          PY
+          tag="v$version"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" "dist/$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Redoubt Raid Tool $version" --notes "For WoW Forever. Extract the RedoubtRaidTool folder into Interface/AddOns."
+          fi
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          cmp "dist/$asset" "$RUNNER_TEMP/$asset"

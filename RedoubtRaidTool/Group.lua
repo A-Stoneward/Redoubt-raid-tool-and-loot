@@ -1,0 +1,851 @@
+local _,A=...
+-- Ephemeral group notices and loot offers. Never writes received data to EP/GP.
+local G={prefix='RRT_G3S'..A.season,queue={},incoming={},seen={},offers={},published=setmetatable({},{__mode='k'}),serial=0,clock=0};A.Group=G
+local C,B=A.Compat,A.Backup
+local function now()return C.Now()end
+local function key(n)return C.NameKey(n)end
+local function plain(s,max)return type(s)=='string' and #s>0 and #s<=(max or 200) and not s:find('[%c|]')end
+local function number(n)return type(n)=='number' and n==n and math.abs(n)<1000000000000 end
+function G.Channel()
+    if IsInRaid and IsInRaid() then return 'RAID' end
+    if IsInGroup and IsInGroup() then return 'PARTY' end
+end
+-- A one-person raid shell still returns IsInRaid() on some Forever builds.
+-- Remember the original group category; an instance party cannot keep a
+-- disbanded home raid alive. Count offline members as present.
+local function safe(fn,...)
+    if fn then local ok,v=pcall(fn,...);if ok and not (issecretvalue and issecretvalue(v)) then return v end end
+end
+local HOME=LE_PARTY_CATEGORY_HOME or 1
+local INSTANCE=LE_PARTY_CATEGORY_INSTANCE or 2
+local function category()
+    if safe(IsInGroup,HOME) or safe(IsInRaid,HOME) then return HOME end
+    if safe(IsInGroup,INSTANCE) or safe(IsInRaid,INSTANCE) then return INSTANCE end
+end
+function G.HasParty(cat)
+    if cat and not (safe(IsInRaid,cat) or safe(IsInGroup,cat)) then return false end
+    if not cat and not G.Channel() then return false end
+    local n=safe(GetNumGroupMembers,cat)
+    if type(n)=='number' then return n>=2 end
+    return (cat and (safe(IsInRaid,cat) or safe(IsInGroup,cat))) or G.Channel()~=nil
+end
+-- Display/transport roster, never used to authorize an EP/GP award.
+local cachedRows,cacheChannel,cacheDB,expires,rosterVersion,completeRows=nil,nil,nil,0,0,false
+local function roster()
+    local ch=G.Channel();local db=A.db and A.Data()
+    if not cachedRows or ch~=cacheChannel or db~=cacheDB or G.clock>=expires then
+        cachedRows=A.Loot.Roster();cacheChannel=ch;cacheDB=db;rosterVersion=rosterVersion+1
+        local n=safe(GetNumGroupMembers)
+        local complete=#cachedRows>0 and (not n or n==#cachedRows)
+        completeRows=complete;expires=G.clock+(complete and 60 or 1)
+    end
+    return cachedRows
+end
+function G.RosterMember(name)
+    if G.Channel() then return C.MatchMember(name,roster()) end
+end
+function G.Member(name)
+    local wanted=key(name);if not wanted or not G.Channel() then return false end
+    return G.RosterMember(name)~=nil
+end
+local function refresh()
+    if A.UI and A.UI.dropShown and A.UI.RefreshDrop then A.UI.RefreshDrop() end
+    if A.UI and A.UI.RefreshLootTab then A.UI.RefreshLootTab() end
+end
+-- Local ledger IDs can coincide across hosts. A run is identified by its
+-- raid-start event, timestamp and the character who started it, never its name.
+local function scope(id,start,owner)
+    local who=C.FullNameKey(owner)
+    if who and id and start then return string.format('%.0f',id)..';'..start..';'..who end
+end
+local function raidScope(d,id)
+    local r=id and d.raids[id]
+    if r then return scope(id,r.start,r.owner or A.Drops.Owner(d,id)) end
+end
+-- One current/last run per character and profile. Never serialize a DB/frame reference.
+local function memory()
+    if not A.db then return end
+    local actor=C.FullNameKey(C.Actor());if not actor or actor=='local' then return end
+    local key=(A.db.profile or '')..':'..actor
+    A.db.groupRuns=A.db.groupRuns or {}
+    return A.db.groupRuns,key
+end
+function G.RunMemory(k,r,id)
+    local store,key=memory();if not store or not k then return end
+    local m=store[key]
+    if (not m or m.scope~=k) and r and id then
+        m={scope=k,id=id,start=r.start,owner=r.owner or A.Drops.Owner(A.Data(),id),name=r.name};store[key]=m
+    end
+    return m and m.scope==k and m or nil
+end
+function G.Started(d,id,r)
+    if not A.db or d~=A.Data() or not G.HasParty() then return end
+    local m=G.RunMemory(raidScope(d,id),r,id);if m then m.grouped=true;m.controller=true;m.category=category() end
+end
+local function lastRun() local t,k=memory();return t and t[k] end
+function G.Detached(d)
+    if not d.activeRaid then return false end
+    local m=lastRun()
+    return m and m.left and m.scope==raidScope(d,d.activeRaid) or false
+end
+function G.Offline(owner)
+    if not owner then return false end
+    local row=C.MatchMember(owner,roster());return row and row.online==false
+end
+-- If the recorded source is offline, elect one online reader to repeat its last
+-- complete copy. Relayed data is display-only, and never an input to GP awards.
+function G.Replica(offline,preferred)
+    if not G.Offline(offline) then return end
+    local best
+    for _,r in ipairs(roster()) do if r.online~=false and C.FullNameKey(r.name)~=C.FullNameKey(offline) then
+        if C.FullNameKey(r.name)==C.FullNameKey(preferred) then return r.name end
+        if not best or C.FullNameKey(r.name)<C.FullNameKey(best) then best=r.name end
+    end end
+    return best
+end
+function G.CurrentScope()
+    local d=A.Data();local id=d.activeRaid;local r=id and d.raids[id]
+    local localScope=r and not r.finish and raidScope(d,id)
+    local owner=localScope and (r.owner or A.Drops.Owner(d,id))
+    local own=owner and C.FullNameKey(owner)==C.FullNameKey(C.Actor())
+    local localGroup=localScope and not G.Detached(d) and not G.closedRaids[localScope] and (own or G.Member(owner))
+    local peer=G.remoteRaid
+    if not peer then
+        local m=lastRun()
+        if m and m.grouped and not m.left and not G.closedRaids[m.scope] and G.Member(m.owner) then
+            peer={db=d,scope=m.scope,id=m.id,start=m.start,owner=m.owner,name=m.name,seen=now()};G.remoteRaid=peer
+        end
+    end
+    if peer and peer.db==d and (now()-peer.seen<=35 or G.Offline(peer.owner)) and G.Member(peer.owner) and not G.closedRaids[peer.scope] then
+        local known=d.raids[peer.id]
+        local newer=localGroup and (peer.start>r.start or (peer.start==r.start and peer.id>id and C.FullNameKey(peer.owner)==C.FullNameKey(owner)))
+        if not (known and known.finish and raidScope(d,peer.id)==peer.scope) and
+            (not localGroup or peer.scope==localScope or (not own and newer)) then return peer.scope end
+    end
+    if localGroup then return localScope end
+end
+G.closedRaids={}
+local function closeScope(k)
+    if not k then return end
+    G.closedRaids[k]=true
+    local m=G.RunMemory(k);if m then m.left=true;m.grouped=nil;m.capture=nil;m.feed=nil;m.offers=nil end
+    if G.remoteRaid and G.remoteRaid.scope==k then G.remoteRaid=nil end
+    for id,o in pairs(G.offers) do if o.scope==k then G.offers[id]=nil end end
+    if G.current and not G.offers[G.current] then G.current=nil end
+end
+function G.Reset()
+    G.fastWait=nil;G.repeatOpen=nil;G.results=nil;G.fastReply=nil
+    G.readyVersion=nil
+    if A.DropWire then A.DropWire.Reset() end
+    G.waitingOffers=nil;G.remoteRaid=nil;G.queue={};G.incoming={};G.offers={};G.published=setmetatable({},{__mode='k'});G.active=nil;G.current=nil;G.peers=nil;G.asked=nil;G.lastReply=nil;G.alerts=nil;G.relayed=nil;refresh()
+end
+function G.Ready()
+    local d=A.db and A.Data();local channel=G.Channel()
+    if d~=G.database then G.closedRaids={} end
+    if d~=G.database or (not channel and G.peers) then G.Reset();G.database=d end
+    if not d or not channel then return false end
+    local rows=roster();if G.peers and G.readyVersion==rosterVersion then return true end
+    local peers={};local shared=not G.peers;local me=key(C.Actor())
+    for _,r in ipairs(rows) do local k=key(r.name);if k and k~=me then peers[k]=true;if G.peers and G.peers[k] then shared=true end end end
+    if completeRows and not shared and (next(peers) or (G.peers and next(G.peers))) then G.Reset() end
+    G.readyVersion=rosterVersion;if completeRows or not G.peers then G.peers=peers end;G.database=d;return true
+end
+local function enqueue(payload,topic)
+    if not G.Ready() or not G.registered then return end
+    G.serial=G.serial+1;payload.season=A.season;payload.v=G.serial;payload.at=now()
+    local raw=B.Encode(payload):gsub('%%','%%25'):gsub('\n','%%0A')
+    if #raw>23040 then return end
+    -- Keep the in-flight transfer intact; replace only unsent snapshots.
+    if topic then for i=#G.queue,1,-1 do if G.queue[i].topic==topic then table.remove(G.queue,i) end end end
+    if #G.queue>=1000 then return end
+    local bundle={raw=raw,id=G.nonce..'-'..G.serial,part=1,total=math.ceil(#raw/180),topic=topic,created=G.clock}
+    if topic then
+        local at=1;local baseTopic=topic:match('^(.*):diff$')
+        if baseTopic then for i,v in ipairs(G.queue) do if v.topic==baseTopic..':full' then at=i+1;break end end end
+        table.insert(G.queue,at,bundle)
+    else G.queue[#G.queue+1]=bundle end
+    return true
+end
+-- Drop packets share the throttled, chunked raid/party transport. They are
+-- presentation data; receiving one must never create a guild transaction.
+function G.SendDropPacket(packet,topic) packet.dv=2;enqueue(packet,topic) end
+-- Guest receipts only affect chat; require the actual raid leader and their
+-- guild writer rank at receipt. Never import another guild's history.
+function G.SendBossGuests(e,guests,env)
+    if not G.Channel() or not G.registered or not A.Access.CanControlRaid(A.Data()) then return end
+    local guild=safe(GetGuildInfo,'player');if not C.Text(guild) then return end
+    enqueue({t='BK3',body={A.season,guild,C.RosterNameKey(e.actor),env.id,e.raid,e.id,e.name,e.time,guests}})
+end
+local function guestLeader(sender,guild)
+
+    local own=C.Text(safe(GetGuildInfo,'player'))
+    if own==guild or (not own and safe(IsInGuild)~=false) then return end
+    for _,unit in ipairs(A.Monitor.Units()) do
+        if safe(UnitIsGroupLeader,unit) and C.RosterNameKey(C.Identity(unit))==sender then
+            local ok,g,r=pcall(GetGuildInfo,unit)
+            return ok and C.Text(g)==guild and C.WriterRank(r)
+        end
+    end
+end
+local function receiveGuest(p,sender)
+    local x=A.HistoryHash;local b=p.body;local who=C.RosterNameKey(sender)
+    if type(b)~='table' or #b~=9 or b[1]~=A.season or not plain(b[2]) or who~=b[3] or not x.ValidHex(b[4],64)
+        or not plain(b[7]) or not number(b[8]) or b[8]<A.Chat.since or math.abs(now()-b[8])>120
+        or type(b[9])~='table' or #b[9]>40 then return end
+    for i=5,6 do local n=b[i];if type(n)~='number' or not(n>=1 and n<=9007199254740991) or n%1~=0 then return end end
+    local me=C.RosterNameKey(C.Actor());local target=false
+    for _,v in ipairs(b[9]) do if not plain(v) then return end;if C.RosterNameKey(v)==me then target=true end end
+    if not target or not guestLeader(who,b[2]) then return end
+    A.BossChat.Guest(b[5],b[6],b[7])
+end
+function G.SayNotice(text,awardID) enqueue({t='N',text=text,awardID=awardID}) end
+function G.OnRecord(d,e)
+    if not A.db or d~=A.Data() or key(e.actor)~=key(C.Actor()) or not G.Ready() then return end
+    if e.kind=='raidStart' then
+        enqueue({t='R',rid=e.id,start=e.time,host=e.actor,name=e.name,open=true},'raid-open')
+    elseif e.kind=='raidEnd' then
+        local raid=d.raids[e.raid];local host=raid.owner or A.Drops.Owner(d,e.raid)
+        closeScope(scope(e.raid,raid.start,host))
+        enqueue({t='R',rid=e.raid,start=raid.start,host=host,open=false})
+        refresh()
+    end
+    if e.kind=='raidStart' or (e.kind=='raidEnd' and not e.departed) then
+        enqueue({t='RN',kind=e.kind,id=e.id,rid=e.raid or e.id,by=e.actorMain or C.CharacterLabel(e.actor)})
+    elseif e.kind=='attendance' then G.SayNotice('On-time Attendance confirmed.')
+    elseif e.kind=='break' then
+        enqueue({t='BR',id=e.id,rid=e.raid,minutes=e.delta,started=e.time})
+    elseif e.kind=='points' and not (e.attendance or e.boss or e.decay or e.undoLoot) and e.delta~=0 then
+        G.SayNotice(A.Chat.PointLine(d,e))
+    end
+end
+function G.ActiveOffer()
+    local k=G.CurrentScope();if not k then return end
+    local best
+    for _,o in pairs(G.offers) do
+        if o.scope==k and o.s=='bidding' and o.e>now() and G.Member(o.owner) and
+            (not best or o.e<best.e or (o.e==best.e and key(o.owner)<key(best.owner))) then best=o end
+    end
+    return best
+end
+local function offerID(s) return key(s.owner)..':loot-'..string.format('%.0f',s.id)..'-'..s.startedAt end
+function G.Snapshot(d,s)
+    local rows=s.finalBids
+    if not rows and s.bidSnapshot then rows=s.bidSnapshot end
+    if not rows then
+        rows={}
+        for name in pairs(s.bids) do rows[#rows+1]={name,d.characters[name] or '—'} end
+        table.sort(rows,function(a,b)return a[1]<b[1]end)
+    end
+    return {id=offerID(s),sid=s.id,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
+        w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),gp=s.eventID and s.gp or nil,owner=s.owner,
+        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices)}
+end
+-- Combine the guild ledger with received bids not yet synchronized to it.
+-- Only index the archive again when its identity, sequence or active raid changes.
+local progress={bidding=1,review=2,pending=2,delivered=3,cancelled=4,disenchanted=4,banked=4,awarded=4,undone=5}
+function G.TabSessions()
+    local d=A.Data();local k=G.CurrentScope()
+    if not k then G.tabIndex=nil;return {},nil end
+    local ix=G.tabIndex
+    if not ix or ix.scope~=k or ix.db~=d or ix.src~=d.lootSessions or ix.seq~=d.nextLootID or ix.raid~=d.activeRaid then
+        ix={scope=k,db=d,src=d.lootSessions,seq=d.nextLootID,raid=d.activeRaid,ids={}};G.tabIndex=ix
+        if d.activeRaid and raidScope(d,d.activeRaid)==k then
+            for _,s in pairs(A.Loot.CurrentSessions(d)) do
+                if s.raid==d.activeRaid then ix.ids[offerID(s)]=s.id end
+            end
+        end
+    end
+    local list={}
+    for id,sid in pairs(ix.ids) do
+        local s=ix.src[sid];local o=G.offers[id]
+        local useWire=o and o.scope==k and o.i==s.item and
+            ((progress[o.s]>progress[s.status]) or (o.s==s.status and (not s.eventID or o.given and not s.deliveredAt)))
+        if useWire and key(s.owner)==key(C.Actor()) and o.s~=s.status then useWire=false end
+        list[#list+1]=useWire and o or G.Snapshot(d,s)
+    end
+    for id,o in pairs(G.offers) do if o.scope==k and not ix.ids[id] then list[#list+1]=o end end
+    table.sort(list,function(a,b)
+        if a.e~=b.e then return a.e>b.e end
+        if a.sid~=b.sid then return a.sid>b.sid end
+        return a.id>b.id
+    end)
+    return list,k
+end
+function G.ManagedSession(o)
+    if not o or not o.sid or not o.scope or o.scope~=G.CurrentScope() or C.FullNameKey(o.owner)~=C.FullNameKey(C.Actor()) then return end
+    local d=A.Data();local s=A.Loot.Sessions(d)[o.sid]
+    if s and s.raid==d.activeRaid and raidScope(d,s.raid)==o.scope and offerID(s)==o.id and s.item==o.i and s.endsAt==o.e then return s end
+end
+function G.OwnSession(o)
+    local s=G.ManagedSession(o)
+    if s and A.Loot.CanConfirm(s) then return s end
+end
+-- Compact live messages bypass queued drop manifests. They only update the
+-- current run's display. GP is applied exclusively by the guild journal.
+local function sendNow(msg)
+    local ch=G.Channel();local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+    if not ch or not send or not G.registered then return false end
+    local ok,v=pcall(send,G.prefix,msg,ch)
+    return ok and not (issecretvalue and issecretvalue(v)) and (v==nil or v==true or v==0)
+end
+local function whole(n)return ('%.0f'):format(n)end
+local function fields(msg)
+    local f={};for a in (msg..'|'):gmatch('([^|]*)|') do f[#f+1]=a end;return f
+end
+function G.SendCorpse(d,id,r,e)
+    if not G.Ready() or not G.registered or not e.sourceGUID then return end
+    local k=G.CurrentScope();if not k then return end
+    local msg=table.concat({'C7',k,whole(id),r.name,e.sourceGUID,e.item:sub(6),e.quality,e.quantity,e.time,e.source},'|')
+    if #msg<=255 and sendNow(msg) then return end
+    enqueue({t='C7',scope=k,rid=id,name=r.name,row={sourceGUID=e.sourceGUID,item=e.item,quality=e.quality,quantity=e.quantity,time=e.time,source=e.source}},nil)
+end
+local function fastOpenPacket(d,s)
+    local k=raidScope(d,s.raid);if not k or k~=G.CurrentScope() then return end
+    local price=A.Rules.PriceText(s.prices);if not plain(price,180) then return end
+    return table.concat({'O7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),price,G.nonce},'|')
+end
+function G.FastOpen(d,s)
+    if not G.Ready() or not G.registered then return end
+    local msg=fastOpenPacket(d,s)
+    if msg and #msg<=255 then
+        sendNow(msg);G.repeatOpen={db=d,session=s,msg=msg,at=G.clock+.85}
+    end
+end
+local function resultPacket(s,k)
+    return {t='F7',scope=k,sid=s.id,i=s.item,started=s.startedAt,e=s.endsAt,w=s.winner,main=s.main,
+        guid=s.guid,dk=s.dropKey,du=s.dropUnit,gp=s.gp,given=s.deliveredAt~=nil,run=G.nonce}
+end
+function G.PumpResult()
+    local q=G.results;local t=q and q[1];if not t then return end
+    if not G.Channel() or G.database~=t.db or t.scope~=G.CurrentScope() or G.clock-t.created>8 then
+        table.remove(q,1);return -- durable guild settlement still proceeds after a lost group/transport
+    end
+    if sendNow(t.msgs[t.i]) then
+        t.i=t.i+1;if not t.msgs[t.i] then table.remove(q,1) end
+    end
+end
+function G.WaitResult()
+    return G.results and G.results[1] and G.Channel() and G.database==G.results[1].db
+end
+function G.SendResult(s)
+    if not G.Ready() or not G.registered then return end
+    local d=A.Data();local k=raidScope(d,s.raid);if not k or k~=G.CurrentScope() then return end
+    G.serial=G.serial+1
+    local p=resultPacket(s,k);p.at=now();p.season=A.season;p.v=G.serial
+    local msg=table.concat({'F7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),s.winner,s.main,whole(s.gp),
+        p.given and '1' or '0',s.guid,s.dropKey or '',s.dropUnit or '',G.nonce,p.v,p.at},'|')
+    local msgs={}
+    if #msg<=255 and not msg:find('[%c]') then msgs[1]=msg else
+        local raw=B.Encode(p):gsub('%%','%%25'):gsub('\n','%%0A')
+        local n=math.ceil(#raw/180);for i=1,n do
+            msgs[i]=table.concat({'D',G.nonce..'-'..p.v,i,n,raw:sub((i-1)*180+1,i*180)},'|')
+        end
+    end
+    G.results=G.results or {};G.results[#G.results+1]={db=d,scope=k,msgs=msgs,i=1,created=G.clock}
+    G.PumpResult()
+    local o=G.Snapshot(d,s);o.dk=s.dropKey;o.du=s.dropUnit
+    G.offers[o.id]=o
+    local prev=G.published[s] or {};G.published[s]=prev
+    prev.status=s.status;prev.winner=s.winner;prev.gp=s.gp;prev.given=p.given
+    refresh()
+end
+local function fastSender(sender)
+    local ml=A.Drops.Master()
+    if ml then return C.FullNameKey(ml)==C.FullNameKey(sender) end
+    -- Bag bidding without master-loot mode retains the ordinary snapshot path.
+    local member=C.MatchMember(sender,C.GuildMembers())
+    return member and C.WriterRank(member.rank)
+end
+local function openVisible(o)
+    G.current=o.id
+    if A.UI and A.UI.LiveOffer then A.UI.LiveOffer(o.id) end
+end
+local function fastAccept(p,sender)
+    if not G.Member(sender) or not fastSender(sender) or not plain(p.scope,280) or not plain(p.run,80)
+        or type(p.sid)~='number' or p.sid<1 or p.sid>9007199254740991 or p.sid%1~=0
+        or not plain(p.i,32) or not p.i:match('^item:%d+$') or not number(p.e) or not number(p.started)
+        or p.e%1~=0 or p.started%1~=0 or p.e-p.started<A.Rules.MinBidSeconds or p.e-p.started>A.Rules.MaxBidSeconds then return end
+    local start=p.t=='O7'
+    if start then
+        if not plain(p.price,180) or p.e<=now() or p.started>now()+5 then return end
+    elseif not plain(p.w,200) or not plain(p.main,200) or not plain(p.guid,200) or not number(p.gp)
+        or p.gp%1~=0 or p.gp<0 or p.gp>100000000 or type(p.given)~='boolean' or not number(p.at)
+        or not number(p.v) or math.abs(now()-p.at)>120 or (p.dk and (not plain(p.dk,400)
+        or not number(p.du) or p.du%1~=0 or p.du<1 or p.du>100000)) then return end
+    local id=key(sender)..':loot-'..whole(p.sid)..'-'..p.started
+    if p.scope~=G.CurrentScope() then
+        if not G.closedRaids[p.scope] and (not G.fastWait or not start and G.fastWait.p.sid==p.sid) then
+            G.fastWait={p=p,sender=sender,at=G.clock}
+            if #p.scope<235 then sendNow('Q7|'..p.scope) end
+        end
+        return
+    end
+    local old=G.offers[id]
+    if old and (old.scope~=p.scope or old.i~=p.i or old.e~=p.e) then return end
+    if start and old then return end
+    if not start and old and (old.s=='undone' or old.s=='cancelled' or A.Model.LootDestinations[old.s]
+        or old.s=='awarded' and (old.w~=p.w or old.gp~=p.gp or old.given or not p.given)) then return end
+    local o=old or {id=id,scope=p.scope,sid=p.sid,i=p.i,e=p.e,duration=p.e-p.started,owner=sender,r={},waiting={}}
+    o.at=p.at or p.started;o.v=p.v or 0;o.run=p.run
+    if start then o.s='bidding';o.price=p.price;o.w=''
+    else o.s='awarded';o.dk=p.dk;o.du=p.du;o.w=p.w;o.gp=p.gp;o.main=p.main;o.given=p.given;o.guid=p.guid end
+    G.offers[id]=o
+    local m=G.RunMemory(p.scope);if m then m.offers=m.offers or {};m.offers[id]=o end
+    if start then openVisible(o) end
+    refresh()
+end
+local function fastMessage(msg,sender)
+    local f=fields(msg)
+    if f[1]=='C7' and #f==10 then
+        local d=A.Data();local id,k,r,peer=A.Drops.View(d);r=r or peer
+        if id==tonumber(f[3]) and k==f[2] and r and r.name==f[4] and C.FullNameKey(A.Drops.Master())==C.FullNameKey(sender) then
+            local row={sourceGUID=f[5],item='item:'..f[6],quality=tonumber(f[7]),quantity=tonumber(f[8]),time=tonumber(f[9]),source=f[10],mlCapture=true}
+            if row.time and row.time>=r.start then A.DropDisplay.Accept(d,id,r.name,row,true,true) end
+        end
+    elseif f[1]=='O7' and #f==8 then
+        fastAccept({t='O7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],price=f[7],run=f[8]},sender)
+    elseif f[1]=='F7' and #f==16 and (f[10]=='0' or f[10]=='1') then
+        fastAccept({t='F7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],w=f[7],main=f[8],
+            gp=tonumber(f[9]),given=f[10]=='1',guid=f[11],dk=f[12]~='' and f[12] or nil,du=tonumber(f[13]),run=f[14],v=tonumber(f[15]),at=tonumber(f[16])},sender)
+    elseif f[1]=='H7' and #f==3 and G.fastWait and G.fastWait.p.scope==f[2] then
+        local id,at,owner=f[2]:match('^(%d+);(%d+);(.+)$')
+        if tonumber(id) and tonumber(at) and owner==C.FullNameKey(sender) and plain(f[3],200) then
+            G.Accept({t='R',rid=tonumber(id),start=tonumber(at),host=sender,name=f[3],open=true,season=A.season,v=1,at=now()},sender)
+        end
+    elseif f[1]=='Q7' and #f==2 and f[2]==G.CurrentScope() then
+        local d=A.Data();local r=d.raids[d.activeRaid]
+        if r and not r.finish and key(r.owner)==key(C.Actor()) and (not G.fastReply or G.clock-G.fastReply>1) then
+            G.fastReply=G.clock
+            local msg=table.concat({'H7',f[2],r.name},'|')
+            if #msg<=255 then sendNow(msg) end
+            enqueue({t='R',rid=d.activeRaid,start=r.start,host=r.owner,name=r.name,open=true},'raid-open')
+        end
+    end
+end
+
+function G.Publish(s,replay)
+    local d=A.Data();local k=raidScope(d,s.raid)
+    if not k or s.raid~=d.activeRaid or k~=G.CurrentScope() or key(s.owner)~=key(C.Actor()) then return end
+    if s.status=='awarded' and s.eventID then
+        local prev=G.published[s]
+        if replay or not prev or prev.status~=s.status or prev.given~=(s.deliveredAt~=nil) then G.SendResult(s) end
+        return
+    end
+    local previous=G.published[s]
+    if not previous and not replay and s.status~='bidding' then replay=true end
+    local inGroup=G.Ready()
+    if not inGroup and not replay then return end
+    local token='loot-'..string.format('%.0f',s.id)..'-'..s.startedAt
+    local rows=s.finalBids or (s.status=='bidding' and s.bidSnapshot) or (previous and s.status~='bidding' and previous.rows) or A.Loot.BidRows(s)
+    local _,_,quality=C.ItemDetails(s.link or s.item)
+    local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices),given=s.deliveredAt~=nil}
+    local sig=B.Encode(state)
+    local full=replay or not previous or s.status~='bidding'
+    if replay or not previous or previous.signature~=sig or (s.status=='bidding' and full) then
+        if not inGroup then return end
+        local wire=state
+        -- Each delta describes changes since the last full snapshot (not the
+        -- last delta). Superseded, lost, or reordered intermediate bids are safe.
+        if not full then
+            wire={};for key,value in pairs(state) do if key~='r' then wire[key]=value end end
+            wire.t='LD';wire.base=previous.base;wire.patch=A.Journal.RowDiff(previous.baseRows,rows) or {at={},del={}}
+        end
+        -- Keep a queued baseline independent of its coalescible deltas. A
+        -- receiver that missed it will get the full heartbeat/close regardless.
+        if not enqueue(wire,token..(full and ':full' or ':diff')) then return end
+        state.at=wire.at;state.v=wire.v
+        G.published[s]={signature=sig,token=token,sent=G.clock,rows=rows,status=s.status,gp=s.gp,winner=s.winner,
+            fullAt=full and G.clock or previous.fullAt,base=full and wire.v or previous.base,baseRows=full and rows or previous.baseRows}
+        state.owner=C.Actor();state.id=key(state.owner)..':'..token;G.offers[state.id]=state
+        if not previous and s.status=='bidding' then local best=G.ActiveOffer();openVisible(best or state) end
+        refresh()
+    end
+end
+function G.SendBid(o)
+    o=o or G.offers[G.current];local active=G.ActiveOffer()
+    assert(o and active and o.id==active.id,'This loot competition has closed.')
+    local channel=G.Channel();assert(channel,'Join the group first.')
+    local send=(C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage;assert(send,'Group chat unavailable.')
+    local ok,result=pcall(send,'+',channel)
+    assert(ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0),'Unable to send + to group chat.')
+end
+local statuses={bidding=true,pending=true,review=true,cancelled=true,delivered=true,awarded=true,undone=true}
+-- Only one designated raid announcer forwards the owner's validated result.
+local function announcer()
+    local assistant
+    for _,unit in ipairs(A.Monitor.Units()) do
+        if UnitIsGroupLeader and UnitIsGroupLeader(unit) then return C.Identity(unit) end
+        if not assistant and UnitIsGroupAssistant and UnitIsGroupAssistant(unit) then assistant=C.Identity(unit) end
+    end
+    return assistant
+end
+-- Separate keys let close and confirmation arrive in the same second without
+-- replacing each other. Only one raid leader/assistant handles a phase.
+local phases={open=1,close=2,win=3}
+function G.RequestLootWarning(s,phase,text)
+    local target=announcer()
+    if not target then A.Loot.Announce(text);return end
+    local id='loot-'..string.format('%.0f',s.id)..'-'..s.startedAt
+    local k=id..':'..phase
+    G.alerts=G.alerts or {}
+    G.alerts[k]={target=target,at=G.clock,session=s,phase=phase,text=text}
+    enqueue({t='W',id=id,phase=phase,target=target,w=phase=='win' and s.winner or nil})
+end
+local function warningPacket(p,sender)
+    if G.Channel()~='RAID' or not plain(p.id,120) or not phases[p.phase] then return end
+    local k=p.id..':'..p.phase
+    if p.t=='K' then
+        local a=G.alerts and G.alerts[k]
+        if a and key(a.target)==key(sender) then G.alerts[k]=nil end
+        return
+    end
+    if math.abs(now()-p.at)>7 or not plain(p.target) or key(p.target)~=key(C.Actor()) or key(announcer())~=key(C.Actor()) then return end
+    local o=G.offers[key(sender)..':'..p.id]
+    if not o or o.scope~=G.CurrentScope() then return end
+    if p.phase=='open' and (not o.price or now()>=o.e) then return end
+    if p.phase=='close' and (o.s=='bidding' and now()<o.e) then return end
+    if p.phase=='win' and (o.s~='awarded' or not plain(p.w) or p.w~=o.w or not o.gp) then return end
+    local ml=A.Loot.MasterUnit()
+    if ml~=nil and (not ml or C.FullNameKey(C.Identity(ml))~=C.FullNameKey(sender)) then return end
+    G.relayed=G.relayed or {}
+    if (G.relayed[o.id] or 0)<phases[p.phase] then
+        local _,link=C.ItemDetails(o.i)
+        A.Loot.Announce(A.Loot.WarningText(p.phase,link,o.price,o.w,o.gp,o.duration));G.relayed[o.id]=phases[p.phase]
+    end
+    enqueue({t='K',id=p.id,phase=p.phase})
+end
+function G.Accept(p,sender)
+    if type(p)~='table' or p.season~=A.season or not number(p.v) or p.v%1~=0 or not number(p.at) or math.abs(now()-p.at)>120 then return end
+    if p.t=='C7' then
+        local d=A.Data();local id,k,r,peer=A.Drops.View(d);r=r or peer
+        if id==p.rid and k==p.scope and r and r.name==p.name and C.FullNameKey(A.Drops.Master())==C.FullNameKey(sender)
+            and type(p.row)=='table' and number(p.row.time) and p.row.time>=r.start then
+            A.DropDisplay.Accept(d,id,r.name,p.row,true,true)
+        end
+        return
+    end
+    if p.t=='F7' then fastAccept(p,sender);return end
+    if p.t=='RN' or p.t=='BR' then
+        if not A.Chat or p.at<A.Chat.since or not plain(sender) or type(p.id)~='number' or p.id<1 or p.id>9007199254740991 or p.id%1~=0 then return end
+        -- Only the actual leader's live control messages can announce raid state.
+        local lead=false
+        for _,unit in ipairs(A.Monitor.Units()) do if safe(UnitIsGroupLeader,unit) and C.FullNameKey(C.Identity(unit))==C.FullNameKey(sender) then lead=true;break end end
+        if not lead then return end
+        if p.t=='RN' then
+            if (p.kind=='raidStart' or p.kind=='raidEnd') and plain(p.by) then
+                -- Guild members get all notice types together from the history journal.
+                -- Group transport is only the fallback for a guest without that path.
+                if A.Sync and A.Sync.registered and A.Sync.Bind() and C.ChatMember(sender,A.Compat.GuildMembers()) then return end
+                local rid=type(p.rid)=='number' and p.rid>=1 and p.rid<=9007199254740991 and p.rid%1==0 and p.rid or nil
+                A.Chat.RaidNotice(A.Data(),p.id,p.kind,p.by,rid)
+            end
+        elseif type(p.rid)=='number' and p.rid>=1 and p.rid<=9007199254740991 and p.rid%1==0 and number(p.started)
+            and p.started>=A.Chat.since and math.abs(p.at-p.started)<=120 and number(p.minutes) and p.minutes%1==0 and p.minutes>=1 and p.minutes<=60 then
+            A.Chat.Break(A.Data(),p.id,p.rid,p.started,p.minutes,true,sender)
+        end
+        return
+    end
+    if p.t=='BK' then return end -- older, unsigned preview
+    if p.t=='BK3' then receiveGuest(p,sender);return end
+    if p.t=='DH' or p.t=='DP' or p.t=='DQ' then
+        if p.dv==2 and A.DropWire then A.DropWire.Receive(p,sender) end
+        return
+    end
+    if p.t=='W' or p.t=='K' then warningPacket(p,sender);return end
+    if p.t=='R' then
+        if not plain(p.host) or not (type(p.rid)=="number" and p.rid<=9007199254740991) or p.rid<1 or p.rid%1~=0 or not number(p.start) or p.start>now()+30 or type(p.open)~='boolean' then return end
+        local k=scope(p.rid,p.start,p.host);local d=A.Data()
+        if not k or not G.Member(sender) then return end
+        if C.FullNameKey(p.host)~=C.FullNameKey(sender) then
+            if p.open then
+                if not p.relay or not G.Offline(p.host) or C.FullNameKey(G.Replica(p.host,A.Drops.Master()))~=C.FullNameKey(sender) then return end
+            else
+            local member=C.MatchMember(sender,C.GuildMembers())
+            local rank=member and C.Text(member.rank)
+            rank=rank and rank:match('^%s*(.-)%s*$'):lower()
+            if rank~='guild master' and rank~='officer' and rank~='officer alt' then return end
+            end
+        end
+        if not p.open then if A.Chat then A.Chat.EndBreak(p.rid) end;closeScope(k);refresh();return end
+        local known=d.raids[p.rid]
+        local previous=G.RunMemory(k)
+        if previous and previous.left==true then return end
+        if previous and previous.left=='local' and G.Channel() then previous.left=nil;G.closedRaids[k]=nil end
+        if G.closedRaids[k] or (known and known.finish and raidScope(d,p.rid)==k) then return end
+        local old=G.remoteRaid
+        if old and old.scope~=k and (old.start>p.start or (old.start==p.start and old.id>=p.rid)) then return end
+        G.remoteRaid={db=d,scope=k,id=p.rid,start=p.start,owner=p.host,name=plain(p.name) and p.name or nil,seen=now()}
+        local m=G.RunMemory(k,G.remoteRaid,p.rid);if m then m.grouped=true end
+        local waiting=G.waitingOffers;G.waitingOffers=nil
+        for _,w in pairs(waiting or {}) do
+            if w.packet.scope==k and G.Member(w.sender) then G.Accept(w.packet,w.sender) end
+        end
+        refresh();return
+    end
+    if p.t=='Q' then
+        if G.lastReply and G.clock-G.lastReply<2 then return end
+        local d=A.Data();local id=d.activeRaid;local r=id and d.raids[id];local k=G.CurrentScope()
+        local m=G.RunMemory(k)
+        if m and m.grouped and not m.left and C.FullNameKey(G.Replica(m.owner,A.Drops.Master()))==C.FullNameKey(C.Actor()) then
+            enqueue({t='R',rid=m.id,start=m.start,host=m.owner,name=m.name,open=true,relay=true},'raid-open')
+        end
+        if not r or r.finish or not k or k~=raidScope(d,id) then return end
+        G.lastReply=G.clock
+        for _,s in pairs(A.Loot.CurrentSessions(d)) do
+            if s.raid==id and key(s.owner)==key(C.Actor()) then G.Publish(s,true) end
+        end
+        local owner=r.owner or A.Drops.Owner(d,id)
+        if C.FullNameKey(owner)==C.FullNameKey(C.Actor()) then enqueue({t='R',rid=id,start=r.start,host=owner,name=r.name,open=true},'raid-open') end
+        return
+    end
+    if p.t=='N' then
+        if p.awardID and A.Sync and A.Sync.registered and A.Sync.Bind() and C.ChatMember(sender,A.Compat.GuildMembers()) then return end
+        if plain(p.text,750) and (not A.Chat or p.at>=A.Chat.since) then A.Print(p.text) end;return
+    end
+    local baseRows,baseVersion
+    if p.t=='LD' then
+        if p.s~='bidding' or not plain(p.id,120) or not number(p.base) then return end
+        local old=G.offers[key(sender)..':'..p.id]
+        if not old or old.scope~=p.scope or old.run~=p.run or old.s~='bidding' or old.sid~=p.sid or old.i~=p.i
+            or old.e~=p.e or old.base~=p.base or not old.baseRows or p.v<=old.v then return end
+        local ok,rows=pcall(A.Journal.PatchRows,old.baseRows,p.patch);if not ok then return end
+        baseRows,baseVersion=old.baseRows,old.base
+        p.r=rows;p.t='L'
+    end
+    if p.q~=nil and (not number(p.q) or p.q%1~=0 or p.q<0 or p.q>8) then return end
+    if p.t~='L' or not plain(p.scope,280) or not plain(p.id,120) or not plain(p.i,40) or not p.i:match('^item:%d+$') or not number(p.e)
+        or not (statuses[p.s] or A.Model.LootDestinations[p.s]) or type(p.r)~='table' or #p.r>40 or type(p.w)~='string' or (p.w~='' and not plain(p.w)) then return end
+    if not (type(p.sid)=="number" and p.sid<=9007199254740991) or p.sid<1 or p.sid%1~=0 then return end
+    if p.gp~=nil and (not number(p.gp) or p.gp<0 or p.gp>100000000 or p.gp%1~=0) then return end
+    if p.price~=nil and not plain(p.price,180) then return end
+    if p.given~=nil and type(p.given)~='boolean' then return end
+    if A.Model.LootDestinations[p.s] and (p.w~='' or p.gp~=nil or p.given or next(p.r) or
+        (p.waiting~=nil and (type(p.waiting)~='table' or next(p.waiting)))) then return end
+    local seen={};local rows={}
+    for _,r in ipairs(p.r) do
+        if type(r)~='table' or not plain(r[1]) or not plain(r[2]) or not number(r[3]) or r[3]<0
+            or (r[4]~='main' and r[4]~='alt') or not number(r[5]) or r[5]<0 or r[5]>7 or seen[r[1]] then return end
+        seen[r[1]]=true;rows[#rows+1]={r[1],r[2],r[3],r[4],r[5]}
+    end
+    local waiting={}
+    if p.waiting~=nil then
+        if type(p.waiting)~='table' or #p.waiting>200 then return end
+        for _,n in ipairs(p.waiting) do if not plain(n) or seen[n] then return end;seen[n]=true;waiting[#waiting+1]=n end
+    end
+    local id=key(sender)..':'..p.id
+    local current=G.CurrentScope()
+    if p.scope~=current then
+        -- A loot snapshot can arrive before the owner's start notice or guild sync.
+        -- Hold only validated packets briefly; another run can never display them.
+        if not G.closedRaids[p.scope] then
+            local waiting=G.waitingOffers or {};G.waitingOffers=waiting
+            local n=0;for _ in pairs(waiting) do n=n+1 end
+            local old=waiting[id];local prev=old and old.packet
+            if (n<64 or prev) and (not prev or p.at>=prev.at and (prev.run~=p.run or p.v>prev.v)) then
+                waiting[id]={packet=p,sender=sender,since=G.clock}
+            end
+        end
+        return
+    end
+    local old=G.offers[id]
+    if p.run~=nil and not plain(p.run,80) then return end
+    if old and old.s=='awarded' and (p.s=='bidding' or p.s=='review' or p.s=='pending') then
+        -- A close snapshot may be overtaken by the compact result. Keep its
+        -- validated bidder list for this exact session without reopening bidding.
+        if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and #rows>#old.r then
+            old.r=rows;refresh()
+        end
+        return
+    end
+    if old and (p.at<old.at or (p.run==old.run and p.v<=old.v)) then return end
+    if p.dk~=nil then
+        local master=A.Drops.Master()
+        if not master or C.FullNameKey(master)~=C.FullNameKey(sender) then return end
+    end
+    if p.dk~=nil and (not plain(p.dk,400) or not number(p.du) or p.du<1 or p.du>100000 or p.du%1~=0) then return end
+    if p.duration~=nil and (not number(p.duration) or p.duration%1~=0 or p.duration<A.Rules.MinBidSeconds or p.duration>A.Rules.MaxBidSeconds) then return end
+    local horizon=now()+(p.duration or A.Rules.DefaultBidSeconds)+15
+    local show=not old and p.s=='bidding' and p.e>now() and p.e<=horizon
+    if not old and not show and (p.s=='bidding' or p.e>horizon) then return end
+    if G.remoteRaid and G.remoteRaid.scope==current then G.remoteRaid.seen=now() end
+    G.offers[id]={id=id,scope=p.scope,owner=sender,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
+    if p.s=='bidding' then
+        G.offers[id].base=baseVersion or p.v;G.offers[id].baseRows=baseRows or rows
+    end
+    if C.FullNameKey(sender)==C.FullNameKey(A.Drops.Master()) then
+        local m=G.RunMemory(current);if m then m.offers=m.offers or {};m.offers[id]=G.offers[id] end
+    end
+    if show then local best=G.ActiveOffer();G.current=best and best.id or id;if fastSender(sender) then openVisible(best or G.offers[id]) end end;refresh()
+end
+function G.Receive(prefix,message,channel,sender)
+    prefix,message,channel,sender=C.Text(prefix),C.Text(message),C.Text(channel),C.Text(sender)
+    if prefix~=G.prefix or not G.Ready() or channel~=G.Channel() or key(sender)==key(C.Actor()) or not message or #message>255 then return end
+    local member=C.ChatMember(sender,roster());if not member then return end
+    sender=member.name;if key(sender)==key(C.Actor()) then return end
+    if message:match('^[CHOFQ]7|') then fastMessage(message,sender);return end
+    local id,part,total,data=message:match('^D|([%w%-]+)|(%d+)|(%d+)|(.*)$');part,total=tonumber(part),tonumber(total)
+    if not id or #id>80 or not part or not total or total<1 or total>128 or part<1 or part>total or #data>180 then return end
+    local token=key(sender)..':'..id;if G.seen[token] then return end
+    local transfer=G.incoming[token]
+    if not transfer then
+        local n=0;for _ in pairs(G.incoming)do n=n+1 end;if n>=80 then return end
+        transfer={parts={},total=total,count=0,created=G.clock};G.incoming[token]=transfer
+    end
+    if transfer.total~=total then G.incoming[token]=nil;return end
+    if not transfer.parts[part] then transfer.parts[part]=data;transfer.count=transfer.count+1 end
+    if transfer.count==total then
+        G.incoming[token]=nil;G.seen[token]=G.clock
+        local raw=table.concat(transfer.parts):gsub('%%0A','\n'):gsub('%%25','%%')
+        local ok,p=pcall(B.Decode,raw);if ok then G.Accept(p,sender) end
+    end
+end
+-- Roster APIs can briefly be empty during login, zoning and /reload. Only
+-- act on a stable transition, and only the recorded controller closes the shared run.
+local function legacyGrouped(r,me)
+    if r.startedGrouped then return true end
+    -- A saved attendance/checkpoint with another real character is evidence
+    -- this was not a deliberately solo run. Never infer an exact historic end.
+    for name in pairs(r.participants or {}) do if C.FullNameKey(name) and C.FullNameKey(name)~=me then return true end end
+    for _,v in ipairs(r.latestSnapshot or {}) do
+        if C.FullNameKey(v.character) and C.FullNameKey(v.character)~=me then return true end
+    end
+    return false
+end
+function G.Lifecycle(event,cat,guid)
+    if event then cachedRows=nil end
+    if not A.db then return end
+    if event=='PLAYER_LOGOUT' or event=='PLAYER_LEAVING_WORLD' then G.world=false;G.leaveAt=nil;G.lostStamp=nil;G.departure=nil;return end
+    if event=='PLAYER_ENTERING_WORLD' then G.world=true;G.settle=G.clock+8;G.leaveAt=nil;G.lostStamp=nil end
+    if G.world==nil and safe(IsLoggedIn) then G.world=true;G.settle=G.clock+8 end
+    if not G.world then return end
+    local d=A.Data();local m=lastRun();local me=C.FullNameKey(C.Actor())
+    local id=d.activeRaid;local r=id and d.raids[id];local k=r and raidScope(d,id)
+    local owner=r and C.FullNameKey(r.owner or A.Drops.Owner(d,id))==me
+    if owner and k and not r.finish and (not m or m.scope~=k or m.left=='local') and
+        (G.HasParty() or event=='GROUP_LEFT' or legacyGrouped(r,me)) then
+        m=G.RunMemory(k,r,id);m.left=nil;m.grouped=true;m.controller=true
+    end
+    if event=='GROUP_LEFT' and m and m.grouped and not m.left and (not cat or not m.category or cat==m.category) then
+        if not G.departure or G.departure.scope~=m.scope then G.departure={scope=m.scope,stamp=now(),at=G.clock,guid=C.Text(guid)};G.leaveAt=G.clock end
+    elseif event=='GROUP_JOINED' and m and m.grouped and G.departure and G.departure.guid and G.departure.guid==C.Text(guid) then
+        G.departure=nil;G.leaveAt=nil -- same party converted to a raid
+    end
+    local leaving=G.departure and m and G.departure.scope==m.scope
+    if G.HasParty(m and m.grouped and m.category or nil) and not leaving then
+        G.leaveAt=nil;G.lostStamp=nil
+        local current=G.CurrentScope()
+        if not current then return end
+        local rid,_,raid,peer=A.Drops.View(d);m=G.RunMemory(current,raid or peer,rid)
+        if m then
+            m.grouped=true;m.left=nil;m.category=m.category or category()
+            if A.Access.CanControlRaid(d) or C.FullNameKey(m.owner)==me then m.controller=true
+            elseif G.clock>=(G.settle or 0) then m.controller=false end
+        end
+        return
+    end
+    if not m or not m.grouped or m.left then return end
+    if not leaving and G.clock<(G.settle or 0) then return end
+    if not G.leaveAt then G.leaveAt=G.clock;G.lostStamp=now() end
+    if G.clock-G.leaveAt<3 then return end
+    local watched=d.raids[m.id]
+    if (m.controller or C.FullNameKey(m.owner)==me) and watched and raidScope(d,m.id)==m.scope and not watched.finish then
+        m.controller=true
+        if not A.Access.CanEdit(d) then return end -- retry after guild roster loads
+        A.Model.EndDepartedRaid(d,m,leaving and G.departure.stamp or G.lostStamp or now())
+    end
+    if A.Chat then A.Chat.EndBreak(m.id) end
+    closeScope(m.scope);m.left='local';G.departure=nil;G.leaveAt=nil;G.lostStamp=nil
+    if A.UI and A.UI.Refresh then A.UI.Refresh() end
+end
+function G.Tick(dt)
+    G.clock=G.clock+(dt or .1)
+    if not G.lifeAt or G.clock>=G.lifeAt then G.lifeAt=G.clock+1;G.Lifecycle();if A.Chat then A.Chat.Tick() end end
+    if not G.Ready() then return end
+    if G.results and G.results[1] then G.PumpResult() end
+    if G.fastWait then
+        local w=G.fastWait
+        if w.p.scope==G.CurrentScope() then G.fastWait=nil;fastAccept(w.p,w.sender)
+        elseif G.clock-w.at>8 or G.closedRaids[w.p.scope] then G.fastWait=nil end
+    end
+    if G.repeatOpen and G.clock>=G.repeatOpen.at then
+        local v=G.repeatOpen;G.repeatOpen=nil
+        if v.db==A.Data() and v.session.status=='bidding' and raidScope(v.db,v.session.raid)==G.CurrentScope() then sendNow(v.msg) end
+    end
+    if G.alerts and next(G.alerts) then
+        local expired={}
+        for id,a in pairs(G.alerts) do if G.clock-a.at>7 then G.alerts[id]=nil;expired[#expired+1]=a end end
+        table.sort(expired,function(a,b) if a.at~=b.at then return a.at<b.at end;return phases[a.phase]<phases[b.phase] end)
+        for _,a in ipairs(expired) do
+            if raidScope(A.Data(),a.session.raid)==G.CurrentScope() and (a.phase~='open' or a.session.status=='bidding') then A.Loot.Announce(a.text) end
+        end
+    end
+    if (not G.asked or (G.clock-G.asked>=60 and not G.CurrentScope())) and G.registered then G.asked=G.clock;enqueue({t='Q'},'raid-query') end
+    for token,t in pairs(G.incoming)do if G.clock-t.created>30 then G.incoming[token]=nil end end
+    for token,t in pairs(G.seen)do if G.clock-t>180 then G.seen[token]=nil end end
+    local db=A.Data();local rid=db.activeRaid;local raid=rid and db.raids[rid]
+    if raid and not raid.finish and not G.Detached(db) and G.registered and C.FullNameKey(raid.owner)==C.FullNameKey(C.Actor()) and
+        (not G.lastRunNotice or G.clock-G.lastRunNotice>=12) then
+        G.lastRunNotice=G.clock;enqueue({t='R',rid=rid,start=raid.start,host=raid.owner,name=raid.name,open=true},'raid-open')
+    end
+    local k=G.CurrentScope()
+    for id,w in pairs(G.waitingOffers or {}) do
+        if w.packet.scope==k then G.waitingOffers[id]=nil;if G.Member(w.sender) then G.Accept(w.packet,w.sender) end
+        elseif G.closedRaids[w.packet.scope] or G.clock-w.since>15 then G.waitingOffers[id]=nil end
+    end
+    if G.lastScope~=k then
+        local m=G.RunMemory(k)
+        if m and m.offers then for id,o in pairs(m.offers) do
+            if o.scope==k and not G.offers[id] then G.offers[id]=o end
+        end end
+        G.lastScope=k;G.tabIndex=nil;G.current=nil
+        if A.UI and A.UI.bossRows and A.UI.view=='Raid' then A.UI.RefreshRaid() end
+        if k and G.registered then enqueue({t='Q'},'raid-query') end
+        refresh()
+    end
+    for id,o in pairs(G.offers)do if o.scope~=k then G.offers[id]=nil end end
+    if A.DropWire then A.DropWire.Tick(k) end
+    if G.clock-(G.lastPublish or 0)>=.25 then
+        G.lastPublish=G.clock
+        local best=G.ActiveOffer()
+        for _,s in pairs(A.Loot.CurrentSessions(db))do
+            -- '+' is group-wide, so simultaneous announcements must settle on
+            -- one host (earliest deadline, then owner name), never two winners.
+            if s.raid==A.Data().activeRaid and s.status=='bidding' and key(s.owner)==key(C.Actor()) and best and key(best.owner)~=key(s.owner) then pcall(A.Loot.Cancel,s) end
+            local prev=G.published[s]
+            if (s.status=='bidding' and not prev) or (prev and (prev.status~=s.status or prev.winner~=s.winner or prev.gp~=s.gp)) then G.Publish(s) end
+        end
+        local ui=A.UI;local card=ui and ui.lootTabPanel and ui.lootTabPanel.card
+        if ui and ui.lootTabShown and card and card:IsVisible() and card.offer and card.offer.s=='bidding' and G.paintSecond~=now() then
+            G.paintSecond=now();ui.RefreshLootTab()
+        end
+    end
+    if not G.registered then return end
+    if not G.active then G.active=table.remove(G.queue,1) end
+    local b=G.active
+    if b then
+        if G.clock-b.created>120 then G.active=nil;return end
+        local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+        if send then
+            local message=table.concat({'D',b.id,b.part,b.total,b.raw:sub((b.part-1)*180+1,b.part*180)},'|')
+            local ok,result=pcall(send,G.prefix,message,G.Channel())
+            if ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0) then
+                b.part=b.part+1;if b.part>b.total then G.active=nil end
+            end
+        end
+    end
+end
+function G.Init()
+    if G.frame then return end
+    G.nonce=tostring(now())..'-'..math.random(100000,999999)
+    local register=(C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
+    if register then local ok,r=pcall(register,G.prefix);G.registered=ok and not (issecretvalue and issecretvalue(r)) and (r==nil or r==true or r==0) end
+    if A.db.ui then A.db.ui.lastLoot=nil end -- Unscoped 0.5.17 spectator cache, never an award record.
+    G.database=A.Data();local f=CreateFrame('Frame');G.frame=f;f:RegisterEvent('CHAT_MSG_ADDON')
+    for _,event in ipairs({'GROUP_LEFT','GROUP_JOINED','GROUP_ROSTER_UPDATE','UNIT_CONNECTION','PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','PLAYER_LOGOUT'}) do pcall(f.RegisterEvent,f,event) end
+    f:SetScript('OnEvent',function(_,event,...)
+        local ok,err
+        if event=='CHAT_MSG_ADDON' then ok,err=pcall(G.Receive,...) else ok,err=pcall(G.Lifecycle,event,...) end
+        if not ok then A.Print(err) end
+    end)
+    local elapsed=0;f:SetScript('OnUpdate',function(_,dt)elapsed=elapsed+dt;if elapsed>=.1 then local step=elapsed;elapsed=0;local ok,err=pcall(G.Tick,step);if not ok then A.Print(err) end end end)
+end

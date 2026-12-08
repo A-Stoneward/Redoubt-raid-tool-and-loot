@@ -1,0 +1,43 @@
+## Interface: 16001
+## AllowLoadGameType: camelot
+## Title: Redoubt Raid Tool
+## Notes: Raid dashboard, shared player EP/GP, loot sessions and trade tracking. WoW Forever beta.
+## IconTexture: Interface\AddOns\RedoubtRaidTool\Media\RedoubtEmblem.tga
+## Author: Redoubt
+## Version: 0.8.2
+## SavedVariables: RedoubtRaidDB, RedoubtRaidDB_Pre02
+Compat.lua
+Rules.lua
+Access.lua
+Model.lua
+Backup.lua
+Theme.lua
+Monitor.lua
+Consumables.lua
+Buffs.lua
+BuffAlert.lua
+Loot.lua
+HistoryHash.lua
+Journal.lua
+Incremental.lua
+Wire.lua
+Repairs.lua
+VersionCheck.lua
+SyncDebug.lua
+HistorySync.lua
+Fingerprint.lua
+LocalHistory.lua
+HistoryBatch.lua
+FullHistory.lua
+MainDirectory.lua
+Sync.lua
+Drops.lua
+Group.lua
+BossChat.lua
+Chat.lua
+LiveNotices.lua
+AwardDisplay.lua
+DropDisplay.lua
+DropWire.lua
+UI.lua
+Core.lua

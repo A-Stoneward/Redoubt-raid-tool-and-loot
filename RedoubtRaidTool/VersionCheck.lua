@@ -1,0 +1,96 @@
+local _,A=...
+local V={historyMin='0.8.2'};A.Versions=V
+local C=A.Compat
+local function parts(v)
+    if type(v)~='string' or #v>24 then return end
+    local a,b,c=v:match('^(%d+)%.(%d+)%.(%d+)$');if not a then a,b=v:match('^(%d+)%.(%d+)$');c='0' end
+    if a and #a<=5 and #b<=5 and #c<=5 then return tonumber(a),tonumber(b),tonumber(c) end
+end
+local function newer(x,y)
+    local a,b,c=parts(x);local d,e,f=parts(y)
+    return a>d or (a==d and (b>e or (b==e and c>f)))
+end
+function V.Reset(scope)
+    if V.scope==scope and V.seen then return end
+    V.scope=scope;V.seen={};V.peers={};V.sessions={};V.challenge=nil;V.refresh=nil;V.refreshAt=nil;V.best=A.version;V.announced=nil;V.repaint=nil;V.replied={} end
+-- The J8 + season message prefix identifies this wire protocol. Display state
+-- is last seen; history eligibility requires a report from the current session.
+function V.Peer(name)
+    local k=C.RosterNameKey(name)
+    return k and V.peers and V.peers[k]
+end
+function V.Allows(name)
+    local p=V.Peer(name);return p and not newer(V.historyMin,p.version) or false
+end
+function V.Sequential(name)
+    local p=V.Peer(name);return p and not newer('0.7.15',p.version)
+end
+function V.HandshakeTrace(name)
+    local p=V.Peer(name);return p and not newer('0.7.16',p.version)
+end
+function V.Blocks(name)
+    local p=V.Peer(name);return p and not newer('0.8.0',p.version)
+end
+function V.Scoped(name)
+    local p=V.Peer(name);return p and not newer('0.8.1',p.version)
+end
+V.Deep=V.Allows
+V.Fingerprint=V.Allows
+function V.Discovery(peer,run)
+    local k=C.RosterNameKey(peer);local session=run:match('^(%d+%-%d+)%-%d+$')
+    if not k or not session then return end
+    if V.sessions[k]~=session then V.peers[k]=nil end
+    V.sessions[k]=session
+end
+function V.Roster(rows)
+    if not V.peers then return end
+    for _,r in ipairs(rows) do if r.online==false then
+        local k=C.RosterNameKey(r.name);if k then V.peers[k]=nil;V.sessions[k]=nil end
+    end end
+end
+function V.Query(raw,token)
+    V.challenge=token;raw('RV?|'..A.version..'|'..token)
+end
+local function remember(name,v,address)
+    local k=C.RosterNameKey(name);if not k then return end
+    V.seen[k]=v;if address then V.peers[k]={version=v,address=A.Sync.Address(address),label=name} end;if newer(v,V.best) then V.best=v end;V.repaint=true
+end
+function V.Tick(raw,ready)
+    if ready and not V.announced then
+        V.announced=true;remember(C.Actor(),A.version)
+        raw('RV?|'..A.version..'|'..A.Sync.nonce)
+    end
+    if V.repaint then
+        V.repaint=nil
+        local u=A.UI;if u and u.pages and u.pages.Guild and u.pages.Guild:IsVisible() then u.RefreshGuild() end
+    end
+end
+function V.Receive(message,ch,peer,row,raw)
+    local op,v,nonce=message:match('^RV([?!])|([%d%.]+)|([%d%-]+)$')
+    if not op or #nonce>40 or not nonce:match('^%d+%-%d+') or not parts(v) then return end
+    if op=='?' and (ch=='GUILD' or ch=='WHISPER') then
+        local k=C.RosterNameKey(row.name);if k then V.sessions[k]=nonce:match('^(%d+%-%d+)') end
+        remember(row.name,v,peer)
+        local slot=ch..':'..peer
+        if V.replied[slot]~=nonce then V.replied[slot]=nonce;raw('RV!|'..A.version..'|'..nonce,peer) end
+    elseif op=='!' and ch=='WHISPER' and (nonce==A.Sync.nonce or nonce==V.challenge or nonce==V.refresh) then
+        remember(row.name,v,peer);return true,nonce
+    end
+    return true
+end
+function V.Status(row)
+    if not V.seen then return 0 end
+    local best=-1;local online,stale=false,false
+    for _,char in ipairs(row.characters) do
+        local v=V.seen[C.RosterNameKey(char.character)]
+        if v then
+            local result=newer(V.best,v) and -1 or 1
+            if char.online~=false then online=true;if result<0 then stale=true end end
+            best=math.max(best,result)
+        end
+    end
+    if online then return stale and -1 or 1 end
+    if best==1 then return 1 end
+    for _,char in ipairs(row.characters) do if V.seen[C.RosterNameKey(char.character)] then return -1 end end
+    return 0
+end

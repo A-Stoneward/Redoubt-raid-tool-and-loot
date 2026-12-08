@@ -1,0 +1,710 @@
+local _,A=...
+local L={};A.Loot=L
+local C=A.Compat
+local function call(fn,...) if not fn then return end;local ok,a,b,c,d=pcall(fn,...);if ok then return a,b,c,d end end
+local function public(v) if issecretvalue and issecretvalue(v) then return nil end;return v end
+local function now() return C.Now() end
+local function same(a,b)
+    if not a or not b then return false end
+    if C.NameKey(a)==C.NameKey(b) then return true end
+    if C.IsForever() then
+        local rows=L.Roster();local first=C.MatchMember(a,rows);local second=C.MatchMember(b,rows)
+        return first~=nil and first==second
+    end
+    return false
+end
+local function payload(link) return C.Text(link) and link:match('(item:[^|]+)') end
+local function container(name) return C_Container and C_Container[name] or _G[name] end
+local function notify(session)
+    if session and A.Sync and A.Sync.TouchLoot then A.Sync.TouchLoot(A.Data(),session.id) end
+    if A.DropWire then A.DropWire.Invalidate() end
+    if A.Sync and A.db then (A.Sync.Commit or A.Sync.Dirty)(A.Data()) end
+    if A.UI and A.UI.RefreshDrop then A.UI.RefreshDrop() end
+    if session and A.UI and A.UI.view=='Loot' and A.UI.frame and A.UI.frame:IsShown() then A.UI.RefreshLoot() end
+end
+function L.Sessions(d) return d.lootSessions or {} end
+function L.List(d)
+    local rows={};for _,s in pairs(L.Sessions(d)) do rows[#rows+1]=s end
+    table.sort(rows,function(a,b)return a.id>b.id end);return rows
+end
+function L.BagItem(bag,slot)
+    local raw=call(container('GetContainerItemInfo'),bag,slot);local count,locked,link
+    if type(raw)=='table' then count,locked,link=public(raw.stackCount),public(raw.isLocked),C.Text(raw.hyperlink)
+    else local _,n,l=call(container('GetContainerItemInfo'),bag,slot);count,locked=public(n),public(l) end
+    link=link or C.Text(call(container('GetContainerItemLink'),bag,slot))
+    if not link then return end
+    local loc=ItemLocation and ItemLocation.CreateFromBagAndSlot and ItemLocation:CreateFromBagAndSlot(bag,slot)
+    local guid=loc and C.Text(call(C_Item and C_Item.GetItemGUID,loc))
+    return {bag=bag,slot=slot,count=count,locked=locked,link=link,item=C.Item(link),guid=guid}
+end
+function L.Bags()
+    local rows={};local complete=true
+    for bag=0,(NUM_BAG_SLOTS or 4) do
+        local n=public(call(container('GetContainerNumSlots'),bag))
+        if type(n)=='number' then for slot=1,n do local item=L.BagItem(bag,slot);if item then rows[#rows+1]=item;if not item.guid then complete=false end end end else complete=false end
+    end
+    return rows,complete
+end
+function L.FindGUID(guid)
+    if not guid then return end
+    local bags,complete=L.Bags()
+    for _,item in ipairs(bags) do if item.guid==guid then return item,complete end end
+    return nil,complete
+end
+function L.ResolveBag(link,bag,slot)
+    if bag~=nil and slot then
+        local item=L.BagItem(bag,slot);assert(item and item.item==C.Item(link),'Item changed in the selected bag slot.');return item
+    end
+    local found
+    for _,item in ipairs(L.Bags()) do if item.item==C.Item(link) then assert(not found,'Multiple copies: Ctrl+Shift+Left Click the exact bag item.');found=item end end
+    assert(found,'Loot the item into your bags before starting distribution.');return found
+end
+local function guildRosterData()
+
+    return C.GuildMembers()
+end
+function L.Roster() return IsInRaid and IsInRaid() and A.RaidRoster() or A.Roster() end
+function L.Announce(message)
+
+    assert((IsInRaid and IsInRaid()) or (IsInGroup and IsInGroup()),'Join a party or raid first.')
+    local channel=IsInRaid and IsInRaid() and ((public(call(UnitIsGroupLeader,'player')) or public(call(UnitIsGroupAssistant,'player'))) and 'RAID_WARNING' or 'RAID') or 'PARTY'
+    local send=(C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    assert(send,'Raid chat API unavailable.')
+    local ok,result=pcall(send,message,channel);assert(ok and public(result)~=false,'Raid announcement failed.');return true
+end
+-- Rebuild once after load, profile switch, session creation or journal projection.
+-- Keep even an expired local bid from a just-ended raid so its owner can close it.
+local index,empty=nil,{}
+local function working(d)
+    if not index or index.db~=d or index.src~=d.lootSessions or index.nextID~=d.nextLootID or index.raid~=d.activeRaid then
+        index={db=d,src=d.lootSessions,nextID=d.nextLootID,raid=d.activeRaid,current={},open={}}
+        for id,s in pairs(d.lootSessions or empty) do
+            if d.activeRaid and s.raid==d.activeRaid then index.current[id]=s end
+            if s.status=='bidding' then index.open[id]=s end
+        end
+    end
+    return index
+end
+function L.CurrentSessions(d) return d.activeRaid and working(d).current or empty end
+function L.Active(d)
+    for id,s in pairs(working(d).open) do
+        if s.status~='bidding' then index.open[id]=nil
+        elseif same(s.owner,C.Actor()) then return s end
+    end
+end
+function L.Require(s)
+    local d=A.Data();A.Access.Require(d)
+    assert(L.Sessions(d)[s.id]==s,'Loot profile changed.')
+    assert(same(s.owner,C.Actor()),'This loot session belongs to another officer.')
+    return d
+end
+-- Some Forever groups distribute from the officer's bags without master-loot mode.
+-- When the client identifies a designated ML, only that character can host/confirm.
+function L.MasterUnit()
+    local method,party,raid=call(C_PartyInfo and C_PartyInfo.GetLootMethod)
+    if public(method)==nil then method,party,raid=call(GetLootMethod) end
+    method=public(method)
+    if method==nil and public(call(IsInRaid)) and GetRaidRosterInfo then
+        for i=1,math.min(40,public(call(GetNumGroupMembers)) or 0) do
+            local ok,_,_,_,_,_,_,_,_,_,_,ml=pcall(GetRaidRosterInfo,i)
+            if ok and public(ml) then return 'raid'..i end
+        end
+    end
+    if method~='master' and method~=((Enum and Enum.LootMethod and Enum.LootMethod.Masterlooter) or 2) then return end
+    raid,party=public(raid),public(party)
+    if type(raid)=='number' and raid>0 then return 'raid'..raid end
+    if party==0 then return 'player' end
+    if type(party)=='number' and party>0 then return 'party'..party end
+    return false
+end
+function L.IsML()
+    local unit=L.MasterUnit()
+    return unit==nil or (unit and (unit=='player' or public(call(UnitIsUnit,unit,'player')) or same(C.Identity(unit),C.Actor())))
+end
+-- A proposal is not an award. Keep the publicly displayed winner empty until GP is committed.
+function L.Selection(s)
+    if not s or s.eventID then return end
+    if s.choice then return s.choice.character,s.choice.main,s.choice.quote end
+    if s.status=='pending' or s.status=='delivered' then return s.winner,s.main,s.quote end -- pre-0.5.13
+end
+function L.CanConfirm(s)
+    return s and (s.status=='pending' or s.status=='delivered') and L.Selection(s)
+        and s.raid==A.Data().activeRaid and same(s.owner,C.Actor()) and L.IsML() and L.Sessions(A.Data())[s.id]==s and A.Access.CanEdit(A.Data())
+end
+local function warn(s,phase)
+    local text=L.WarningText(phase,s.link,A.Rules.PriceText(s.prices),s.winner,s.gp,s.endsAt-s.startedAt)
+    local relay=IsInRaid and IsInRaid() and not (public(call(UnitIsGroupLeader,'player')) or public(call(UnitIsGroupAssistant,'player')))
+    if relay and A.Group and A.Group.registered then A.Group.RequestLootWarning(s,phase,text) else L.Announce(text) end
+end
+function L.WarningText(phase,link,price,winner,gp,duration)
+    if phase=='open' then return 'Loot: '..link..' / '..price..' — '..(duration or A.Rules.DefaultBidSeconds)..' seconds. Type + to bid.' end
+    if phase=='close' then return 'Bidding closed: '..link end
+    assert(phase=='win' and winner and gp,'Confirmed award required.')
+    return 'Winner: '..C.CharacterLabel(winner)..' — '..link..' / '..gp..' GP'
+end
+local function awaitingTrade(s)
+    return s.status=='awarded' and s.eventID and not s.deliveredAt
+end
+function L.Start(link,bag,slot,drop)
+    local d=A.Data();A.Access.Require(d);assert(L.IsML(),'Only the Master Looter can start bidding.');assert(d.activeRaid,'Start a raid first.');assert(not L.Active(d),'Finish the current loot session first.')
+    assert(not A.Group or not A.Group.ActiveOffer(),'A loot competition is already open in this group.')
+    local item=L.ResolveBag(link,bag,slot)
+    assert(item.guid,'Item GUID is unavailable; automatic distribution cannot identify this item safely.')
+    assert(item.count==1 and not item.locked,'Split stacked items first and wait until the item is unlocked.')
+    for _,s in pairs(L.Sessions(d)) do assert(s.guid~=item.guid or s.status=='cancelled' or s.status=='undone','This item already has a loot session.') end
+    local info,err=C.GPItem(item.link);assert(info,err)
+    if drop then A.Drops.CheckSelection(d,drop,item.guid) end
+    L.SyncRoster(d)
+    local id=A.Journal.ID(d,d.nextLootID or 1)
+    local started=now()
+    local s={id=id,owner=C.Actor(),raid=d.activeRaid,item=item.item,link=item.link,guid=item.guid,startedAt=started,endsAt=started+A.Rules.BidSeconds(d),status='bidding',bids={}}
+    s.prices=A.Rules.OfferPrices(d,info)
+    assert((IsInRaid and IsInRaid()) or (IsInGroup and IsInGroup()),'Join a party or raid first.')
+    d.lootSessions=d.lootSessions or {};d.nextLootID=id+1;d.lootSessions[id]=s
+    if A.Sync then A.Sync.TouchLoot(d,id) end
+    if A.Group and A.Group.FastOpen then A.Group.FastOpen(d,s) end
+    if A.Drops then A.Drops.BindSession(d,s,drop) end
+    if A.Group then A.Group.Publish(s) end
+    local sent,err=pcall(warn,s,'open')
+    if not sent then s.status='cancelled';if A.Group then A.Group.Publish(s,true) end;notify(s);error(err) end
+    if A.UI then A.UI.browseLoot=nil end;notify(s);return s
+end
+function L.StartDrop(row)
+    local d=A.Data();A.Access.Require(d)
+    A.Drops.CheckSelection(d,row)
+    local chosen
+    local guid=row.record.itemGUIDs and row.record.itemGUIDs[row.unit]
+    if guid then chosen=L.FindGUID(guid) end
+    if not chosen then
+        for _,item in ipairs(L.Bags()) do
+            if item.item==row.item and item.count==1 and not item.locked and item.guid then
+                local ok=pcall(A.Drops.CheckSelection,d,row,item.guid)
+                for _,s in pairs(L.Sessions(d))do if s.guid==item.guid and s.status~='cancelled' and s.status~='undone' then ok=false end end
+                if ok then chosen=item;break end
+            end
+        end
+    end
+    assert(chosen,'Loot this item into your bags first; another copy may already be reserved.')
+    return L.Start(chosen.link,chosen.bag,chosen.slot,row)
+end
+local function storedCharacter(d,member)
+    local chars={};for name in pairs(d.characters)do chars[#chars+1]={name=name} end
+    local row,err=C.MatchMember(member.name,chars)
+    return row and row.name,err
+end
+function L.SyncRoster(d)
+    local guild,complete=guildRosterData()
+    A.Model.SyncRaid(d,L.Roster(),guild,C.Actor(),now(),complete)
+end
+local function matchOffline(name,rows,guid)
+    local row,why=C.MatchMember(name,rows,guid)
+    if row or not guid then return row,why end
+    local exact=C.MatchMember(name,rows)
+    if exact and not exact.guid and exact.online==false and C.FullNameKey(exact.name)==C.FullNameKey(name) then return exact end
+    return nil,why
+end
+function L.Candidate(d,name,raidRoster,guildRoster,guid)
+    local roster,err=matchOffline(name,raidRoster or L.Roster(),guid)
+    if not roster then return nil,err end
+    if roster.otherGuild then return nil,'PUG: not a guild member' end
+    local members=guildRoster or guildRosterData()
+    local member,reason=C.MatchMember(roster.name,members)
+    if roster.guid and (not member or member.guid) then member,reason=C.MatchMember(roster.name,members,roster.guid) end
+    if not member then return nil,reason or 'Guild roster unavailable' end
+    local character,why=storedCharacter(d,member)
+    if not character and why~='Ambiguous identity' then character,why=storedCharacter(d,roster) end
+    if not character then return nil,why=='Ambiguous identity' and why or 'Main is missing; check the Officer Note or wait for Main sync' end
+    local role=A.Model.GuildRole(member.rank);if role=='unknown' then return nil,'Unknown guild rank: '..tostring(member.rank) end
+    local main=d.characters[character];local p=d.players[main]
+    local note=A.Model.MemberMain(d,member)
+    if not p or not note or ((p.name or main):lower()~=note:lower() and main:lower()~=note:lower()) then return nil,'Main changed or is unavailable; check the Officer Note or wait for Main sync' end
+    local ranks={['guild master']=7,officer=6,carry=5,['core raider']=4,raider=3,member=2,newbie=1}
+    return {character=character,main=main,guid=roster.guid or member.guid,class=roster.class or member.class or d.classes[character],role=role,rank=role=='alt' and 0 or (ranks[member.rank:match('^%s*(.-)%s*$'):lower()] or 0),pr=A.Model.Priority(p.ep,p.gp)}
+end
+local function priced(s,c)
+    return c and C.ValidClass(c.class) and (not s.prices or s.prices.ALL or s.prices[c.class])
+end
+local function remember(s,name,guid)
+    s.waitingBids=s.waitingBids or {}
+    s.waitingBids[name]=C.Text(guid) or true
+end
+local function forget(s,name,main,guid)
+    local k=C.FullNameKey(name)
+    for x,g in pairs(s.waitingBids or {}) do
+        if C.FullNameKey(x)==k or (guid and g==guid) then s.waitingBids[x]=nil end
+    end
+    for x in pairs(s.bids) do
+        if C.FullNameKey(x)==k or (main and A.Data().characters[x]==main) then s.bids[x]=nil end
+    end
+end
+function L.WaitingNames(s)
+    local list={};for n in pairs(s.waitingBids or {}) do list[#list+1]=n end
+    table.sort(list);return list
+end
+-- Promote only after the current group, guild note, rank, class and announced price agree.
+-- An unresolved character is never a Main and never contributes a made-up priority.
+function L.ResolveBids(s)
+    if not next(s.waitingBids or {}) then return end
+    local changed=false;local roster,guild=L.Roster(),guildRosterData()
+    for _,n in ipairs(L.WaitingNames(s)) do
+        local g=s.waitingBids[n]
+        if g then
+            local guid=type(g)=='string' and g or nil
+            local row=C.MatchMember(n,roster,guid) or (not guid and C.ChatMember(n,roster))
+            local c=row and L.Candidate(A.Data(),row.name,roster,guild,guid)
+            if priced(s,c) then
+                s.waitingBids[n]=nil
+                for other in pairs(s.bids) do if other~=c.character and A.Data().characters[other]==c.main then s.bids[other]=nil end end
+                s.bids[c.character]=true;changed=true
+                if s.finalBids then
+                    for i=#s.finalBids,1,-1 do local r=s.finalBids[i];if r[2]==c.main or not s.bids[r[1]] then table.remove(s.finalBids,i) end end
+                    s.finalBids[#s.finalBids+1]={c.character,c.main,c.pr,c.role,c.rank}
+                end
+            end
+        end
+    end
+    if not next(s.waitingBids) then s.waitingBids=nil end
+    return changed
+end
+function L.Ranked(s)
+    local d=A.Data();local rows={};local seen={}
+    local raidRoster,guildRoster=L.Roster(),guildRosterData()
+    for name in pairs(s.bids) do
+        local c=L.Candidate(d,name,raidRoster,guildRoster)
+        if priced(s,c) and not seen[c.main] then rows[#rows+1]=c;seen[c.main]=true end
+    end
+    table.sort(rows,function(a,b)
+        if a.role~=b.role then return a.role=='main' end
+        if a.rank~=b.rank then return a.rank>b.rank end
+        if a.pr~=b.pr then return a.pr>b.pr end
+        return a.character:lower()<b.character:lower()
+    end);return rows
+end
+-- Freeze the displayed priority before GP is charged, even after bidders leave the group.
+function L.BidRows(s,ranked)
+    if s.finalBids then return s.finalBids end
+    local rows={};for _,r in ipairs(ranked or L.Ranked(s)) do rows[#rows+1]={r.character,r.main,r.pr,r.role,r.rank} end
+    return rows
+end
+function L.Bid(message,sender,guid)
+    message=C.Text(message);sender=C.Text(sender);if not message or not sender or not A.db then return end
+    message=message:match('^%s*(.-)%s*$');if message~='+' and message~='-' and message~='−' then return end
+    local d=A.Data();local s=L.Active(d);if not s or now()>=s.endsAt then return end
+    local offered=A.Group and A.Group.ActiveOffer();if offered and not same(offered.owner,C.Actor()) then return end
+    if not A.Access.CanEdit(d) or d.activeRaid~=s.raid then return end
+    L.SyncRoster(d)
+    if #sender>200 or sender:find('[%c|]') then return end
+    guid=C.Text(guid)
+    local roster=L.Roster();local row=C.MatchMember(sender,roster,guid) or (not guid and C.ChatMember(sender,roster))
+    local who=row and row.name or sender
+    local c=row and L.Candidate(d,who,roster,nil,guid)
+    forget(s,sender,c and c.main,guid)
+    if who~=sender then forget(s,who,c and c.main,guid) end
+    if message=='+' then
+        if priced(s,c) then s.bids[c.character]=true else remember(s,who,guid) end
+    end
+    L.ResolveBids(s)
+    s.bidSnapshot=L.BidRows(s)
+    if A.Group then A.Group.Publish(s) end
+    if A.UI and A.UI.lootTabShown then A.UI.RefreshLootTab() end
+end
+function L.Assign(s,character)
+    local d=L.Require(s);assert(d.activeRaid==s.raid,'This raid has ended.');assert(L.IsML(),'Only the Master Looter can select the winner.')
+    assert(not s.eventID and (s.status=='pending' or s.status=='review'),'This award can no longer be reassigned.')
+    L.SyncRoster(d)
+    L.ResolveBids(s)
+    local c,reason=L.Candidate(d,character);assert(c,reason or 'Recipient must be a registered guild raider.')
+    assert(C.ValidClass(c.class),'Recipient class is unavailable; check the raid roster.')
+    local quote
+    if s.prices then quote=s.prices.ALL or s.prices[c.class];assert(quote,'No announced price for this class.')
+    else local info,err=C.GPItem(s.link);assert(info,err);quote=A.Rules.Quote(d,info,c.class) end
+    s.winner,s.main,s.quote,s.gp=nil,nil,nil,nil
+    s.choice={character=c.character,main=c.main,guid=c.guid,quote=quote};s.status='pending';s.error=nil
+    notify(s)
+end
+function L.Finish(s)
+    local d=L.Require(s);assert(s.status=='bidding','Bidding is closed.')
+    if d.activeRaid~=s.raid then s.status='cancelled';s.error='Raid ended';notify(s);return end
+    assert(now()>=s.endsAt,'Bidding is still open.')
+    L.SyncRoster(d);L.ResolveBids(s)
+    local ranked=L.Ranked(s);s.finalBids=L.BidRows(s,ranked)
+    local names={};for _,r in ipairs(s.finalBids) do names[r[1]]=true end
+    for _,r in ipairs(s.bidSnapshot or {}) do
+        if s.bids[r[1]] and not names[r[1]] then s.finalBids[#s.finalBids+1]=r end
+    end
+    s.bidSnapshot=nil
+    s.status='review'
+    if ranked[1] and not next(s.waitingBids or {}) then
+        local ok,err=pcall(L.Assign,s,ranked[1].character)
+        if not ok then s.error=tostring(err);A.Print(err) end
+    end
+    if A.Group then A.Group.Publish(s,true) end
+    local ok,err=pcall(warn,s,'close');if not ok then A.Print(err) end
+    notify(s)
+end
+function L.CanDispose(s)
+    local d=A.Data()
+    return s and s.status=='review' and s.raid==d.activeRaid and L.Sessions(d)[s.id]==s
+        and not s.eventID and not s.choice and not s.winner and not s.deliveredAt and now()>=s.endsAt
+        and not next(s.bids) and not next(s.waitingBids or {}) and not next(s.finalBids or {})
+        and same(s.owner,C.Actor()) and L.IsML() and A.Access.CanEdit(d)
+        and (not A.Group or A.Group.CurrentScope()~=nil)
+end
+function L.Dispose(s,outcome)
+    L.Require(s)
+    assert(A.Model.LootDestinations[outcome],'Unknown loot destination.')
+    if s.status==outcome then return false end
+    assert(L.CanDispose(s),'Only the Master Looter may record this outcome after bidding closes with no interested players.')
+    s.status=outcome;s.resolvedAt=now();s.error=nil
+    notify(s)
+    if A.Group then A.Group.Publish(s,true) end
+    return true
+end
+function L.Cancel(s)
+    L.Require(s);assert(not L.trade,'Close the trade first.')
+    assert(s.status=='pending' or s.status=='review' or s.status=='bidding','This session is already finalized.')
+    if s.status=='bidding' then s.finalBids=L.BidRows(s) end
+    L.Announce(s.link..': loot session cancelled.');s.status='cancelled';s.choice=nil;notify(s)
+end
+function L.Confirm(s)
+    local d=L.Require(s)
+    if s.eventID then return false end
+    assert(L.CanConfirm(s),'Only the Master Looter who opened this session may confirm its winner.')
+    local winner,main,quote=L.Selection(s)
+    L.SyncRoster(d)
+    local guid=s.choice and s.choice.guid
+    local roster=L.Roster();local guild=guildRosterData()
+    local current,why=L.Candidate(d,winner,roster,guild,guid)
+    assert(current and current.main==main and priced(s,current),why or 'Recipient or price changed; review the award.')
+    local price=s.prices and (s.prices.ALL or s.prices[current.class])
+    assert(not price or (price.slot==quote.slot and price.cost==quote.cost),'Recipient price changed; select the winner again.')
+    local raider=matchOffline(winner,roster,guid)
+    local member=C.MatchMember(winner,guild,(raider and raider.guid) or guid)
+    if not member then
+        -- Rows with temporarily missing guild GUIDs can still match the exact
+        -- full character name. Never use a mismatching nonempty GUID.
+        local named=C.MatchMember((raider and raider.name) or winner,guild)
+        if named and not named.guid then member=named end
+    end
+    local note=A.Model.MemberMain(d,member)
+    local account=d.players[main]
+    assert(note and account and not (raider and raider.otherGuild) and d.characters[winner]==main and
+        (main:lower()==note:lower() or (account.name or main):lower()==note:lower()),'Recipient Main or guild membership changed; review the award.')
+    local own=(guid and guid==C.UnitGUID('player')) or same(winner,C.Actor())
+    if own and not s.deliveredAt then
+        local copy=L.FindGUID(s.guid)
+        assert(copy and copy.item==s.item and copy.count==1 and not copy.locked,'Your winning item must be in your bags.')
+    end
+    local name=C.ItemDetails(s.link or s.item)
+    local e=A.Model.RecordLoot(d,winner,s.item,'Loot award: '..name,C.Actor(),now(),quote,s,main,own)
+    if A.Group then local ok,err=pcall(A.Group.SendResult,s);if not ok then A.Print(err) end end
+    A.Chat.Award(d,e)
+    if A.Sync and A.Sync.Flush then
+        local ok,err=pcall(A.Sync.Flush)
+        if not ok then A.Print('GP saved locally; guild sync pending: '..tostring(err)) end
+    end
+    local ok,err=pcall(warn,s,'win');if not ok then A.Print(err) end
+    if not own and raider and raider.online~=false and awaitingTrade(s) then
+        pcall(L.TryAwardTrade,s,raider and raider.guid)
+    end
+    notify(s);return true
+end
+function L.Undo(s,reason)
+    local d=L.Require(s);assert(s.status=='awarded','Only committed GP can be undone.')
+    assert(type(reason)=='string' and reason:match('%S'),'Enter a reason.')
+    local e=A.Model.MainPoints(d,s.main,'gp',-s.gp,('Undo loot #%.0f: %s'):format(s.id,reason),C.Actor(),now(),nil,s)
+    A.Chat.Award(d,e);notify(s)
+end
+function L.TradePartner() return C.Identity('NPC') end
+-- Called in the Confirm click. Never change target or accept a trade on behalf
+-- of either player. Use a fresh group unit and the exact physical item.
+function L.TryAwardTrade(s,winnerGUID)
+    local d=A.Data()
+    if not awaitingTrade(s) or L.Sessions(d)[s.id]~=s then return end
+    local item=L.FindGUID(s.guid)
+    if not item or item.item~=s.item or item.locked or item.count~=1 or public(call(InCombatLockdown)) then return end
+    local units={}
+    for _,unit in ipairs(A.Monitor.Units()) do
+        units[#units+1]={unit=unit,name=C.Identity(unit),guid=C.UnitGUID(unit)}
+    end
+    local target=C.MatchMember(s.winner,units,winnerGUID)
+    if not target or (winnerGUID and target.guid~=winnerGUID) or not same(target.name,s.winner)
+        or public(call(UnitIsUnit,target.unit,'player')) or public(call(UnitIsConnected,target.unit))==false then return end
+    if L.trade then
+        if L.trade.database~=d or not same(L.TradePartner(),s.winner) or not same(L.trade.partner,s.winner)
+            or (target.guid and C.UnitGUID('NPC') and C.UnitGUID('NPC')~=target.guid) then return end
+        L.trade.firstAward=s.id;L.trade.autofill=true;L.FillTrade();return true
+    end
+    if TradeFrame and TradeFrame:IsShown() then return end
+    if not InitiateTrade or public(call(CheckInteractDistance,target.unit,2))==false then return end
+    if L.tradeRequest and now()<=L.tradeRequest.untilTime then
+        return L.tradeRequest.database==d and same(L.tradeRequest.winner,s.winner)
+    end
+    local request={database=d,id=s.id,winner=s.winner,guid=target.guid,untilTime=now()+15}
+    L.tradeRequest=request
+    local ok,result=pcall(InitiateTrade,target.unit)
+    if not ok or public(result)==false then
+        if L.tradeRequest==request then L.tradeRequest=nil end
+        return
+    end
+    return true
+end
+function L.TradeShow()
+    local request=L.tradeRequest;L.tradeRequest=nil
+    L.trade=nil;L.closed=nil
+    if not A.Access.CanEdit(A.Data()) then return end
+    local name=L.TradePartner();if not name then return end
+    if request and request.database==A.Data() and now()<=request.untilTime then
+        local guid=C.UnitGUID('NPC')
+        if not same(request.winner,name) or (request.guid and guid and request.guid~=guid) then return end
+    else request=nil end
+    L.trade={partner=name,database=A.Data(),slots={},accepted=false,autofill=true,firstAward=request and request.id}
+    -- For manual placement the trade slot exposes a link, not an item GUID.
+    -- Match only a unique physical copy from the bags before anything moved.
+    local pending={}
+    for _,s in ipairs(L.List(L.trade.database)) do
+        if awaitingTrade(s) and same(s.owner,C.Actor()) and same(s.winner,name) then pending[s.guid]=s end
+    end
+    if next(pending) then
+        local bags,complete=L.Bags()
+        if complete then
+            local seen,manual={},{}
+            for _,item in ipairs(bags) do
+                local k=payload(item.link)
+                if k then
+                    if seen[k] then manual[k]=nil
+                    elseif pending[item.guid] and item.count==1 then manual[k]={id=pending[item.guid].id,guid=item.guid,link=item.link} end
+                    seen[k]=true
+                end
+            end
+            L.trade.manual=manual
+        end
+    end
+    if A.UI then A.UI.ShowTradeAssist() end
+    L.FillTrade()
+end
+function L.FillTrade()
+    local t=L.trade;if not t or t.database~=A.Data() or not same(t.partner,L.TradePartner()) then return end
+    A.Access.Require(t.database)
+    if public(call(InCombatLockdown)) or call(GetCursorInfo) then return end
+    local pickup=container('PickupContainerItem');if not pickup or not ClickTradeButton then return end
+    local used={};for _,v in pairs(t.slots) do used[v.id]=true end
+    local empty
+    for slot=1,6 do if not call(GetTradePlayerItemLink,slot) and not t.slots[slot] then empty=slot;break end end
+    if not empty then t.autofill=false;return end
+    for slot,v in pairs(t.slots) do if payload(call(GetTradePlayerItemLink,slot))~=payload(v.link) then return end end
+    local awards=L.List(t.database)
+    if t.firstAward then
+        for i,s in ipairs(awards) do if s.id==t.firstAward then table.remove(awards,i);table.insert(awards,1,s);break end end
+    end
+    for _,s in ipairs(awards) do
+        if awaitingTrade(s) and same(s.owner,C.Actor()) and same(s.winner,t.partner) and not used[s.id] then
+            local item=L.FindGUID(s.guid)
+            if item and item.item==s.item and item.count==1 and not item.locked then
+                -- Reserve before calling APIs: trade item events can fire synchronously.
+                t.slots[empty]={id=s.id,guid=s.guid,link=item.link};t.accepted=false
+                t.placing=true
+                local ok=pcall(function() pickup(item.bag,item.slot);if not call(GetCursorInfo) then error('Pickup was blocked') end;ClickTradeButton(empty) end)
+                t.placing=false
+                if not ok or call(GetCursorInfo) then
+                    if ClearCursor then ClearCursor() end;t.slots[empty]=nil
+                    t.blocked=true;t.autofill=false;return
+                end
+                return -- Wait for the slot event before filling another item.
+            end
+        end
+    end
+    t.autofill=false
+end
+function L.VerifyTrade(t)
+    if not t or t.database~=A.Data() or not same(t.partner,L.TradePartner()) then return false end
+    if t.manual then
+        local added={}
+        for i=1,6 do
+            local k=payload(call(GetTradePlayerItemLink,i))
+            if t.slots[i] and payload(t.slots[i].link)~=k then t.slots[i]=nil end
+            local v=t.slots[i] or t.manual[k]
+            if v then
+                if added[v.guid] then return false end
+                t.slots[i]=v;added[v.guid]=true
+            end
+        end
+    end
+    local n=0
+    for slot,v in pairs(t.slots) do
+        local s=L.Sessions(t.database)[v.id]
+        if not s or not awaitingTrade(s) or not same(s.winner,t.partner) or payload(call(GetTradePlayerItemLink,slot))~=payload(v.link) then return false end
+        local _,_,count=call(GetTradePlayerItemInfo,slot);if public(count)~=1 then return false end
+        n=n+1
+    end
+    return n>0
+end
+function L.TradeChanged(slot)
+    local t=L.trade;if not t or t.placing then return end;t.accepted=false
+    if slot and t.slots[slot] then
+        local v=t.slots[slot];local link=call(GetTradePlayerItemLink,slot)
+        if payload(link)~=payload(v.link) then t.slots[slot]=nil;t.autofill=false end
+    end
+    -- Filling only on open or explicit button prevents an intentionally removed
+    -- item being silently put back into the trade.
+end
+function L.TradeAccept(player,target)
+    local t=L.trade;if not t then return end
+    -- Some clients settle without a final (1,1). Positive server completion
+    -- plus a verified offered slot and GUID removal is still required below.
+    t.accepted=(public(player)==1 or public(target)==1 or public(player)==true or public(target)==true) and L.VerifyTrade(t)
+    if t.accepted then t.acceptedAt=now() end
+end
+function L.TradeClosed()
+    local t=L.trade
+    if t and t.accepted then t.closedAt=now();L.closed=t end
+    L.trade=nil
+    if A.UI and A.UI.tradeAssist then A.UI.tradeAssist:Hide() end
+end
+function L.TradeSuccess()
+    local t=L.trade or L.closed
+    if not t or not t.accepted or t.database~=A.Data() or now()-(t.acceptedAt or 0)>10 then return end
+    if L.trade and not L.VerifyTrade(t) then return end
+    t.success=true;t.successAt=now();L.delivery=t;L.closed=nil;L.CheckDelivery()
+end
+function L.CheckDelivery()
+    local t=L.delivery;if not t then return end
+    if t.database~=A.Data() then L.delivery=nil;return end
+    local remaining,changed=false,false
+    for _,v in pairs(t.slots) do
+        local s=L.Sessions(t.database)[v.id]
+        if s and awaitingTrade(s) then
+            local found,known=L.FindGUID(v.guid)
+            if known and not found then
+                s.deliveredAt=now();changed=true;if A.Sync then A.Sync.TouchLoot(t.database,s.id) end
+                if A.Sync and A.Sync.Commit then A.Sync.Commit(t.database) end
+                if call(IsInRaid) then
+                    local send=C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
+                    local message='Loot delivered: '..(s.link or s.item)..' to '..C.CharacterLabel(s.winner)..'.'
+                    local ok,result=pcall(send,message,'RAID')
+                    if not ok or (issecretvalue and issecretvalue(result)) or (result~=nil and result~=true and result~=0) then
+                        A.Print('Trade verified, but raid chat could not send the delivery announcement.')
+                    end
+                end
+                if A.Group then A.Group.Publish(s,true) end
+            else remaining=true end
+        end
+
+    end
+    if not remaining or now()-(t.successAt or 0)>10 then
+        if remaining then changed=true;for _,v in pairs(t.slots) do local s=L.Sessions(t.database)[v.id];if s and awaitingTrade(s) then s.error='Trade completed but item removal could not be verified.';if A.Sync then A.Sync.TouchLoot(t.database,s.id) end end end end
+        L.delivery=nil
+    end;if changed then notify() end
+end
+-- Only the session's local owner sends chat. The saved low-water mark avoids
+-- repeating a second after /reload. A delayed frame skips elapsed numbers.
+function L.Countdown(d,s)
+    if not s or s.status~='bidding' or s.raid~=d.activeRaid or not same(s.owner,C.Actor()) then return end
+    local left=math.ceil(s.endsAt-now())
+    if left<1 or left>5 then return end
+    local stamp=A.db.lootCountdown
+    local who=C.FullNameKey(C.Actor())
+    if stamp and stamp.owner==who and stamp.id==s.id and stamp.deadline==s.endsAt and left>=stamp.left then return end
+    local ch=A.Group and A.Group.Channel()
+    if not ch or not L.IsML() or not A.Group.CurrentScope() then return end
+    local send=(C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if send then A.db.lootCountdown={id=s.id,deadline=s.endsAt,owner=who,left=left};pcall(send,tostring(left),ch) end
+end
+function L.Tick()
+    if not A.db then return end
+    local d=A.Data();local s=L.Active(d)
+    L.Countdown(d,s)
+    local request=L.tradeRequest
+    if request and (request.database~=d or now()>request.untilTime) then
+        L.tradeRequest=nil
+    end
+    if d.activeRaid and (not L.retryAt or now()>=L.retryAt) then
+        L.retryAt=now()+2
+        -- Bidder data can arrive after the timer. Refresh closed, unconfirmed
+        -- offers as well; never replace the ML's manual choice.
+        local refreshed=false
+        for _,offer in pairs(L.CurrentSessions(d)) do
+            if offer.raid==d.activeRaid and (offer.status=='bidding' or offer.status=='review' or offer.status=='pending')
+                and next(offer.waitingBids or {}) and same(offer.owner,C.Actor()) and A.Access.CanEdit(d) then
+                if not refreshed then L.SyncRoster(d);refreshed=true end
+                if L.ResolveBids(offer) then
+                    if offer.status=='bidding' then offer.bidSnapshot=L.BidRows(offer)
+                    elseif not next(offer.waitingBids or {}) and offer.status=='review' then
+                        local ranked=L.Ranked(offer);if ranked[1] then L.Assign(offer,ranked[1].character) end
+                    end
+                    if A.Group then A.Group.Publish(offer,true) end;notify(offer)
+                end
+            end
+        end
+    end
+    if s and (now()>=s.endsAt or d.activeRaid~=s.raid) then
+        local ended=d.raids[s.raid] and d.raids[s.raid].finish
+        if A.Access.CanEdit(d) and (ended or (s.raid==d.activeRaid and (not A.Group or A.Group.CurrentScope()) and L.IsML())) then
+            local ok,err=pcall(L.Finish,s);if not ok then s.status='review';s.error=tostring(err);notify(s);A.Print(err) end end
+    end
+    if L.closed and now()-(L.closed.closedAt or 0)>10 then L.closed=nil end
+    if L.delivery then L.CheckDelivery() end
+    if L.trade and L.trade.autofill then
+        local ok,err=pcall(L.FillTrade);if not ok then L.trade.autofill=false;A.Print(err) end
+    end
+end
+function L.TradeResult(...)
+    for i=1,select('#',...) do
+        local value=public(select(i,...))
+        if type(value)=='number' and GetGameMessageInfo then
+            local constant=C.Text(call(GetGameMessageInfo,value))
+            if constant=='ERR_TRADE_COMPLETE' then return 'complete' end
+            if constant=='ERR_TRADE_CANCELLED' then return 'cancelled' end
+        elseif type(value)=='string' then
+            if ERR_TRADE_COMPLETE and value==ERR_TRADE_COMPLETE then return 'complete' end
+            if ERR_TRADE_CANCELLED and value==ERR_TRADE_CANCELLED then return 'cancelled' end
+        end
+    end
+end
+function L.Init()
+    if L.frame then return end
+    local f=CreateFrame('Frame');L.frame=f
+    for _,event in ipairs({'CHAT_MSG_RAID','CHAT_MSG_RAID_LEADER','CHAT_MSG_PARTY','CHAT_MSG_PARTY_LEADER','TRADE_SHOW','TRADE_PLAYER_ITEM_CHANGED','TRADE_TARGET_ITEM_CHANGED','TRADE_ACCEPT_UPDATE','TRADE_CLOSED','TRADE_REQUEST_CANCEL','UI_INFO_MESSAGE','BAG_UPDATE_DELAYED'}) do pcall(f.RegisterEvent,f,event) end
+    f:SetScript('OnEvent',function(_,event,...)
+        local args={...};local ok,err=pcall(function()
+            if not A.db then return end
+            if event=='CHAT_MSG_RAID' or event=='CHAT_MSG_RAID_LEADER' or event=='CHAT_MSG_PARTY' or event=='CHAT_MSG_PARTY_LEADER' then L.Bid(args[1],args[2],args[12])
+            elseif event=='TRADE_SHOW' then L.TradeShow()
+            elseif event=='TRADE_PLAYER_ITEM_CHANGED' then L.TradeChanged(args[1])
+            elseif event=='TRADE_TARGET_ITEM_CHANGED' then L.TradeChanged()
+            elseif event=='TRADE_ACCEPT_UPDATE' then L.TradeAccept(args[1],args[2])
+            elseif event=='TRADE_CLOSED' then L.TradeClosed()
+            elseif event=='TRADE_REQUEST_CANCEL' then L.tradeRequest=nil;L.trade=nil;L.closed=nil;if A.UI and A.UI.tradeAssist then A.UI.tradeAssist:Hide() end
+            elseif event=='UI_INFO_MESSAGE' then
+                local result=L.TradeResult(unpack(args))
+                if result=='complete' then L.TradeSuccess() elseif result=='cancelled' then L.tradeRequest=nil;L.trade=nil;L.closed=nil;if A.UI and A.UI.tradeAssist then A.UI.tradeAssist:Hide() end end
+            elseif event=='BAG_UPDATE_DELAYED' then L.CheckDelivery();if A.UI and A.UI.dropShown then A.UI.RefreshDrop() end end
+        end);if not ok then A.Print(err) end
+    end)
+    local elapsed=0;f:SetScript('OnUpdate',function(_,dt) elapsed=elapsed+dt;if elapsed>=.25 then elapsed=0;L.Tick() end end)
+    if hooksecurefunc then
+        local function bagClick(button,which)
+            if which~='LeftButton' or not A.db or not IsControlKeyDown or not IsControlKeyDown() or not IsShiftKeyDown or not IsShiftKeyDown() or not A.Access.CanEdit(A.Data()) then return end
+            local bag=button.GetBagID and button:GetBagID() or (button:GetParent() and button:GetParent():GetID())
+            local slot=button:GetID();local item=bag and L.BagItem(bag,slot)
+            if item then A.Safe(function() L.Start(item.link,bag,slot);if DressUpFrame then DressUpFrame:Hide() end end) end
+        end
+        if ContainerFrameItemButtonMixin and ContainerFrameItemButtonMixin.OnModifiedClick then
+            hooksecurefunc(ContainerFrameItemButtonMixin,'OnModifiedClick',bagClick)
+        elseif ContainerFrameItemButton_OnModifiedClick then
+            hooksecurefunc('ContainerFrameItemButton_OnModifiedClick',bagClick)
+        elseif HandleModifiedItemClick and GetMouseButtonClicked then
+            hooksecurefunc('HandleModifiedItemClick',function(link,location)
+                if not A.db or not IsControlKeyDown or not IsControlKeyDown() or not IsShiftKeyDown or not IsShiftKeyDown() or GetMouseButtonClicked()~='LeftButton' or not A.Access.CanEdit(A.Data()) then return end
+                local bag,slot
+                if location and location.IsBagAndSlot and location:IsBagAndSlot() then bag,slot=location:GetBagAndSlot() end
+                A.Safe(function() L.Start(link,bag,slot) end)
+            end)
+        end
+        if GameTooltip and GameTooltip.SetBagItem then hooksecurefunc(GameTooltip,'SetBagItem',function(tooltip,bag,slot)
+            if not A.db then return end
+            local item=L.BagItem(bag,slot);if not item or not item.guid then return end
+            for _,s in ipairs(L.List(A.Data())) do if s.guid==item.guid and awaitingTrade(s) then tooltip:AddLine('Redoubt: '..C.CharacterLabel(s.winner)..' / '..s.gp..' GP / pending trade',.9,.75,.4);tooltip:Show();break end end
+        end) end
+    end
+end

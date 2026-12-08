@@ -1,0 +1,696 @@
+local _, A = ...
+-- Stable history generation, independent of addon/transport releases. Nil is pre-season.
+A.season=1
+local M={MIN_GP=50}; A.Model=M
+local function text(v)
+    assert(type(v)=='string' and v:match('%S') and #v<=200 and not v:find('[\r\n|\t]'),'Neplatny text nebo oddelovac v textu.')
+    return v:match('^%s*(.-)%s*$')
+end
+local function number(v)
+    local n=tonumber(v)
+    assert(n and n==n and n~=math.huge and n~=-math.huge and math.abs(n)<=100000000,'Neplatny pocet bodu.')
+    return n
+end
+function M.Copy(v)
+    if type(v)~='table' then return v end
+    local t={}; for k,x in pairs(v) do t[k]=M.Copy(x) end; return t
+end
+function M.New()
+    return {schema=2,season=A.season,players={},characters={},classes={},ranks={},ledger={},nextID=1,raids={}}
+end
+-- Before any pane, journal or raid listener starts, migrate the active AND inactive
+-- profiles. Carry only identity/configuration; never copy an old row or journal.
+local function portableSetup(old)
+    local d=M.New()
+    for k,p in pairs(old.players or {}) do d.players[k]={name=p.name or k,rank=p.rank,ep=0,gp=M.MIN_GP} end
+    for _,k in ipairs({'characters','classes','ranks','rules','guildSnapshot'}) do
+        if old[k] then d[k]=M.Copy(old[k]) end
+    end
+    -- Offline readers keep this neutral setup until an officer publishes it.
+    -- It is not a history snapshot and never contains a balance or event.
+    d.pendingSetup={players={},characters=M.Copy(d.characters),classes=M.Copy(d.classes),ranks=M.Copy(d.ranks),rules=M.Copy(d.rules)}
+    for k,p in pairs(d.players)do d.pendingSetup.players[k]={name=p.name,rank=p.rank} end
+    if old.guildSync and old.guildSync.guild then
+        d.guildSync={v=3,season=A.season,guild=old.guildSync.guild,entries={}}
+    end
+    return d
+end
+function M.OpenSeason(db)
+    local function supported(id)
+        assert(id==nil or (type(id)=='number' and id>=0 and id%1==0 and id<=A.season),
+            'Saved data requires a newer addon. It has not been reset.')
+    end
+    supported(db.season)
+    local renew={};local changed=db.season~=A.season
+    for name,p in pairs(db.profiles) do
+        supported(p.season);if p.guildSync then supported(p.guildSync.season) end
+        if p.season~=A.season or (p.guildSync and p.guildSync.season~=A.season) then
+            renew[name]=portableSetup(p);changed=true
+            if db.localHistoryRecovery then db.localHistoryRecovery[name]=nil end
+        end
+    end
+    if changed then
+        for name,p in pairs(renew) do db.profiles[name]=p end
+        db.groupRuns=nil;db.localBreaks=nil;db.lootCountdown=nil;db.preImportBackup=nil
+        db.season=A.season
+    end
+end
+-- Verified directory entries identify characters; roster snapshots supply membership.
+function M.Directory(d)
+
+    return A.Sync and A.Sync.Directory and A.Sync.Directory(d) or nil
+end
+function M.MemberMain(d,member,directory)
+    if not member then return end
+
+    local index=directory or M.Directory(d);local row=index and index[A.Compat.RosterNameKey(member.name)]
+    if index and member.guid and A.Sync and A.Sync.DirectoryGUID then
+        local byGUID=A.Sync.DirectoryGUID(index,member.guid)
+        if byGUID and (not row or (row.value.guid and row.value.guid~=member.guid) or A.Journal.Compare(row.entry,byGUID.entry)) then row=byGUID end
+    end
+    if row then
+        local v=row.value
+        if not v.guid or not member.guid or v.guid==member.guid then return v.main or nil end
+    end
+end
+function M.AuthorMain(d,actor,guild)
+    local member=A.Compat.MatchMember(actor,guild or (A.GuildMembers and A.GuildMembers()) or {})
+    return member and M.MemberMain(d,member)
+end
+
+local function record(d,kind,fields,actor,stamp,commit)
+    if not fields.raid and (kind=='points' or kind=='loot' or kind=='decay') then fields.raid=(not A.Group or not A.Group.Detached or not A.Group.Detached(d)) and d.activeRaid or nil end
+    fields.id=A.Journal and A.Journal.ID(d,d.nextID) or d.nextID; d.nextID=fields.id+1
+    if A.Journal and A.db and d==A.Data() then fields.syncExplicitScope=true end
+    fields.season=d.season;fields.kind=kind; fields.actor=actor or 'local'; fields.time=stamp or 0
+    fields.actorMain=M.AuthorMain(d,fields.actor)
+    d.ledger[#d.ledger+1]=fields
+    if commit then commit(fields) end -- Finalize balance and session before change notifications.
+    if A.Sync then if A.Sync.Authored then A.Sync.Authored(d,fields) end;A.Sync.Dirty(d) end
+    if A.Group then pcall(A.Group.OnRecord,d,fields) end
+    if A.Chat then A.Chat.Author(d,fields) end
+    return fields
+end
+function M.AddPlayer(d,character,player,ep,gp,actor,stamp,rank,class)
+    character,player,ep,gp=text(character),text(player),number(ep),number(gp)
+    rank=text(rank or 'Raider')
+    assert(not d.characters[character],'Postava uz existuje.')
+    assert(not d.players[player],'Hrac uz existuje; nova postava musi pouzit jeho sdileny ucet.')
+    assert(ep>=0 and gp>=0,'EP a GP nesmi byt zaporne.')
+    gp=math.max(M.MIN_GP,gp)
+    d.players[player]={name=player,rank=rank,ep=ep,gp=gp}
+    d.characters[character]=player; d.classes[character]=class
+    if A.Sync then A.Sync.Dirty(d) end
+end
+function M.LinkCharacter(d,character,player,actor,stamp,class)
+    character,player=text(character),text(player)
+    assert(d.players[player],'Hrac neexistuje.')
+    assert(not d.characters[character],'Postava uz existuje; prelinkovani by zmenilo historii.')
+    d.characters[character]=player; d.classes[character]=class
+    if A.Sync then A.Sync.Dirty(d) end
+end
+-- Membership is local raid evidence, not a persistent Main mapping. An old
+-- character link must remain available for history, never for awarding a PUG.
+local raidIdentities=setmetatable({},{__mode='k'})
+local function raidAccount(d,name)
+    local index=raidIdentities[d]
+    if index then
+        local m=index[A.Compat.FullNameKey(name)]
+        if m then return m.main or false,m.pug end
+    end
+    if A.db and A.Data and d==A.Data() then
+        local row=A.Compat.MatchMember(name,A.GuildMembers());local main=row and M.MemberMain(d,row)
+        local key=d.characters[name];local player=key and d.players[key]
+        return main and player and ((player.name or key):lower()==main:lower() or key:lower()==main:lower()) and key or false
+    end
+    return d.characters[name] or false
+end
+function M.RecordLoot(d,character,item,reason,actor,stamp,quote,session,expectedMain,delivered)
+    if A.Access then A.Access.Require(d) end
+    character,item,reason=text(character),text(item),text(reason)
+    assert(item:match('^item:%d+$'),'Invalid loot item.')
+    A.Rules.ValidateQuote(quote,quote.cost)
+    local main=raidAccount(d,character)
+    local player=main and d.players[main]
+    assert(player and (not expectedMain or main==expectedMain),'Award not saved: the character no longer has the selected guild Main.')
+    local before=number(player.gp);local after=before+quote.cost
+    assert(after>=M.MIN_GP and after<=100000000,'GP balance out of range.')
+    if session then
+        assert(d.activeRaid==session.raid and (d.lootSessions or {})[session.id]==session and not session.eventID,'Award already recorded or session changed.')
+        for _,e in ipairs(d.ledger) do assert(e.lootSession~=session.id,'This award already has a GP entry.') end
+        for id,other in pairs(d.lootSessions) do
+            assert(id==session.id or other.guid~=session.guid or not other.eventID or other.status=='undone','This physical item already has a confirmed GP award.')
+        end
+    end
+    local entry={main=main,character=character,item=item,currency='gp',delta=quote.cost,reason=reason,
+        before=before,after=after,pricing=M.Copy(quote),raid=session and session.raid,lootSession=session and session.id}
+    return record(d,'loot',entry,actor,stamp,function(e)
+        player.gp=after
+        if session then
+            session.winner,session.main,session.quote,session.gp=character,main,quote,quote.cost
+            session.choice=nil;session.eventID=e.id;session.status='awarded'
+            if A.Sync and A.Sync.TouchLoot then A.Sync.TouchLoot(d,session.id) end
+            if delivered then session.deliveredAt=session.deliveredAt or stamp end
+        end
+    end)
+end
+function M.MainPoints(d,main,currency,delta,reason,actor,stamp,guild,undo)
+    if A.Access then A.Access.Require(d) end
+    main,reason=text(main),text(reason);delta=number(delta)
+    assert(currency=='ep' or currency=='gp','Pouzij ep nebo gp.')
+    if undo then
+        assert(d.lootSessions and d.lootSessions[undo.id]==undo and undo.status=='awarded' and undo.eventID
+            and main==undo.main and currency=='gp' and delta==-undo.gp,'Loot reversal does not match the award.')
+    else assert(delta~=0,'Zmena bodu nesmi byt nula.') end
+    local key
+    for candidate,p in pairs(d.players) do
+        if candidate:lower()==main:lower() or (p.name or candidate):lower()==main:lower() then
+            assert(not key,'Nejednoznacny Main; existuje vice uctu se stejnym jmenem.')
+            key=candidate
+        end
+    end
+    -- A manual command names the account, not the raid character. Check a
+    -- historical guest link only if it could route this command to that guest;
+    -- unrelated/offline guild accounts retain normal manual adjustments.
+    if key and guild then
+        local restricted=false
+        for _,m in pairs(raidIdentities[d] or {}) do
+            if not m.main and d.characters[m.character]==key then restricted=true;break end
+        end
+        if restricted then
+            local member=false
+            for _,r in ipairs(M.GuildRows(d,guild)) do
+                if r.key==key and not r.pending then
+                    for _,char in ipairs(r.characters) do
+                        local seen=raidIdentities[d][A.Compat.FullNameKey(char.character)]
+                        if not seen or seen.main==key then member=true;break end
+                    end
+                end
+                if member then break end
+            end
+            assert(member,'No current guild Main for this raid guest. No EP/GP changed.')
+        end
+    end
+    local registration
+    if not key and guild then
+        -- Guild overview can show verified accounts before their first raid.
+        -- Resolve exactly that view, then stage only the requested account.
+        local match
+        for _,row in ipairs(M.GuildRows(d,guild)) do
+            if not row.pending and row.main:lower()==main:lower() then
+                assert(not match,'Nejednoznacny Main; existuje vice uctu se stejnym jmenem.')
+                match=row
+            end
+        end
+        if match then
+            key=match.key or match.main
+            if not d.players[key] then
+                registration=M.New()
+                for i,character in ipairs(match.characters) do
+                    if i==1 then
+                        M.AddPlayer(registration,character.character,key,0,M.MIN_GP,actor,stamp,character.rank,character.class)
+                    else M.LinkCharacter(registration,character.character,key,actor,stamp,character.class) end
+                end
+            end
+        end
+    end
+    assert(key,'Neznamy Main. Pouzij jmeno ze sloupce Main / Officer Note. Pokud se guild roster jeste nacita, zkus prikaz znovu.')
+    local p=registration and registration.players[key] or d.players[key];local balance=p[currency]+delta
+    assert(balance>=(currency=='gp' and M.MIN_GP or 0) and balance<=100000000,'Vysledek bodu mimo rozsah: EP minimum 0, GP minimum 50.')
+    -- Invalid commands never create accounts or partially link characters.
+    if registration then
+        d.players[key]=p
+        for character,player in pairs(registration.characters) do
+            d.characters[character]=player;d.classes[character]=registration.classes[character]
+        end
+    end
+    p[currency]=balance
+    return record(d,'points',{main=key,scope='main',currency=currency,delta=delta,reason=reason,
+        manual=not undo and 1 or nil,manualRank=not undo and p.rank or nil,raid=undo and undo.raid,undoLoot=undo and undo.id},actor,stamp,undo and function(e)
+            undo.status='undone';undo.undoEvent=e.id;if A.Sync and A.Sync.TouchLoot then A.Sync.TouchLoot(d,undo.id) end
+        end)
+end
+function M.EnsureMinimumGP(d,actor,stamp)
+    local keys={}
+    for main,p in pairs(d.players) do
+        assert(number(p.gp)>=0,'Neplatne GP.')
+        if p.gp<M.MIN_GP then keys[#keys+1]=main end
+    end
+    table.sort(keys)
+    for _,main in ipairs(keys) do
+        local before=d.players[main].gp;d.players[main].gp=M.MIN_GP
+        record(d,'points',{main=main,scope='main',currency='gp',delta=M.MIN_GP-before,before=before,after=M.MIN_GP,reason='Minimum GP 50'},actor,stamp)
+    end
+    return #keys
+end
+function M.Decay(d,actor,stamp)
+    if A.Access then A.Access.Require(d) end
+    assert(not d.activeRaid and not (A.db and d==A.Data() and A.Access and A.Access.RaidInProgress(d)),'Decay is only available between raids.')
+    local changes={}
+    -- Validate the entire batch first; no account is changed on a later error.
+    for main,p in pairs(d.players) do
+        local ep,gp=number(p.ep),number(p.gp)
+        assert(ep>=0 and gp>=0,'Neplatny zustatek hrace.')
+        changes[#changes+1]={main=main,ep=ep,gp=gp,newEP=ep*.8,newGP=math.max(M.MIN_GP,gp*.8)}
+    end
+    assert(#changes>0,'Zadni evidovani hraci pro decay.')
+    table.sort(changes,function(a,b) return a.main<b.main end)
+    local e=record(d,'decay',{chatVersion=1,rate=.2,minimumGP=M.MIN_GP,playerCount=#changes,label='Decay 20% / '..#changes..' players',reason='Decay 20%'},actor,stamp)
+    for _,change in ipairs(changes) do
+        local p=d.players[change.main];p.ep=change.newEP;p.gp=change.newGP
+        for _,currency in ipairs({'ep','gp'}) do
+            local before=change[currency];local after=p[currency]
+            record(d,'points',{main=change.main,scope='main',currency=currency,delta=after-before,before=before,after=after,decay=e.id,reason='Decay 20% (#'..e.id..')'},actor,stamp)
+        end
+    end
+    return e
+end
+function M.StartRaid(d,name,actor,stamp)
+    if A.Access then A.Access.RequireRaidControl(d) end
+    assert(not d.activeRaid,'Raid uz bezi; nejdriv End Raid.')
+    name=text(name)
+    local grouped=A.Group and A.Group.HasParty and A.Group.HasParty() or nil
+    local recorder=grouped and A.Drops and A.Drops.Master() or nil
+    local e=record(d,'raidStart',{chatVersion=1,name=name,startedGrouped=grouped,lootRecorder=recorder},actor,stamp)
+    d.activeRaid=e.id; d.lastRaid=e.id
+    d.raids[e.id]={name=name,start=e.time,owner=e.actor,startedGrouped=grouped,lootRecorder=recorder,checkpoints={},bosses={}}
+    if A.Group and A.Group.Started then A.Group.Started(d,e.id,d.raids[e.id]) end
+    if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end
+end
+function M.Checkpoint(d,label,names,actor,stamp)
+    if A.Access then A.Access.RequireRaidControl(d) end
+    assert(d.activeRaid,'Nejdriv Start Raid.')
+    label=text(label); assert(#names>0,'Prazdny roster.')
+    local snapshot,seen={},{}
+    for _,name in ipairs(names) do
+        name=text(name); assert(not seen[name],'Duplicitni identita v rosteru.'); seen[name]=true
+        local main,pug=raidAccount(d,name);snapshot[#snapshot+1]={character=name,main=main,pug=pug}
+    end
+    local e=record(d,'checkpoint',{raid=d.activeRaid,label=label,roster=snapshot},actor,stamp)
+    local raid=d.raids[d.activeRaid]; raid.checkpoints[#raid.checkpoints+1]=e.id
+    raid.latestSnapshot=e.roster; raid.snapshotTime=e.time
+end
+function M.Attendance(d,rows,actor,stamp)
+    if A.Access then A.Access.RequireRaidControl(d) end
+    assert(d.activeRaid,'Nejdriv Start Raid.')
+    local raid=d.raids[d.activeRaid]
+    assert(not raid.attendance,'Attendance uz byla potvrzena; EP nelze pripsat podruhe.')
+    local ep=10 -- Fixed on-time attendance reward, once per Main per raid.
+    assert(type(rows)=='table' and #rows>0 and #rows<=40,'Neplatna tabulka attendance.')
+    local checks,roster,awards,seen,players={},{},{},{},{}
+    local pending=0
+    -- Validate the complete transaction before changing any balance or ledger entry.
+    for _,row in ipairs(rows) do
+        assert(type(row)=='table' and type(row.present)=='boolean','Neplatne zaskrtavaci pole attendance.')
+        local character=text(row.character);assert(not seen[character],'Duplicitni postava v attendance.');seen[character]=true
+        local main,pug=raidAccount(d,character)
+        checks[#checks+1]={character=character,main=main,pug=pug,present=row.present}
+        if row.present then
+            roster[#roster+1]={character=character,main=main,pug=pug}
+            if main then
+                local player=d.players[main];assert(player,'Chybi hracsky ucet.')
+                assert(number(player.ep)+ep<=100000000,'Vysledek bodu mimo rozsah.')
+                if not players[main] then awards[#awards+1]={main=main,character=character};players[main]=true end
+            else pending=pending+1 end
+        end
+    end
+    assert(#roster>0,'Zaskrtni alespon jednu pritomnou postavu.')
+    local e=record(d,'attendance',{raid=d.activeRaid,label='On-time attendance',roster=roster,attendanceChecks=checks,epPerMain=ep,awardedMains=#awards,pendingCharacters=pending},actor,stamp)
+    raid.attendance=e
+    raid.latestSnapshot=e.roster;raid.snapshotTime=e.time
+    for _,award in ipairs(awards) do
+        d.players[award.main].ep=d.players[award.main].ep+ep
+        record(d,'points',{raid=d.activeRaid,attendance=e.id,character=award.character,main=award.main,currency='ep',delta=ep,reason='On-time attendance'},actor,stamp)
+    end
+    return e
+end
+M.BossFlags=A.Rules.BossFlags
+M.BossEP=A.Rules.DefaultBossEP
+M.BossLabels={bossKill='Boss kill',topDamage='Top damage',death='Death',majorFuckup='Major fuckup',specialAssignment1='Special assignment +1',specialAssignment2='Special assignment +2',specialAssignment3='Special assignment +3'}
+local function bossAmounts(flags,rates)
+    local delta,pos,neg,reasons=0,false,false,{}
+    for _,k in ipairs(M.BossFlags) do if flags[k] then
+        local n=rates[k];delta=delta+n
+        if n>0 then pos=true elseif n<0 then neg=true end
+        reasons[#reasons+1]=M.BossLabels[k]..' ('..(n>0 and '+' or '')..n..')'
+    end end
+    return delta,pos and neg,reasons
+end
+M.BossAmounts=bossAmounts
+local function bossReason(name,reasons)
+    local suffix=table.concat(reasons,', ')
+    -- Keep all reasons; only shorten the redundant boss name to fit a ledger reason.
+    return (#name+#suffix+2<=200 and name or name:sub(1,math.max(0,195-#suffix))..'...')..': '..suffix
+end
+function M.Boss(d,name,actor,stamp,assessments,notify)
+    if A.Access then A.Access.RequireRaidControl(d) end
+    -- Close a prior local action before signing the kill and its EP rows as one unit.
+    if A.Sync and A.Sync.dirty and A.Sync.d==d then A.Sync.Flush() end
+    assert(d.activeRaid,'Nejdriv Start Raid.'); name=text(name)
+    assert(not d.raids[d.activeRaid].bosses[name],'Boss uz je v tomto raidu zaznamenan.')
+    local epValues=A.Rules.Get(d).bossEP
+    local checked;local accounts,awards={},{}
+    if assessments~=nil then
+        assert(type(assessments)=='table' and #assessments<=40,'Neplatna tabulka raidu.')
+        checked={};local seen={}
+        for _,row in ipairs(assessments) do
+            assert(type(row)=='table','Neplatny radek hodnoceni.')
+            local character=text(row.character);assert(not seen[character],'Duplicitni postava v hodnoceni.');seen[character]=true
+            local main,pug=raidAccount(d,character)
+            local entry={character=character,main=main,pug=pug}
+            for _,key in ipairs(M.BossFlags) do
+                assert(row[key]==nil or type(row[key])=='boolean','Neplatne zaskrtavaci pole.')
+                entry[key]=row[key]==true
+            end
+            checked[#checked+1]=entry
+            if entry.main then
+                local flags=accounts[entry.main] or {};accounts[entry.main]=flags
+                -- Shared Main accounts receive each checked category once per boss.
+                for _,key in ipairs(M.BossFlags) do if entry[key] then flags[key]=true end end
+            end
+        end
+    end
+    -- Validate every resulting balance before recording the boss or changing any EP.
+    local changed=0
+    for main,flags in pairs(accounts) do
+        local delta,mixed,reasons=bossAmounts(flags,epValues)
+        if delta~=0 or mixed then
+            if delta~=0 then changed=changed+1 end
+            local before=number(d.players[main].ep);local after=before+delta
+            assert(after>=0 and after<=100000000,'EP mimo rozsah pro '..main..': minimum 0. Uprav hodnoceni.')
+            local reason=bossReason(name,reasons)
+            awards[#awards+1]={main=main,delta=delta,before=before,after=after,reason=text(reason)}
+        end
+    end
+    table.sort(awards,function(a,b) return a.main<b.main end)
+    local raid=d.raids[d.activeRaid]
+    -- Descriptive context only; it cannot start a session on the receiver.
+    local e=record(d,'boss',{raid=d.activeRaid,raidName=raid.name,name=name,assessments=checked,bossAccounting=2,epValues=M.Copy(epValues),bossNotice=notify and 1 or nil},actor,stamp)
+    d.raids[d.activeRaid].bosses[name]=e.id
+    for _,award in ipairs(awards) do
+        d.players[award.main].ep=award.after
+        award.scope='main';award.currency='ep';award.raid=d.activeRaid;award.boss=e.id
+        record(d,'points',award,actor,stamp)
+    end
+    if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end
+    return e,changed
+end
+function M.Break(d,minutes,actor,stamp)
+    if A.Access then A.Access.RequireRaidControl(d) end
+    assert(d.activeRaid,'Nejdriv Start Raid.')
+    minutes=number(minutes); assert(minutes>=1 and minutes<=60 and minutes%1==0,'Pauza: 1 az 60 minut.')
+    local e=record(d,'break',{raid=d.activeRaid,delta=minutes,reason='Break Time'},actor,stamp)
+    d.raids[d.activeRaid].breakUntil=e.time+minutes*60
+end
+local function finishRaid(d,actor,stamp,id,departed)
+    id=id or d.activeRaid;assert(id,'Zadny aktivni raid.')
+    local raid=d.raids[id]
+    assert(raid and not raid.finish,'Raid already ended.')
+    local e=record(d,'raidEnd',{chatVersion=1,raid=id,departed=departed},actor,math.max(stamp or A.Compat.Now(),raid.start),function(e)
+        raid.finish=e.time;raid.breakUntil=nil;d.lastRaid=id;if d.activeRaid==id then d.activeRaid=nil end
+    end)
+    if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end
+    return e
+end
+function M.EndRaid(d,actor,stamp)
+    if A.Access then A.Access.RequireRaidControl(d) end
+    finishRaid(d,actor,stamp)
+end
+function M.EndDepartedRaid(d,m,stamp)
+    local leave=A.Group.departure
+    assert((not A.Group.HasParty(m.category) or leave and leave.scope==m.scope) and m==A.Group.RunMemory(m.scope) and m.controller and m.grouped and not m.left and d.raids[m.id] and d.raids[m.id].start==m.start,'Raid membership changed.')
+    A.Access.Require(d);finishRaid(d,A.Compat.Actor(),stamp or A.Compat.Now(),m.id,true)
+end
+function M.Priority(ep,gp)
+    return ep/math.max(M.MIN_GP,gp)
+end
+function M.Standings(d,names)
+    local rows={}
+    if not names then names={}; for name in pairs(d.characters) do names[#names+1]=name end end
+    local seen={}
+    for _,name in ipairs(names) do
+        local key=d.characters[name]; local p=key and d.players[key]
+        if p and not seen[name] then
+            seen[name]=true
+            rows[#rows+1]={character=name,player=p.name or key,key=key,rank=p.rank,priority=d.ranks[p.rank] or 0,ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp),class=d.classes[name]}
+        end
+    end
+    table.sort(rows,function(a,b)
+        if a.priority~=b.priority then return a.priority>b.priority end
+        if a.pr~=b.pr then return a.pr>b.pr end
+        return a.character<b.character
+    end)
+    return rows
+end
+-- Public history is a read-only projection; full raid state remains restorable.
+function M.ActivityHistory(d)
+    local rows,raidFor,gapFor,active,lastRaid={},{},{},nil,0
+    local changedRaids={}
+    -- Old manual EP/GP entries did not store a raid ID. Reconstruct association
+    -- from ledger order (not timestamps, which can overlap), without rewriting it.
+    for _,e in ipairs(d.ledger) do
+        if e.kind=='raidStart' then active=e.id;lastRaid=e.id end
+        raidFor[e.id]=e.raid or (not e.syncExplicitScope and active);gapFor[e.id]='outside:'..lastRaid
+        if raidFor[e.id] and (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) then changedRaids[raidFor[e.id]]=true end
+        if e.kind=='raidEnd' then active=nil end
+    end
+    -- Old clients signed the checkboxes, not a row when they cancelled.
+    -- Recover those rows for display without rewriting the original records.
+    local epAfter,recorded={},{}
+    for i=#d.ledger,1,-1 do
+        local e=d.ledger[i]
+        if (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) and not e.decay then rows[#rows+1]={kind='points',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]}
+        elseif e.kind=='decay' then rows[#rows+1]={kind='decay',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]} end
+        if e.kind=='points' and e.currency=='ep' and d.players[e.main] then
+            epAfter[e.main]=e.before or ((epAfter[e.main] or d.players[e.main].ep)-e.delta)
+            if e.boss then
+                local t=recorded[e.boss] or {};recorded[e.boss]=t;t[e.main]=true
+            end
+        elseif e.kind=='boss' then
+            if not e.bossAccounting and e.assessments and e.epValues then
+                local flags={}
+                for _,r in ipairs(e.assessments) do if r.main and d.players[r.main] and not (recorded[e.id] and recorded[e.id][r.main]) then
+                    local t=flags[r.main] or {};flags[r.main]=t
+                    for _,k in ipairs(M.BossFlags) do if r[k] then t[k]=true end end
+                end end
+                local mains={};for main in pairs(flags) do mains[#mains+1]=main end;table.sort(mains)
+                for j=#mains,1,-1 do
+                    local main=mains[j];local delta,mixed,reasons=bossAmounts(flags[main],e.epValues)
+                    if delta==0 and mixed then
+                        local ep=epAfter[main] or d.players[main].ep
+                        local row={kind='points',scope='main',boss=e.id,raid=e.raid,time=e.time,actor=e.actor,actorMain=e.actorMain,
+                            main=main,currency='ep',delta=0,before=ep,after=ep,reason=bossReason(e.name,reasons)}
+                        rows[#rows+1]={kind='points',event=row,raidID=e.raid,gapID=gapFor[e.id]};changedRaids[e.raid]=true
+                    end
+                end
+            end
+            recorded[e.id]=nil
+        end
+    end
+    return rows,changedRaids
+end
+-- Rebuild legacy materialized end times only from actual recorded raidEnd events.
+function M.RepairRaidEnds(d)
+    for _,e in ipairs(d.ledger or {}) do if e.kind=='raidEnd' then
+        local r=d.raids[e.raid]
+        if r then r.finish=r.finish or e.time;if d.activeRaid==e.raid then d.activeRaid=nil;d.lastRaid=e.raid end end
+    end end
+end
+function M.HistoryFolders(d)
+    local folders,byID={},{}
+    local activity,changedRaids=M.ActivityHistory(d)
+    local ends={};for _,e in ipairs(d.ledger) do if e.kind=='raidEnd' and e.raid then ends[e.raid]=ends[e.raid] or e.time end end
+    for id,raid in pairs(d.raids) do
+        local folder={id=id,name=raid.name,pendingStart=raid.pendingStart,time=raid.start,finish=ends[id] or raid.finish,ongoing=d.activeRaid==id,order=id,rows={},hasPointChanges=changedRaids[id] or false}
+        byID[id]=folder;folders[#folders+1]=folder
+    end
+    for _,row in ipairs(activity) do
+        local folder=byID[row.raidID]
+        if not folder then
+            local id=row.gapID
+            folder=byID[id]
+            if not folder then
+                folder={id=id,outside=true,name='Outside raids',time=row.event.time,finish=row.event.time,order=row.event.id,rows={}}
+                byID[id]=folder;folders[#folders+1]=folder
+            else
+                folder.time=math.min(folder.time,row.event.time);folder.finish=math.max(folder.finish,row.event.time)
+            end
+        end
+        folder.rows[#folder.rows+1]=row
+    end
+    -- Ledger IDs preserve session boundaries even when timestamps coincide.
+    table.sort(folders,function(a,b) return a.order>b.order end)
+    return folders,byID
+end
+-- Non-player destinations are session outcomes, never character or account names.
+M.LootDestinations={disenchanted='Disenchant',banked='Guild Bank'}
+-- Automatic raid registration. Unconfirmed Mains stay as visible pending
+-- rows, never as fabricated player accounts. Repeated scans are idempotent.
+local function playerKey(value)
+    return type(value)=='string' and value:match('^%s*(.-)%s*$'):lower() or nil
+end
+-- Build both exact and space/hyphen alias indexes once per scan. An alias
+-- shared by multiple characters is unresolved, never proof of a guild guest.
+local function addIdentity(index,name,value)
+    local function add(t,key) if key then if t[key]~=nil then t[key]=false else t[key]=value end end end
+    add(index.exact,A.Compat.NameKey(name));add(index.full,A.Compat.RosterNameKey(name))
+end
+local function lookupIdentity(index,name)
+    local v=index.exact[A.Compat.NameKey(name)]
+    if v==nil then v=index.full[A.Compat.RosterNameKey(name)] end
+    return v or nil,v==false
+end
+-- Both rosters use the same verified identity. Historical event recipients and
+-- the balances of the previous account do not follow a character that moves.
+local function noteAccount(d,byPlayer,member,directory)
+    local note=M.MemberMain(d,member,directory)
+    if not note then return nil,'Waiting for officer-confirmed Main' end
+    local account=d.players[note] and note or byPlayer[playerKey(note)]
+    if account==false then return nil,'Conflicting player names' end
+    return account or note
+end
+function M.SyncRaid(d,roster,guild,actor,stamp,complete)
+    local available=M.Directory(d);local directory=available or {}
+    local byPlayer,stored,liveGuild,byGUID={},{exact={},full={}},{exact={},full={}},{}
+    for name in pairs(d.characters) do addIdentity(stored,name,name) end
+    for _,g in ipairs(guild) do
+        addIdentity(liveGuild,g.name,g)
+        if g.guid then if byGUID[g.guid]==nil then byGUID[g.guid]=g else byGUID[g.guid]=false end end
+    end
+    if complete==nil then complete=#guild>0 end
+    for key,p in pairs(d.players) do
+        local normalized=playerKey(p.name or key)
+        if byPlayer[normalized] and byPlayer[normalized]~=key then byPlayer[normalized]=false
+        elseif byPlayer[normalized]~=false then byPlayer[normalized]=key end
+    end
+    local members,seen,index={},{},{}
+    raidIdentities[d]=index
+    for _,entry in ipairs(roster) do
+        local key=A.Compat.FullNameKey(entry.name)
+        if key and not seen[key] then
+            seen[key]=true
+            local guildEntry,ambiguous=lookupIdentity(liveGuild,entry.name)
+            if entry.guid then
+                local matched=byGUID[entry.guid]
+                if matched then guildEntry,ambiguous=matched,false
+                elseif matched==false or (guildEntry and guildEntry.guid and guildEntry.guid~=entry.guid) then guildEntry,ambiguous=nil,true end
+            end
+            local pug=entry.otherGuild or (not guildEntry and complete and not ambiguous) or nil
+            local class=entry.class or (guildEntry and guildEntry.class)
+            local character,conflict=lookupIdentity(stored,entry.name)
+            if not character and not conflict and guildEntry then character,conflict=lookupIdentity(stored,guildEntry.name) end
+            local reason,main
+            if pug then reason='Not a guild member'
+            elseif not guildEntry then reason='Waiting for guild roster'
+            elseif conflict then reason='Conflicting character records'
+            else
+                main,reason=noteAccount(d,byPlayer,guildEntry,directory)
+                if main then
+                    if not d.players[main] then
+                        d.players[main]={name=main,rank=guildEntry.rank or 'Raider',ep=0,gp=M.MIN_GP}
+                        byPlayer[playerKey(main)]=main
+                    end
+                    if not character then character=guildEntry.name;addIdentity(stored,character,character) end
+                    if d.characters[character]~=main then
+                        d.characters[character]=main;if A.Sync then A.Sync.Dirty(d) end
+                    end
+                end
+            end
+            if guildEntry and not pug and character and A.Compat.ValidClass(class) and d.classes[character]~=class then d.classes[character]=class;if A.Sync then A.Sync.Dirty(d) end end
+            local m={character=character or entry.name,liveName=entry.name,class=class,main=main or false,pug=pug,
+                pending=not main,reason=reason,online=entry.online}
+            members[#members+1]=m;index[A.Compat.FullNameKey(m.character)]=m;index[key]=m
+        end
+    end
+    if d.activeRaid then
+        local raid=d.raids[d.activeRaid]; raid.members={}; raid.participants=raid.participants or {}
+        for _,member in ipairs(members) do
+            raid.members[#raid.members+1]=member.character
+            local p=raid.participants[member.character]
+            if not p then p={joined=stamp}; raid.participants[member.character]=p end
+            p.player=member.main;p.pug=member.pug
+        end
+    end
+    return members
+end
+-- A read-only guild view; viewing guild members never registers accounts or awards points.
+local mainRanks={newbie=true,member=true,raider=true,['core raider']=true,carry=true,officer=true,['guild master']=true}
+local altRanks={alt=true,['officer alt']=true}
+function M.GuildRole(rank)
+    local key=type(rank)=='string' and rank:match('^%s*(.-)%s*$'):lower() or ''
+    if mainRanks[key] then return 'main' end
+    if altRanks[key] then return 'alt' end
+    return 'unknown'
+end
+function M.GuildRows(d,guild,displayOnly)
+    local directory=(displayOnly and A.Sync and A.Sync.DisplayDirectory(d)) or M.Directory(d) or {}
+    local byCharacter,byPlayer={exact={},full={}},{ }
+    for character in pairs(d.characters) do
+        addIdentity(byCharacter,character,character)
+    end
+    for key,player in pairs(d.players) do
+        local name=playerKey(player.name or key)
+        if byPlayer[name] and byPlayer[name]~=key then byPlayer[name]=false elseif byPlayer[name]~=false then byPlayer[name]=key end
+    end
+    local groups,seen={},{}
+    for _,member in ipairs(guild or {}) do
+        local identity=A.Compat.NameKey(member.name)
+        if identity and not seen[identity] then
+            seen[identity]=true
+            local character,conflict=lookupIdentity(byCharacter,member.name)
+            local account=not conflict and noteAccount(d,byPlayer,member,directory)
+            local key=account and d.players[account] and account
+            local main=key and d.players[key].name or account
+            local groupKey=key and ('player:'..key) or (main and ('note:'..playerKey(main)))
+            local pending=not groupKey
+            groupKey=groupKey or ('pending:'..identity)
+            local row=groups[groupKey]
+            if not row then
+                local player=key and d.players[key]
+                row={key=key,main=main or 'Waiting for Main',pending=pending,characters={},ep=player and player.ep or 0,gp=player and player.gp or M.MIN_GP}
+                row.pr=M.Priority(row.ep,row.gp);groups[groupKey]=row
+            end
+            row.characters[#row.characters+1]={character=character or member.name,class=member.class or (character and d.classes[character]),rank=member.rank or 'Unknown',rankIndex=member.rankIndex or math.huge,online=member.online}
+        end
+    end
+    local rows={}
+    for _,row in pairs(groups) do
+        table.sort(row.characters,function(a,b)
+            local ar,br=M.GuildRole(a.rank)=='main',M.GuildRole(b.rank)=='main'
+            if ar~=br then return ar end
+            if not ar then
+                local ac,bc=a.class or 'ZZZZ',b.class or 'ZZZZ'
+                if ac~=bc then return ac<bc end
+                return a.character:lower()<b.character:lower()
+            end
+            local function matches(c)
+                return playerKey(c.character)==playerKey(row.main) or playerKey(c.character:match('^[^-]+'))==playerKey(row.main)
+            end
+            local am,bm=matches(a),matches(b)
+            if am~=bm then return am end
+            if a.rankIndex~=b.rankIndex then return a.rankIndex<b.rankIndex end
+            return a.character<b.character
+        end)
+        row.primary=row.characters[1];row.mainCharacter=M.GuildRole(row.primary.rank)=='main' and row.primary or nil
+        row.rank=row.mainCharacter and row.mainCharacter.rank or 'Main unavailable';row.rankIndex=row.mainCharacter and row.mainCharacter.rankIndex or math.huge;row.alts={}
+        for _,character in ipairs(row.characters) do if M.GuildRole(character.rank)=='alt' then row.alts[#row.alts+1]=character end end
+        rows[#rows+1]=row
+    end
+    table.sort(rows,function(a,b)
+        if a.rankIndex~=b.rankIndex then return a.rankIndex<b.rankIndex end
+        if a.pr~=b.pr then return a.pr>b.pr end
+        if a.main~=b.main then return a.main<b.main end
+        return a.primary.character<b.primary.character
+    end)
+    return rows
+end
+function M.RaidRows(d,members)
+    local names,rows={},{}
+    for _,m in ipairs(members or {}) do
+        if not m.pending then names[#names+1]=m.character
+        else rows[#rows+1]={character=m.character,player=m.pug and 'PUG' or m.reason=='Waiting for guild roster' and m.reason or 'Waiting for Main',key=nil,rank=m.pug and 'PUG' or 'Pending',
+            priority=-1,ep=0,gp=m.pug and 0 or M.MIN_GP,pr=0,class=m.class,pending=true,pug=m.pug,reason=m.reason} end
+    end
+    for _,r in ipairs(M.Standings(d,names)) do rows[#rows+1]=r end
+    return rows
+end

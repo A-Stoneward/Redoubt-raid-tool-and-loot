@@ -1,0 +1,456 @@
+local _,A=...
+local J={};A.Journal=J
+local M,B,C=A.Model,A.Backup,A.Compat
+local fields={'schema','season','players','characters','classes','ranks','ledger','nextID','raids','rules','activeRaid','lastRaid','lootSessions','nextLootID','journalOrder'}
+local stride=4294967296
+function J.ID(d,nextID)
+    if not A.db or d~=A.Data() then return nextID end
+    local guid=C.UnitGUID('player');local low=guid and guid:match('(%x+)$')
+    local owner=low and tonumber(low:sub(-8),16) or tonumber(A.HistoryHash.Hash(C.FullNameKey(C.Actor())):sub(1,8),16)
+    -- Preserve a writer's high-water mark across backups/imports as well.
+    local clocks=A.db.journalIDs or {};A.db.journalIDs=clocks
+    local k=tostring(guid or C.FullNameKey(C.Actor()))
+    local tick=math.max(math.floor((nextID-1)/stride),clocks[k] or 0)+1
+    local id=tick*stride+owner
+    assert(id<9007199254740990,'Guild history ID limit reached.');clocks[k]=tick;return id
+end
+function J.State(d)
+    local t={};for _,k in ipairs(fields)do t[k]=M.Copy(d[k]) end
+    for _,r in pairs(t.raids)do r.members=nil;r.participants=nil;r.breakUntil=nil end
+    return t
+end
+function J.Validate(s,allowPendingStart)
+    B.Validate({format='RedoubtRaidTool',version=2,season=A.season,addonVersion=A.version or 'Guild',createdAt=0,profile='Guild',database=s,guild={}},allowPendingStart)
+    for _,p in pairs(s.players) do assert(p.gp>=50,'Invalid GP minimum.')end
+end
+-- The per-client observation contains only mutable metadata, never balances.
+-- Raid progress and balances are projections of the immutable event stream.
+function J.Meta(d)
+    local t={players={},characters=M.Copy(d.characters),classes=M.Copy(d.classes),ranks=M.Copy(d.ranks),rules=M.Copy(d.rules),loot=M.Copy(d.lootSessions or {}),drops={},rowRefs={}}
+    for k,p in pairs(d.players)do t.players[k]={name=p.name,rank=p.rank}end
+    for id,r in pairs(d.raids)do if r.drops then t.rowRefs[id]=r.drops;t.drops[id]={rows=M.Copy(r.drops),rev=r.dropRevision or 0,master=r.dropMaster,witness=r.dropWitness}end end
+    return t
+end
+local function equal(a,b)
+    if a==b then return true end;if type(a)~='table' or type(b)~='table' then return false end
+    for k,v in pairs(a)do if not equal(v,b[k]) then return false end end
+    for k in pairs(b)do if a[k]==nil then return false end end;return true
+end
+J.Equal=equal
+-- Only bid fields may be patched. Financial and lifecycle transitions always
+-- carry the complete session; original v3 envelopes remain byte-for-byte valid.
+local bidFields={bids=true,waitingBids=true,bidSnapshot=true}
+local function mapDiff(a,b)
+    local changes={}
+    for k,v in pairs(b or {}) do if not a or a[k]~=v then changes[k]=v end end
+    for k in pairs(a or {}) do if not b or b[k]==nil then changes[k]=false end end
+    return next(changes) and changes
+end
+-- Rows are ordered. Send changed/added rows with their final positions; move
+-- unchanged rows for the rare case where their relative order changed.
+function J.RowDiff(a,b)
+    a=a or {};b=b or {};local old,seen,remove,place={},{},{},{}
+    for i,r in ipairs(a) do old[r[1]]={i,r} end
+    local last=0
+    for i,r in ipairs(b) do
+        local v=old[r[1]];seen[r[1]]=true
+        if v and v[1]>last and equal(v[2],r) then last=v[1]
+        else place[#place+1]={i,M.Copy(r)} end
+    end
+    for _,r in ipairs(a) do if not seen[r[1]] then remove[#remove+1]=r[1] end end
+    if #place+#remove>0 then return {at=place,del=remove} end
+end
+local function name(n)return type(n)=='string' and #n>0 and #n<=200 and not n:find('[%c|]') end
+function J.PatchRows(a,p)
+    assert(type(p)=='table' and type(p.at)=='table' and type(p.del)=='table' and #p.at<=40 and #p.del<=40,'Invalid bid patch.')
+    local skip,slots,queue={},{},{}
+    for _,n in ipairs(p.del) do assert(name(n) and not skip[n]);skip[n]=true end
+    for _,v in ipairs(p.at) do
+        local i,r=v[1],v[2];assert(type(i)=='number' and i%1==0 and i>=1 and i<=40 and not slots[i] and type(r)=='table' and name(r[1]) and not skip[r[1]])
+        slots[i]=r;skip[r[1]]=true
+    end
+    for _,r in ipairs(a or {}) do if not skip[r[1]] then queue[#queue+1]=r end end
+    local n=#queue+#p.at;assert(n<=40);local result={};local j=1
+    for i=1,n do if slots[i] then result[i]=slots[i] else result[i]=assert(queue[j]);j=j+1 end end
+    assert(j==#queue+1);return result
+end
+function J.BidDiff(a,b)
+    if not a or a.status~='bidding' or b.status~='bidding' then return end
+    for k,v in pairs(a) do if not bidFields[k] and not equal(v,b[k]) then return end end
+    for k in pairs(b) do if not bidFields[k] and a[k]==nil then return end end
+    local p={guid=b.guid,raid=b.raid}
+    p.b=mapDiff(a.bids,b.bids);p.w=mapDiff(a.waitingBids,b.waitingBids)
+    p.r=J.RowDiff(a.bidSnapshot,b.bidSnapshot)
+    if (a.waitingBids==nil)~=(b.waitingBids==nil) then p.hasWaiting=b.waitingBids~=nil end
+    if (a.bidSnapshot==nil)~=(b.bidSnapshot==nil) then p.hasRows=b.bidSnapshot~=nil end
+    return p
+end
+local function patchMap(m,ops,waiting)
+    local out={};for k,v in pairs(m or {}) do out[k]=v end
+    for k,v in pairs(ops or {}) do assert(name(k) and (type(v)=='boolean' or (waiting and name(v))));out[k]=v or nil end
+    return out
+end
+-- Immutable result: never change a table shared with an earlier journal entry.
+function J.PatchBid(s,p,writer)
+    assert(s and s.status=='bidding' and s.guid==p.guid and s.raid==p.raid and C.FullNameKey(s.owner)==writer,'Missing matching bid baseline.')
+    local out={};for k,v in pairs(s) do out[k]=v end
+    if p.b then out.bids=patchMap(s.bids,p.b) end
+    if p.w or p.hasWaiting~=nil then out.waitingBids=patchMap(s.waitingBids,p.w);if p.hasWaiting==false then out.waitingBids=nil end end
+    if p.r then out.bidSnapshot=J.PatchRows(s.bidSnapshot,p.r) end
+    if p.hasRows==false then out.bidSnapshot=nil elseif p.hasRows and not out.bidSnapshot then out.bidSnapshot={} end
+    return out
+end
+-- Scan identities (which can change via guild notes), but reuse immutable
+-- observations. A point-only change must not copy every archived bid and drop.
+function J.Delta(d,meta,count,touched)
+    local o={};local edits={}
+    local function diff(kind,id,value,previous)
+        if not equal(value,previous) then
+            if kind=='loot' and previous and previous.status=='bidding' and value.status=='bidding' and J.BidDiff(previous,value) then return end
+            local v=M.Copy(value);edits[kind]=edits[kind] or {};edits[kind][id]=v
+            o[kind]=o[kind] or {};o[kind][id]=v
+            if kind=='drops' and previous then
+                -- Row coordinates refer to the author's preceding signed snapshot.
+                -- A keyed patch survives independent additive observations.
+                local old,seen,changed,removed={},{},{},{}
+                for i,r in ipairs(previous.rows) do old[A.Drops.RowKey(r,i)]={r,i} end
+                for i,r in ipairs(v.rows) do local k=A.Drops.RowKey(r,i);seen[k]=true
+                    if not old[k] or old[k][2]~=i or not equal(old[k][1],r) then changed[#changed+1]={i,k,r} end
+                end
+                for k in pairs(old) do if not seen[k] then removed[#removed+1]=k end end
+                local rows,keys,pos={},{},{}
+                for i,x in ipairs(changed) do pos[i]=x[1];keys[i]=x[2];rows[i]=x[3] end
+                o.drops[id]={rows=rows,keys=keys,pos=pos,remove=removed,rev=v.rev,master=v.master,witness=v.witness}
+            end
+        end
+    end
+    for k,p in pairs(d.players) do local old=meta.players[k]
+        if not old or old.rank~=p.rank or old.name~=p.name then diff('players',k,{name=p.name,rank=p.rank},old) end
+    end
+    for _,k in ipairs({'characters','classes','ranks'}) do for id,v in pairs(d[k]) do diff(k,id,v,meta[k][id]) end end
+    if touched then
+        for id in pairs(touched) do local s=d.lootSessions and d.lootSessions[id];if s then diff('loot',id,s,meta.loot[id]) end end
+    else for id,s in pairs(d.lootSessions or {}) do diff('loot',id,s,meta.loot[id]) end end
+    local refs={}
+    for id,r in pairs(d.raids) do if r.drops then local old=meta.drops[id]
+        if not old or old.rev~=(r.dropRevision or 0) or old.master~=r.dropMaster or old.witness~=r.dropWitness or ((id==d.activeRaid or meta.rowRefs[id]~=r.drops) and not equal(old.rows,r.drops)) then
+            diff('drops',id,{rows=r.drops,rev=r.dropRevision or 0,master=r.dropMaster,witness=r.dropWitness},old)
+        end
+        if meta.rowRefs[id]~=r.drops then refs[id]=r.drops end
+    end end
+    for id,rows in pairs(refs) do if not (edits.drops and edits.drops[id]) then meta.rowRefs[id]=rows end end
+    if edits.drops then
+        edits.rowRefs=refs
+        for id,v in pairs(o.drops) do
+            local packet={};for k,x in pairs(v) do packet[k]=x end
+            packet.raidName=d.raids[id].name;o.drops[id]=packet
+        end
+    end
+    if not equal(meta.rules,d.rules) and d.rules then o.rules=M.Copy(d.rules) end
+    if #d.ledger>count then o.events={};for i=count+1,#d.ledger do o.events[#o.events+1]=M.Copy(d.ledger[i])end end
+    return next(o) and o or nil,edits
+end
+function J.AcceptDelta(meta,edits,op)
+    for k,t in pairs(edits) do for id,v in pairs(t) do meta[k][id]=v end end
+    if op.rules then meta.rules=op.rules end
+end
+-- Advance the private rollback state only after successfully signing the delta.
+function J.Advance(state,d,o,edits)
+    for _,k in ipairs({'schema','season','nextID','activeRaid','lastRaid','nextLootID','journalOrder'}) do state[k]=d[k] end
+    local players,raids={},{}
+    for k in pairs(edits.players or {}) do players[k]=true end
+    for k in pairs(edits.drops or {}) do raids[k]=true end
+    for _,e in ipairs(o.events or {}) do
+        state.ledger[#state.ledger+1]=e
+        if e.main then players[e.main]=true end
+        if e.kind=='raidStart' then raids[e.id]=true elseif e.raid and e.kind~='points' and e.kind~='loot' then raids[e.raid]=true end
+    end
+    for k in pairs(players) do state.players[k]=M.Copy(d.players[k]) end
+    for k in pairs(raids) do local r=M.Copy(d.raids[k]);if r then r.members=nil;r.participants=nil;r.breakUntil=nil;state.raids[k]=r end end
+    for _,k in ipairs({'characters','classes','ranks'}) do for id,v in pairs(edits[k] or {}) do state[k][id]=v end end
+    if edits.loot then state.lootSessions=state.lootSessions or {};for id,v in pairs(edits.loot) do state.lootSessions[id]=v end end
+    if o.rules then state.rules=o.rules end
+end
+function J.Compare(a,b)
+    if a.body.clock~=b.body.clock then return a.body.clock<b.body.clock end
+    if a.body.by~=b.body.by then return a.body.by<b.body.by end
+    return a.id<b.id
+end
+local function compatible(older,newer)
+    if #older.ledger>#newer.ledger then return false end
+    for i,e in ipairs(older.ledger)do if not equal(e,newer.ledger[i]) then return false end end
+    if #older.ledger==#newer.ledger then
+        for _,k in ipairs({'ep','gp'})do local init=k=='ep' and 0 or 50
+            for name,p in pairs(older.players)do if p[k]~=(newer.players[name] and newer.players[name][k] or init)then return false end end
+            for name,p in pairs(newer.players)do if not older.players[name] and p[k]~=init then return false end end
+        end
+    end
+    return true
+end
+local function chooseBase(entries)
+    local root
+    for _,env in pairs(entries) do if env.body.base then
+        local s=env.body.base
+        if not root or #s.ledger>#root.body.base.ledger or (#s.ledger==#root.body.base.ledger and env.id>root.id)then root=env end
+    end end
+    if root then for _,env in pairs(entries)do if env.body.base then assert(compatible(env.body.base,root.body.base),'Conflicting pre-0.5.20 histories; keep both exports for reconciliation.')end end end
+    return root
+end
+-- Only the session owner's drop snapshot describes the physical drops. A
+-- separate ML writes a binding for the copy they own, sometimes from a stale
+-- view. Replaying that writer's snapshot must not erase the host's newer loot.
+local function applyDrops(db,id,v,writer)
+    local r=assert(db.raids[id],'Waiting for drop raid.')
+    if v.master and v.witness and C.FullNameKey(v.witness)==writer and C.FullNameKey(v.master)~=writer then
+        -- A officer observation is additive. Never use a partial or
+        -- stale replica to erase rows, to bind physical items, or to grant GP.
+        local index={};for i,e in ipairs(r.drops or {}) do index[A.Drops.RowKey(e,i)]=e end
+        for _,e in ipairs(v.rows) do if e.sourceGUID and e.mlCapture then
+            local k=A.Drops.RowKey(e);local old=index[k]
+            if old then old.quantity=math.max(old.quantity,e.quantity)
+            else
+                local row={source=e.source,sourceGUID=e.sourceGUID,item=e.item,quality=e.quality,quantity=e.quantity,time=e.time,mlCapture=true}
+                r.drops=r.drops or {};r.drops[#r.drops+1]=row;index[k]=row
+            end
+        end end
+        r.dropRevision=math.max(r.dropRevision or 0,v.rev);r.dropMaster=v.master;r.dropWitness=v.witness
+        return
+    end
+    if (v.master and C.FullNameKey(v.master)==writer) or (not v.master and not r.dropMaster and (not r.owner or C.FullNameKey(r.owner)==writer)) then
+        if v.keys then
+            local touched,slots,rest={},{},{}
+            assert(#v.rows==#v.keys and #v.rows==#v.pos)
+            for _,k in ipairs(v.remove) do touched[k]=true end
+            for i,k in ipairs(v.keys) do local n=v.pos[i];assert(type(n)=='number' and n>=1 and n%1==0 and not slots[n] and A.Drops.RowKey(v.rows[i],n)==k)
+                touched[k]=true;slots[n]=M.Copy(v.rows[i])
+            end
+            for i,row in ipairs(r.drops or {}) do if not touched[A.Drops.RowKey(row,i)] then rest[#rest+1]=row end end
+            local rows={};local j=1;for i=1,#rest+#v.rows do
+                if slots[i] then rows[i]=slots[i] else rows[i]=assert(rest[j]);j=j+1 end
+            end
+            r.drops=rows
+        else r.drops=M.Copy(v.rows) end;r.dropRevision=v.rev;r.dropMaster=v.master;r.dropWitness=nil
+        return
+    end
+    if not r.drops then return end
+    local mine={}
+    for _,s in pairs(db.lootSessions or {}) do
+        if s.raid==id and C.FullNameKey(s.owner)==writer then mine[s.guid]=true end
+    end
+    local indexed,bound={},{}
+    for i,e in ipairs(r.drops) do
+        indexed[A.Drops.RowKey(e,i)]=e
+        for _,guid in pairs(e.itemGUIDs or {}) do bound[guid]=true end
+    end
+    for i,e in ipairs(v.rows) do
+        local dest=indexed[v.keys and v.keys[i] or A.Drops.RowKey(e,i)]
+        if dest and dest.item==e.item then for unit,guid in pairs(e.itemGUIDs or {}) do
+            if mine[guid] and not bound[guid] and type(unit)=='number' and unit>=1 and unit<=dest.quantity and
+                not (dest.itemGUIDs and dest.itemGUIDs[unit]) then
+                dest.itemGUIDs=dest.itemGUIDs or {};dest.itemGUIDs[unit]=guid;bound[guid]=true
+            end
+        end end
+    end
+end
+-- Migration setup has strictly lower priority than all journal transactions.
+-- It may register a Main with default balances but cannot carry points or raids.
+function J.AddSetup(d,setup)
+    if not setup then return end
+    local added=false
+    for id,p in pairs(setup.players or {})do if not d.players[id] then
+        d.players[id]={name=p.name,rank=p.rank,ep=0,gp=M.MIN_GP};added=true
+    end end
+    for _,k in ipairs({'characters','classes','ranks'})do for id,v in pairs(setup[k] or {})do
+        if d[k][id]==nil then d[k][id]=v;added=true end
+    end end
+    if not d.rules and setup.rules then d.rules=M.Copy(setup.rules);added=true end
+    return added
+end
+-- A standalone manual delta or a complete signed boss assessment may cross a gap.
+-- No loot, directory, settings, raid state or restore may ride along.
+function J.ManualEvent(e)
+    return type(e)=='table' and e.kind=='points' and e.manual==1 and e.scope=='main'
+        and not e.character and not e.boss and not e.attendance and not e.decay and not e.undoLoot and not e.lootSession
+        and (e.currency=='gp' or e.currency=='ep') and type(e.main)=='string'
+end
+local allowedManual={kind=true,manual=true,manualRank=true,scope=true,id=true,season=true,main=true,currency=true,
+    delta=true,reason=true,raid=true,actor=true,actorMain=true,time=true,syncExplicitScope=true}
+local function only(t,keys)
+    for k in pairs(t) do if not keys[k] then return false end end
+    return true
+end
+local bossFields={kind=true,id=true,season=true,actor=true,actorMain=true,time=true,syncExplicitScope=true,
+    raid=true,name=true,assessments=true,epValues=true,bossNotice=true,bossAccounting=true,raidName=true}
+local awardFields={kind=true,id=true,season=true,actor=true,actorMain=true,time=true,syncExplicitScope=true,
+    raid=true,boss=true,scope=true,main=true,currency=true,delta=true,before=true,after=true,reason=true}
+local function arraySize(t,max)
+    if type(t)~='table' then return end
+    local n=#t;if n>max then return end
+    local count=0;for i in pairs(t) do if type(i)~='number' or i%1~=0 or i<1 or i>n then return end;count=count+1 end
+    if count==n then return n end
+end
+-- Do not detach a points row from its assessment. Check completeness against
+-- the recorded flags/rates, including zero-net awards and shared Main accounts.
+function J.BossBatch(es)
+    local n=arraySize(es,41);if not n or n==0 then return end
+    local k=es[1]
+    if type(k)~='table' or k.kind~='boss' or not only(k,bossFields) or type(k.raid)~='number' or not name(k.name)
+        or (k.raidName and not name(k.raidName)) or (k.bossAccounting~=nil and k.bossAccounting~=2)
+        or type(k.epValues)~='table' or (k.assessments~=nil and not arraySize(k.assessments,40)) then return end
+    for _,flag in ipairs(M.BossFlags) do local v=k.epValues[flag];if type(v)~='number' or v%1~=0 or math.abs(v)>10000 then return end end
+    local flags={}
+    for _,r in ipairs(k.assessments or {}) do
+        if type(r)~='table' or (r.main~=false and not name(r.main)) or (r.pug and r.main) then return end
+        if r.main then
+            local f=flags[r.main] or {};flags[r.main]=f
+            for _,flag in ipairs(M.BossFlags) do if r[flag] then f[flag]=true end end
+        end
+    end
+    local need={}
+    for main,f in pairs(flags) do local d,mixed=M.BossAmounts(f,k.epValues)
+        if d~=0 or (mixed and k.bossAccounting==2) then need[main]=d end
+    end
+    for i=2,n do local p=es[i]
+        if type(p)~='table' or not only(p,awardFields) or p.kind~='points' or p.scope~='main' or p.currency~='ep'
+            or p.boss~=k.id or p.raid~=k.raid or p.actor~=k.actor or p.time~=k.time or not name(p.main)
+            or need[p.main]==nil or p.delta~=need[p.main] or type(p.before)~='number' or type(p.after)~='number'
+            or math.abs(p.after-p.before-p.delta)>1e-7 then return end
+        need[p.main]=nil
+    end
+    return not next(need) and k or nil
+end
+function J.Standalone(env)
+    local o=env.body.op;if not o or env.body.base or type(o.events)~='table' or not o.events[1] then return end
+    for k in pairs(o) do if k~='events' then return end end
+    if type(o.events[1])~='table' then return end
+    if o.events[1].kind=='boss' then return J.BossBatch(o.events) end
+    for k in pairs(o.events) do if k~=1 then return end end
+    local e=o.events[1];if not J.ManualEvent(e) or type(e.delta)~='number' or e.delta==0 or not (math.abs(e.delta)<=100000000)
+        or (e.manualRank~=nil and (type(e.manualRank)~='string' or #e.manualRank>200)) then return end
+    for k in pairs(e) do if not allowedManual[k] then return end end
+    return e
+end
+function J.Project(entries,start)
+    for _,env in pairs(entries)do assert(env.body.season==A.season,'Entry belongs to a different history.') end
+    if start then assert(start.season==A.season,'Wrong history baseline.') end
+    local root=chooseBase(entries);local d=start and M.Copy(start) or (root and M.Copy(root.body.base)) or M.New()
+    local order={};for _,env in pairs(entries)do if env.body.op then order[#order+1]=env end end;table.sort(order,J.Compare)
+    for _,env in ipairs(order)do J.AddSetup(d,env.body.op.setup) end
+    local ids,skip,guids
+    local lastClosed
+    local function index()
+        ids,skip,guids={},{},{}
+        for _,e in ipairs(d.ledger)do ids[e.id]=true end
+        for id,s in pairs(d.lootSessions or {})do if s.eventID and s.status~='undone' then guids[s.guid]=id end end
+    end
+    index()
+    for _,env in ipairs(order) do
+        local o=env.body.op
+        if o.restore then d=M.Copy(o.restore);index()end
+        for k,r in pairs(o.players or {})do
+            local p=d.players[k] or {ep=0,gp=50};d.players[k]=p;p.rank=r.rank;p.name=r.name
+        end
+        for _,k in ipairs({'characters','classes','ranks'})do for id,v in pairs(o[k] or {})do d[k][id]=v end end
+        if o.rules then d.rules=M.Copy(o.rules)end
+        if o.loot then
+            d.lootSessions=d.lootSessions or {}
+            for id,s in pairs(o.loot)do
+                local prev=d.lootSessions[id];assert(not prev or prev.guid==s.guid,'Loot ID collision.')
+                if M.LootDestinations[s.status] and C.FullNameKey(s.owner)~=env.body.by then
+                    -- Only the session owner's recorded decision can resolve an unclaimed item.
+                elseif prev and M.LootDestinations[prev.status] then
+                    -- A completed non-player disposition is final, even on delayed replay.
+                    assert(not s.eventID,'Cannot charge GP for an already resolved item.')
+                elseif prev and C.FullNameKey(s.owner)~=env.body.by then
+                    -- Another officer's stale replica is not a transition of this ML's session.
+                elseif prev and prev.eventID and not s.eventID then
+                    -- A pending snapshot cannot remove an already committed charge.
+                elseif s.eventID and guids[s.guid] and guids[s.guid]~=id then skip[s.eventID]=true
+                else
+                    if s.eventID then guids[s.guid]=s.status~='undone' and id or nil end
+                    d.lootSessions[id]=M.Copy(s);d.nextLootID=math.max(d.nextLootID or 1,id+1)
+                end
+            end
+        end
+        for id,patch in pairs(o.bidChanges or {}) do
+            local s=d.lootSessions and d.lootSessions[id]
+            -- A restore/award ordered ahead of a stale bid wins; never reopen it.
+            if s and s.guid==patch.guid and s.raid==patch.raid and s.status=='bidding' and C.FullNameKey(s.owner)==env.body.by then
+                d.lootSessions[id]=J.PatchBid(s,patch,env.body.by)
+            end
+        end
+        for _,src in ipairs(o.events or {})do
+            local e=M.Copy(src);local k=e.kind
+            assert(not ids[e.id],'Duplicate event ID from distinct transactions.');ids[e.id]=true
+            local r=e.raid and d.raids[e.raid]
+            if k=='boss' then
+                local needs=not r
+                for _,row in ipairs(e.assessments or {}) do if row.main and not d.players[row.main] then needs=true;break end end
+                if needs and J.Standalone(env) then
+                    if not r then
+                        r={name=e.raidName or 'Raid',start=e.time,pendingStart=true,bosses={},checkpoints={}}
+                        d.raids[e.raid]=r
+                    end
+                    for _,row in ipairs(e.assessments or {}) do if row.main and not d.players[row.main] then
+                        d.players[row.main]={name=row.main,rank='Member',ep=0,gp=M.MIN_GP}
+                    end end
+                end
+            end
+            if J.ManualEvent(e) then
+                -- Signed originals retain the raid ID. An older arrival triggers ordered
+                -- replay and restores the folder; never invent a raid or a balance.
+                if e.raid and not r then e.manualRaid=e.raid;e.raid=nil end
+                if not d.players[e.main] then d.players[e.main]={name=e.main,rank=e.manualRank or 'Member',ep=0,gp=M.MIN_GP} end
+            end
+            if e.raid then assert(r,'Waiting for raid start.')end
+            d.nextID=math.max(d.nextID,e.id+1)
+            if (k=='raidEnd' and r.finish) or (k=='attendance' and r.attendance) or (k=='boss' and r.bosses[e.name]) or skip[e.attendance] or skip[e.boss] then skip[e.id]=true end
+            if not skip[e.id] then
+                if k=='raidStart' then
+                    d.raids[e.id]={name=e.name,owner=e.actor,start=e.time,startedGrouped=e.startedGrouped,lootRecorder=e.lootRecorder,bosses={},checkpoints={}};d.lastRaid=e.id;d.activeRaid=e.id
+                elseif k=='raidEnd' then lastClosed=r;r.finish=e.time;d.lastRaid=e.raid;if d.activeRaid==e.raid then d.activeRaid=nil end
+                elseif k=='checkpoint' or k=='attendance' then
+                    if k=='checkpoint' then r.checkpoints[#r.checkpoints+1]=e.id else r.attendance=e end
+                    r.latestSnapshot=e.roster;r.snapshotTime=e.time
+                elseif k=='boss' then r.bosses[e.name]=e.id
+                elseif k=='points' or k=='loot' then
+                    local p=assert(d.players[e.main],'Waiting for Main account.');local c=e.currency;local low=c=='gp' and 50 or 0
+                    local before=p[c];local requested=e.delta
+                    local after=math.max(low,math.min(100000000,e.decay and before*.8 or before+requested))
+                    if e.decay or e.before~=nil or after~=before+requested then
+                        e.before=before;e.after=after
+                        -- After a decay GP can be fractional. Round-off in (after-before)
+                        -- must not invalidate an integer item price during guild replay.
+                        if k~='loot' or after~=before+requested then e.delta=after-before end
+                        if J.ManualEvent(e) and after~=before+requested then e.requestedDelta=requested end
+                    end
+                    p[c]=after
+                end
+                d.ledger[#d.ledger+1]=e
+            end
+        end
+        for id,v in pairs(o.drops or {})do applyDrops(d,id,v,env.body.by) end
+    end
+    -- IDs, unlike display order, never change when an older transaction arrives.
+    if root or (not start) then M.RepairRaidEnds(d) end
+    -- A missing raidEnd in an old import is not evidence that that raid is
+    -- running again. Restore only a concurrent raid with actual activity during
+    -- the run just closed; don't resurrect unrelated old folders.
+    if not d.activeRaid and lastClosed then
+        local latest={}
+        for _,e in ipairs(d.ledger) do if e.raid then latest[e.raid]=math.max(latest[e.raid] or 0,e.time) end end
+        local best
+        for id,r in pairs(d.raids) do
+            if not r.pendingStart and not r.finish and C.FullNameKey(r.owner)~=C.FullNameKey(lastClosed.owner) and
+                (r.start>=lastClosed.start or (latest[id] or 0)>=lastClosed.start) and (not best or r.start>d.raids[best].start or (r.start==d.raids[best].start and id>best)) then best=id end
+        end
+        d.activeRaid=best
+    end
+    d.journalOrder=1;J.Validate(d,true);return d
+end
+function J.Apply(d,s)
+    for id,r in pairs(s.raids)do local old=d.raids[id];if old then
+        r.members=old.members;r.participants=old.participants;if not r.finish then r.breakUntil=old.breakUntil end
+    end end
+    for _,k in ipairs(fields)do d[k]=s[k]end;d.journalOrder=1
+end

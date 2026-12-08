@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="cs">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Redoubt • Záloha guildy</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;color:#ece6d9;background:#101215}
+*{box-sizing:border-box}body{max-width:1100px;margin:48px auto;padding:0 24px}header{border-bottom:1px solid #75613a;padding-bottom:22px;margin-bottom:24px}
+.brand{letter-spacing:.18em;color:#d5b977;font-size:13px}h1{font-size:32px;margin:8px 0}p{margin:8px 0;color:#bcb8ae}
+.steps{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:24px}.card{padding:20px;background:#1a1d21;border:1px solid #504735;border-radius:8px}h2{font-size:18px;color:#e5c987;margin:0 0 10px}
+label{display:block;margin:12px 0 8px}textarea{width:100%;height:350px;resize:vertical;background:#0b0d10;color:#dad9d2;border:1px solid #62553a;border-radius:6px;padding:14px;font:13px/1.45 ui-monospace,monospace}
+.actions{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}button,.file-label{font:inherit;padding:10px 20px;border:1px solid #8a7244;border-radius:5px;background:#30291c;color:#f0dca7;cursor:pointer;margin:0}
+button:hover,.file-label:hover{background:#45391f}button:focus-visible,textarea:focus-visible,.file-label:focus-within{outline:2px solid #edd18b;outline-offset:3px}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}#status{min-height:30px;color:#bcd8ae}#status.error{color:#ffaaa0}.small{font-size:13px}footer{border-top:1px solid #39372e;margin-top:24px;padding-top:14px}
+@media(max-width:650px){body{margin-top:24px}.steps{grid-template-columns:1fr}h1{font-size:26px}}
+</style>
+<header><div class="brand">REDOUBT RAID TOOL</div><h1>Záloha guildy</h1><p>Uložení a načtení úplného stavu guildy a její historie.</p></header>
+<div class="steps">
+<section class="card"><h2>Export z addonu → TXT</h2><p>V tabu <b>Export</b> klikni na <b>Generate backup</b>, zkopíruj celý text a vlož jej do pole níže. Potom klikni na <b>Uložit TXT</b>.</p></section>
+<section class="card"><h2>TXT → Import do addonu</h2><p>Klikni na <b>Otevřít TXT</b> a vyber zálohu. Zkopíruj text do tabu <b>Import</b>. Přes <b>Review backup</b> zkontroluj souhrn a potvrď obnovu.</p></section>
+</div>
+<label for="backup">Text zálohy <span class="small">• RRTBACKUP 1 • maximálně 8 MB</span></label>
+<textarea id="backup" spellcheck="false" placeholder="Sem vlož celý export z addonu…" aria-describedby="status"></textarea>
+<div class="actions">
+<label class="file-label">Otevřít TXT<input id="file" type="file" accept=".txt,text/plain" aria-label="Otevřít soubor se zálohou"></label>
+<button id="save" type="button">Uložit TXT</button><button id="copy" type="button">Kopírovat text</button><button id="select" type="button">Vybrat vše</button>
+</div>
+<p id="status" role="status" aria-live="polite">Připraveno. Tento nástroj funguje offline; žádná data se nikam neodesílají.</p>
+<footer><p class="small">Obnova v addonu nahradí aktuální profil včetně historie. Před obnovou si ulož jeho zálohu. Samotné otevření souboru zde nic v addonu nemění. WoW nepovoluje addonu běžný výběr ani zápis souborů, proto se text přenáší přes schránku.</p></footer>
+<script>
+'use strict';
+const MAX_BYTES=8*1024*1024;
+const field=document.getElementById('backup');
+const status=document.getElementById('status');
+function message(text,error=false){status.textContent=text;status.className=error?'error':'';}
+function checked(raw){
+  const text=raw.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').replace(/\n+$/,'');
+  if(new TextEncoder().encode(text).length>MAX_BYTES)throw new Error('Záloha přesahuje limit 8 MB.');
+  const match=/^RRTBACKUP 1\nCHECKSUM (\d+)\n([\s\S]+)$/.exec(text);
+  if(!match)throw new Error('Vyber úplnou zálohu RRTBACKUP 1. Starý auditní export nelze obnovit.');
+  let a=1,b=0;for(const byte of new TextEncoder().encode(match[2])){a=(a+byte)%65521;b=(b+a)%65521;}
+  if(String(b*65536+a)!==match[1])throw new Error('Kontrolní součet nesouhlasí. Zkopíruj celý, neupravený export.');
+  return text;
+}
+document.getElementById('file').addEventListener('change',async event=>{
+  const file=event.target.files[0];if(!file)return;
+  try{
+    if(file.size>MAX_BYTES)throw new Error('Soubor přesahuje limit 8 MB.');
+    const text=checked(await file.text());field.value=text;
+    message('Načteno: '+file.name+'. Zkopíruj text do tabu Import v addonu.');
+  }catch(error){message(error.message,true);}finally{event.target.value='';}
+});
+document.getElementById('save').addEventListener('click',()=>{
+  try{
+    const text=checked(field.value);const blob=new Blob([text+'\n'],{type:'text/plain;charset=utf-8'});
+    const url=URL.createObjectURL(blob),link=document.createElement('a');
+    link.href=url;link.download='Redoubt-Guild-'+new Date().toISOString().replace(/[:.]/g,'-')+'.txt';
+    document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    message('TXT je připravený ke stažení. Zkontroluj složku stažených souborů.');
+  }catch(error){message(error.message,true);}
+});
+function selectAll(){field.focus();field.select();}
+document.getElementById('select').addEventListener('click',()=>{selectAll();message('Text je vybraný. Stiskni Ctrl+C (na Macu Cmd+C).');});
+document.getElementById('copy').addEventListener('click',async()=>{
+  try{
+    const text=checked(field.value);field.value=text;selectAll();
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      try{await navigator.clipboard.writeText(text);message('Zkopírováno. Vlož text do Importu a klikni na Review backup.');return;}catch(error){/* Local files may not have clipboard permission. */}
+    }
+    message('Text je vybraný. Stiskni Ctrl+C (na Macu Cmd+C) a vlož jej do Importu.');
+  }catch(error){message(error.message,true);}
+});
+</script>
+</html>
