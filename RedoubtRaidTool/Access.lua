@@ -58,10 +58,9 @@ function P.Require(database)
     -- Detached models are used for validation; every live database
     -- entry point still checks the actual logged-in character immediately.
     if liveProfile(database) then
-        assert(not A.LocalHistory.Recovery(database),A.LocalHistory.readOnly)
         local ok,rank=P.CanEdit(database)
         assert(ok,'EP/GP changes require Guild Master, Officer or Officer Alt ('..rank..').')
-        if A.Sync then assert(A.Sync.registered and A.Sync.Bind() and A.Sync.d==database and not A.Sync.store.damaged and not A.Sync.store.needsProjection,'Guild journal unavailable; no change was recorded.') end
+        if A.Sync then assert(A.Sync.registered and A.Sync.Bind() and A.Sync.d==database and not A.Sync.store.damaged,'Guild journal unavailable; no change was recorded.') end
     end
 end
 

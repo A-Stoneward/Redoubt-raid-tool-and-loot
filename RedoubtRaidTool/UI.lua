@@ -974,14 +974,6 @@ function U.RefreshPointSettings(force,defaults)
     p.status:SetText(editable and 'Guild settings / saved changes sync to the guild' or 'Guild settings / read only for your guild rank')
 end
 local lootColumns={{'Date / time',0,170},{'Character Name',170,240},{'Main',410,190},{'Item',600,PAGE_WIDTH-736},{'GP',PAGE_WIDTH-136,100}}
-function U.ShowTradeAssist()
-    if not U.tradeAssist then
-        local p=CreateFrame('Frame',nil,UIParent);U.tradeAssist=p;p:SetSize(280,44);p:SetFrameStrata('DIALOG')
-        p:SetPoint('CENTER',UIParent,'CENTER',0,-250);S.CreateContentPanel(p)
-        button(p,'Add awarded items',8,6,264,32,function() A.Safe(function() if A.Loot.trade then A.Loot.trade.autofill=true;for i=1,6 do A.Loot.FillTrade() end end end) end,false,15)
-    end
-    U.tradeAssist:Show()
-end
 local function buildCompetition(p,width,height)
     local inset=20
     local itemY=48
@@ -1186,11 +1178,11 @@ function U.BuildLoot(parent)
     U.lootSearchHint=label(U.lootSearch:GetParent(),'Search character / Main / item',10,5,searchWidth-20,13,C.muted)
     U.lootSearch:SetScript('OnTextChanged',function() U.lootOffset=0;U.RefreshLoot() end)
     button(p,'Active Loot Session',sessionX,48,188,30,function() U.Show('Raid');U.lootTabShown=true;U.Refresh() end,false,14)
-    local head=box(p,18,94,PAGE_WIDTH-36,32,C.bg);S.CreateRosterHeading(head)
+    local head=box(p,18,94,PAGE_WIDTH-58,32,C.bg);S.CreateRosterHeading(head)
     for _,col in ipairs(lootColumns) do label(head,col[1],col[2]+10,6,col[3]-20,14,C.text) end
     U.lootRows={}
     for i=1,15 do
-        local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-36,40);row:SetPoint('TOPLEFT',18,-(126+(i-1)*40))
+        local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-58,40);row:SetPoint('TOPLEFT',18,-(126+(i-1)*40))
         fill(row,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,lootColumns)
         row.cells={}
         for j,col in ipairs(lootColumns) do
@@ -1228,6 +1220,17 @@ function U.BuildLoot(parent)
     U.lootEmpty=label(p,'',32,180,PAGE_WIDTH-64,15,C.muted);U.lootEmpty:SetJustifyH('CENTER')
     U.lootCount=label(p,'',20,L.contentHeight-44,PAGE_WIDTH-160,13,C.muted)
     p:SetScript('OnHide',function() if p.detail then p.detail:Hide() end end)
+    local slider=CreateFrame('Slider',nil,p);U.lootSlider=slider
+    slider:SetSize(18,15*40);slider:SetPoint('TOPRIGHT',-19,-126);slider:SetOrientation('VERTICAL')
+    fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
+    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
+    thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
+    slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
+    slider:SetScript('OnValueChanged',function(_,value)
+        if U.updatingLootSlider then return end
+        U.lootOffset=math.floor(value+.5);U.RefreshLoot()
+    end)
+    slider:EnableMouseWheel(true);slider:SetScript('OnMouseWheel',function(_,delta) slider:SetValue(U.lootOffset-delta*3) end)
     p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta) if p.detail and p.detail:IsShown() then return end;U.lootOffset=math.max(0,math.min(math.max(0,(U.lootTotal or 0)-15),U.lootOffset-delta*3));U.RefreshLoot() end)
 end
 function U.RefreshLoot()
@@ -1249,6 +1252,9 @@ function U.RefreshLoot()
         if query=='' or haystack:find(query,1,true) then list[#list+1]={entry=entry,name=name,link=link,quality=quality,icon=icon,when=when} end
     end
     U.lootTotal=#list;U.lootOffset=math.max(0,math.min(U.lootOffset or 0,math.max(0,#list-15)))
+    U.updatingLootSlider=true
+    U.lootSlider:SetMinMaxValues(0,math.max(0,#list-15));U.lootSlider:SetValue(U.lootOffset)
+    U.lootSlider:EnableMouse(#list>15);U.lootSlider:SetAlpha(#list>15 and 1 or .35);U.updatingLootSlider=nil
     for i,row in ipairs(U.lootRows) do
         local data=list[U.lootOffset+i]
         if data then
@@ -2113,7 +2119,8 @@ end
 local function historyEventText(row,authors,db,items)
     local link,search
     local e=row.event;local detail
-    if row.kind=='decay' then detail='Decay - all EP and GP lowered by 20%'
+    if row.kind=='attendance' then detail=('Attendance confirmed / %d Main(s) awarded'):format(e.awardedMains or 0)
+    elseif row.kind=='decay' then detail='Decay - all EP and GP lowered by 20%'
     else
         local reason=e.reason
         if e.kind=='loot' and e.item and (e.lootSession or reason:match('^Loot award #%d+$')) then

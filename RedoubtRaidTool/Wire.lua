@@ -3,6 +3,24 @@ local _,A=...
 -- canonical envelope is reconstructed before checking its original content hash.
 local W={};A.Wire=W
 local flags={'bossKill','topDamage','death','majorFuckup','specialAssignment1','specialAssignment2','specialAssignment3'}
+-- Wire-only reversible representation of the entire 256-bit value. The journal
+-- hash is always calculated from the original canonical object.
+local alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+local index64={};for i=1,64 do index64[alphabet:sub(i,i)]=i-1 end
+local function packedID(hex)
+    local out={}
+    for i=1,64,3 do
+        local n=tonumber(hex:sub(i,i+2),16)
+        if i==64 then out[#out+1]=alphabet:sub(n*4+1,n*4+1)
+        else local a,b=math.floor(n/64)+1,n%64+1;out[#out+1]=alphabet:sub(a,a)..alphabet:sub(b,b) end
+    end
+    return table.concat(out)
+end
+local function originalID(s)
+    assert(#s==43);local out={}
+    for i=1,41,2 do local a,b=index64[s:sub(i,i)],index64[s:sub(i+1,i+1)];assert(a and b);out[#out+1]=('%03x'):format(a*64+b) end
+    local n=index64[s:sub(43)];assert(n and n%4==0);out[#out+1]=('%x'):format(n/4);return table.concat(out)
+end
 local function clone(t)local d={};for k,v in pairs(t) do d[k]=v end;return d end
 local function packEvents(obj)
     local e=obj.t=='entry' and obj.e;local op=e and e.body.op
@@ -40,16 +58,16 @@ local function restore(o)
     o.bk=nil;o.e.body.op.events=es;return o
 end
 -- Use the same lossless boss-column representation for historical batches.
-function W.EncodeRecords(entries,step)
+function W.EncodeRecords(entries,step,compact)
     local a={};for i,e in ipairs(entries) do a[i]=packEvents({t='entry',e=e}) end
-    return W.Encode(a,step)
+    return W.Encode(a,step,compact)
 end
 function W.DecodeRecords(raw,step)
     local a=W.Decode(raw,step);assert(type(a)=='table' and #a>=1 and #a<=20)
     local list={};for i,row in ipairs(a) do assert(row.t=='entry');list[i]=restore(row).e end
     return list
 end
-function W.Encode(obj,step)
+function W.Encode(obj,step,compact)
     local out,dict={},{};local index,ticks=0,0
     local function add(s)out[#out+1]=s end
     local function enc(v)
@@ -57,7 +75,8 @@ function W.Encode(obj,step)
         local k=type(v)
         if k=='string' then
             if dict[v] then add('@'..dict[v]..':') else
-                index=index+1;dict[v]=index;add('$'..#v..':'..v)
+                index=index+1;dict[v]=index
+                if compact and #v==64 and not v:find('[^0-9a-f]') then add('!'..packedID(v)) else add('$'..#v..':'..v) end
             end
         elseif k=='number' then add('#'..('%.17g'):format(v)..':')
         elseif k=='boolean' then add(v and '+' or '-')
@@ -75,6 +94,7 @@ function W.Decode(raw,step)
     local function dec(depth)
         nodes=nodes+1;if step and nodes%256==0 then step() end;assert(depth<60 and nodes<=900000 and p<=#s)
         local k=s:sub(p,p);p=p+1;if k=='+' then return true elseif k=='-' then return false end
+        if k=='!' then local v=originalID(s:sub(p,p+42));p=p+43;dict[#dict+1]=v;return v end
         local z=assert(s:find(':',p,true));assert(z-p<=25);local n=assert(tonumber(s:sub(p,z-1)));p=z+1
         if k=='#' then assert(n==n and math.abs(n)<math.huge);return n end
         assert(n>=0 and n%1==0)

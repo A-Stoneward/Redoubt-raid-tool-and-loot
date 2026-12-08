@@ -25,6 +25,21 @@ local function head(h)
     G.SendDropPacket({t='DH',scope=h.scope,name=h.name,keys=h.keys,run=G.nonce,relay=h.relay},'drop-head')
     h.sent=G.clock
 end
+local function refreshDigest(h)
+    h.digest=A.HistoryHash.Hash(B.Encode(h.keys))
+end
+local function heartbeat(h)
+    if not h.checkedGroup or G.clock-h.checkedGroup>=20 then
+        h.checkedGroup=G.clock;h.allCompact=true
+        for _,r in ipairs(A.Loot.Roster()) do
+            if C.RosterNameKey(r.name)~=C.RosterNameKey(C.Actor()) and r.online~=false and not A.Versions.Compact(r.name) then h.allCompact=false;break end
+        end
+    end
+    if not h.allCompact then head(h);return end
+    if not h.digest then refreshDigest(h) end
+    G.SendDropPacket({t='DR',scope=h.scope,run=G.nonce,n=#h.keys,root=h.digest},'drop-pulse')
+    h.sent=G.clock
+end
 local function page(h,i,previous)
     G.SendDropPacket({t='DP',scope=h.scope,i=i,key=h.keys[i],rows=h.pages[i],relay=h.relay,previous=previous,run=G.nonce},'drop-page-'..i)
 end
@@ -60,6 +75,7 @@ local function pack(h,db,id,raid,replica)
         pages[i]={row};keys[i]=hash(pages[i])
     end
     local old=h.keys or {};h.pages=pages;h.keys=keys;h.name=raid.name;h.ref=raid;h.rev=raid.dropRevision
+    if not h.digest or not A.Journal.Equal(old,keys) then refreshDigest(h) end
     local updated=#keys~=#old
     for i,key in ipairs(keys) do if old[i]~=key then page(h,i,old[i]) end end
     -- Existing copies can update independently; send the manifest on structural
@@ -131,7 +147,7 @@ function W.Tick(k)
         if h.dirty or h.ref~=raid or h.rev~=raid.dropRevision or h.loot~=db.lootSessions then
             h.dirty=nil;h.loot=db.lootSessions;pack(h,db,id,raid)
         end
-        if h.sent and G.clock-h.sent>=20 then head(h) end
+        if h.sent and G.clock-h.sent>=20 then heartbeat(h) end
     else
         W.Archive(db,k)
         W.host=nil
@@ -189,7 +205,16 @@ function W.Receive(p,sender)
     if r.sender and r.sender~=C.FullNameKey(sender) then W.reader=nil;r=reader(db,p.scope) end
     r.master=C.FullNameKey(owner);r.sender=C.FullNameKey(sender)
     local _,_,actual,peer=D.View(db);G.RunMemory(p.scope,actual or peer,id)
-    if p.t=='DH' then
+    if p.t=='DR' then
+        if not int(p.n,0,2048) or not text(p.run,80) or r.oldRuns[p.run] or not A.HistoryHash.ValidHex(p.root,64) then return end
+        if r.run==p.run and r.v and p.v<r.v then return end
+        if r.keys and r.run==p.run and #r.keys==p.n then
+            if r.digestKeys~=r.keys then r.digest=A.HistoryHash.Hash(B.Encode(r.keys));r.digestKeys=r.keys end
+            if r.digest==p.root then request(r);return end
+        end
+        if not r.lastList or G.clock-r.lastList>=5 then r.lastList=G.clock;G.SendDropPacket({t='DQ',scope=r.scope,pages={}},'drop-query') end
+        return
+    elseif p.t=='DH' then
         if not array(p.keys,2048) or not text(p.name,200) or not text(p.run,80) or r.oldRuns[p.run] then return end
         for _,key in ipairs(p.keys) do if not text(key,12) or not key:match('^%d+$') then return end end
         if r.run==p.run and p.v<=(r.v or 0) then return end

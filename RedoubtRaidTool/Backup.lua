@@ -156,7 +156,7 @@ function B.Validate(bundle,allowPendingStart)
         integer(id,1);tab(raid);str(raid.name);num(raid.start)
         if raid.pendingStart then
             assert(allowPendingStart and raid.pendingStart==true and not events[id] and d.activeRaid~=id and d.lastRaid~=id
-                and next(raid.bosses) and not raid.finish and not raid.drops and not raid.attendance and not next(raid.checkpoints),
+                and (next(raid.bosses) or raid.attendance) and not raid.finish and not raid.drops and not next(raid.checkpoints),
                 'Raid start missing; wait for history repair before exporting or restoring.')
         else assert(events[id] and events[id].kind=='raidStart','Missing raid start event.') end
         optional(raid.owner,str);optional(raid.startedGrouped,boolean);optional(raid.lootRecorder,str);optional(raid.dropWitness,str);optional(raid.dropMaster,str);optional(raid.dropRevision,function(n) integer(n,0) end)

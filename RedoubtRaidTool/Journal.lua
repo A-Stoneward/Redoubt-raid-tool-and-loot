@@ -319,11 +319,39 @@ function J.BossBatch(es)
     end
     return not next(need) and k or nil
 end
+-- A single attendance snapshot and all its awards form one additive operation.
+function J.AttendanceBatch(es)
+    local n=arraySize(es,41);local e=n and es[1]
+    if type(e)~='table' or e.kind~='attendance' or type(e.raid)~='number' or e.epPerMain~=10 or
+        not arraySize(e.attendanceChecks,40) or not arraySize(e.roster,40) or #e.roster==0 then return end
+    local expected,chars,at,pending,count={},{},0,0,0
+    for _,r in ipairs(e.attendanceChecks) do
+        if type(r)~='table' or not name(r.character) or chars[r.character] or type(r.present)~='boolean' then return end
+        chars[r.character]=true
+        if r.present then
+            at=at+1;local s=e.roster[at]
+            if type(s)~='table' or s.character~=r.character or s.main~=r.main or s.pug~=r.pug then return end
+            if r.main then
+                if r.pug or not name(r.main) then return end
+                if not expected[r.main] then expected[r.main]=r.character;count=count+1 end
+            else pending=pending+1 end
+        end
+    end
+    if at~=#e.roster or count~=e.awardedMains or pending~=e.pendingCharacters or n~=count+1 then return end
+    for i=2,n do local r=es[i]
+        if type(r)~='table' or r.kind~='points' or r.raid~=e.raid or r.attendance~=e.id or r.actor~=e.actor or r.time~=e.time
+            or r.season~=e.season or r.currency~='ep' or r.delta~=10 or not r.main or not expected[r.main] or expected[r.main]~=r.character
+            or r.boss or r.lootSession or r.decay or r.undoLoot or r.manual then return end
+        expected[r.main]=nil
+    end
+    return not next(expected) and e or nil
+end
 function J.Standalone(env)
     local o=env.body.op;if not o or env.body.base or type(o.events)~='table' or not o.events[1] then return end
     for k in pairs(o) do if k~='events' then return end end
     if type(o.events[1])~='table' then return end
     if o.events[1].kind=='boss' then return J.BossBatch(o.events) end
+    if o.events[1].kind=='attendance' then return J.AttendanceBatch(o.events) end
     for k in pairs(o.events) do if k~=1 then return end end
     local e=o.events[1];if not J.ManualEvent(e) or type(e.delta)~='number' or e.delta==0 or not (math.abs(e.delta)<=100000000)
         or (e.manualRank~=nil and (type(e.manualRank)~='string' or #e.manualRank>200)) then return end
@@ -383,15 +411,16 @@ function J.Project(entries,start)
             local e=M.Copy(src);local k=e.kind
             assert(not ids[e.id],'Duplicate event ID from distinct transactions.');ids[e.id]=true
             local r=e.raid and d.raids[e.raid]
-            if k=='boss' then
+            if k=='boss' or k=='attendance' then
                 local needs=not r
-                for _,row in ipairs(e.assessments or {}) do if row.main and not d.players[row.main] then needs=true;break end end
+                local people=e.assessments or e.attendanceChecks or {}
+                for _,row in ipairs(people) do if row.main and not d.players[row.main] then needs=true;break end end
                 if needs and J.Standalone(env) then
                     if not r then
                         r={name=e.raidName or 'Raid',start=e.time,pendingStart=true,bosses={},checkpoints={}}
                         d.raids[e.raid]=r
                     end
-                    for _,row in ipairs(e.assessments or {}) do if row.main and not d.players[row.main] then
+                    for _,row in ipairs(people) do if row.main and not d.players[row.main] then
                         d.players[row.main]={name=row.main,rank='Member',ep=0,gp=M.MIN_GP}
                     end end
                 end

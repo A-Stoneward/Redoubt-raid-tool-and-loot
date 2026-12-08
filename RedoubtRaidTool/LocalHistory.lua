@@ -44,12 +44,12 @@ function L.ApplyRequested(db)
     if g and g.guild then fresh.guildSync={v=3,guild=g.guild,scope=g.scope,season=d.season,entries={},mainLabels=A.MainDirectory.Keep(g,d.season)} end
     local guards=db.localHistoryRecovery or {};local old=guards[name]
     if old and old.season~=d.season then guards[name]=nil;old=nil end
-    local heads=old and old.heads or {}
-    for _,e in pairs(g and g.entries or {}) do watermark(heads,e) end
+    local heads=old and old.heads or {};local highClock=old and old.clock or 0
+    for _,e in pairs(g and g.entries or {}) do watermark(heads,e);highClock=math.max(highClock,tonumber(e.body and e.body.clock) or 0) end
     local hadHistory=next(heads) or (g and (next(g.entries or {}) or g.damaged or g.inbox)) or next(d.ledger or {})
         or next(d.raids or {}) or next(d.lootSessions or {}) or next(d.players or {})
     if hadHistory or old then
-        guards[name]={season=d.season,heads=heads,rules=d.rules or (old and old.rules)}
+        guards[name]={season=d.season,heads=heads,clock=highClock,rules=d.rules or (old and old.rules)}
         db.localHistoryRecovery=guards
     end
     -- Group raid memories contain replicated drops/bids. Remove only keys for
@@ -62,6 +62,12 @@ function L.ApplyRequested(db)
     end
     db.lootCountdown=nil -- singleton for the active profile
     if db.preImportBackup and db.preImportBackup.profile==name then db.preImportBackup=nil end
+    -- Start a fresh writer stream after an explicit wipe, without reusing sequence 1.
+    -- journalIDs (business event IDs) deliberately retain their high-water marks.
+    if db.historyWriterStreams and g and g.scope then
+        local prefix=g.scope..'\031'
+        for k in pairs(db.historyWriterStreams) do if k:sub(1,#prefix)==prefix then db.historyWriterStreams[k]=nil end end
+    end
     db.profiles[name]=fresh;db.pendingLocalHistoryClear=nil
     return true
 end
@@ -77,4 +83,3 @@ function L.Reconciled()
     A.db.localHistoryRecovery[A.db.profile]=nil
     s.notesScanned=nil;s.scanAt=nil;A.MainDirectory.observed=nil;A.MainDirectory.observedStore=nil;s.displayView=nil
 end
-L.readOnly='Local history was cleared. Sync with a guild member who has the missing history before making guild changes.'

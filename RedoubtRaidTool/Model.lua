@@ -293,6 +293,7 @@ end
 function M.Attendance(d,rows,actor,stamp)
     if A.Access then A.Access.RequireRaidControl(d) end
     assert(d.activeRaid,'Nejdriv Start Raid.')
+    if A.Sync and A.Sync.dirty and A.Sync.d==d then A.Sync.Flush() end
     local raid=d.raids[d.activeRaid]
     assert(not raid.attendance,'Attendance uz byla potvrzena; EP nelze pripsat podruhe.')
     local ep=10 -- Fixed on-time attendance reward, once per Main per raid.
@@ -315,7 +316,7 @@ function M.Attendance(d,rows,actor,stamp)
         end
     end
     assert(#roster>0,'Zaskrtni alespon jednu pritomnou postavu.')
-    local e=record(d,'attendance',{raid=d.activeRaid,label='On-time attendance',roster=roster,attendanceChecks=checks,epPerMain=ep,awardedMains=#awards,pendingCharacters=pending},actor,stamp)
+    local e=record(d,'attendance',{raid=d.activeRaid,label='On-time attendance',raidName=raid.name,roster=roster,attendanceChecks=checks,epPerMain=ep,awardedMains=#awards,pendingCharacters=pending},actor,stamp)
     raid.attendance=e
     raid.latestSnapshot=e.roster;raid.snapshotTime=e.time
     for _,award in ipairs(awards) do
@@ -460,6 +461,7 @@ function M.ActivityHistory(d)
     for i=#d.ledger,1,-1 do
         local e=d.ledger[i]
         if (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) and not e.decay then rows[#rows+1]={kind='points',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]}
+        elseif e.kind=='attendance' then rows[#rows+1]={kind='attendance',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]}
         elseif e.kind=='decay' then rows[#rows+1]={kind='decay',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]} end
         if e.kind=='points' and e.currency=='ep' and d.players[e.main] then
             epAfter[e.main]=e.before or ((epAfter[e.main] or d.players[e.main].ep)-e.delta)

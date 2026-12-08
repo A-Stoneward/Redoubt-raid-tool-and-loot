@@ -34,6 +34,9 @@ end
 function V.Scoped(name)
     local p=V.Peer(name);return p and not newer('0.8.1',p.version)
 end
+function V.Compact(name)
+    local p=V.Peer(name);return p and not newer('0.8.3',p.version)
+end
 V.Deep=V.Allows
 V.Fingerprint=V.Allows
 function V.Discovery(peer,run)

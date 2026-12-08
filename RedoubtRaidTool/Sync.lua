@@ -220,6 +220,7 @@ local function clearInbox(id)
     if box then box[id]=nil;if not next(box) then S.store.inbox=nil end end
 end
 local function put(env)
+    A.SyncDebug.RecordEvent("written",env.id,env.body.by)
     local independent=S.independent and S.independent[env.id]
     if independent then S.independent[env.id]=nil end
     clearInbox(env.id);R.Remember(S.store,env);local b=env.body;S.store.entries[env.id]=env;A.FullHistory.Changed(env.id);indexNotes(env);S.store.noteProofs[env.id]=nil
@@ -327,7 +328,7 @@ function S.Bind()
             -- Keep migration defaults only until a shared rule set supersedes them.
             d.rules=M.Copy(visible.rules)
         end
-        S.dirty=true;S.routes={};S.outPending=false;S.queue={};S.jobs={};S.rx={};S.rxBytes=0;S.staged={};S.pending={};S.remote={};S.asked={};S.manifests={};S.timers={}
+        S.dirty=true;S.routes={};S.outPending=false;S.queue={};S.jobs={};S.rx={};S.rxBytes=0;S.liveSent={};S.liveFinished={};S.repairRate={};S.repairAt=nil;S.staged={};S.pending={};S.remote={};S.asked={};S.manifests={};S.timers={}
         S.notesScanned=nil;S.scanAt=nil;S.lastHello=nil;S.members=nil;S.own=nil;S.busy=nil
         S.noteRefresh=nil;S.firstRoster=nil;S.manualAt=nil
         S.historyRun=nil;S.historyAt=nil;S.historyIdle=nil;S.historyLast=nil;S.historyNext=1;S.historyManual=nil
@@ -372,10 +373,13 @@ local function packet(obj,target,priority,tag,encoded)
         local job=S.jobs[tag];job.priority=math.min(job.priority,priority or 2);return job
     end
     obj.season=A.season
-    local s=encoded or A.Wire.Encode(obj)
+    local compact=target and A.Versions.Compact(target) and (obj.t=='fa' or obj.t=='entry')
+    local s=encoded or A.Wire.Encode(obj,nil,compact)
     assert(#s<=12*1024*1024,'Journal packet too large.')
     S.serial=S.serial+1
-    local job={serial=S.serial,s=s,i=1,n=math.ceil(#s/178),id=S.nonce..'-'..S.serial,target=target,tag=tag,priority=priority or 2,history=history,groupHistory=history and not target,entryID=(obj.t=='entry' or (obj.t=='fa' and obj.k=='data' and obj.side=='i')) and obj.e.id or nil,transferRun=obj.t=='fa' and obj.run or nil}
+    local scoped=obj.t=='fa' and target and A.Versions.Scoped(target)
+    local width=compact and (scoped and math.min(220,255-#('H9|'..obj.run..'|'..obj.side..'|'..S.serial)-14) or 205) or 178
+    local job={width=width,serial=S.serial,s=s,i=1,n=math.ceil(#s/width),id=S.nonce..'-'..S.serial,target=target,tag=tag,priority=priority or 2,history=history,groupHistory=history and not target,entryID=(obj.t=='entry' or (obj.t=='fa' and obj.k=='data' and obj.side=='i')) and obj.e.id or nil,transferRun=obj.t=='fa' and obj.run or nil}
     job.run=obj.run;job.syncSide=obj.side;job.scopedHistory=obj.t=='fa' and target and A.Versions.Scoped(target);S.jobs[tag or job]=job;S.outPending=true;return job
 end
 -- A non-officer may broadcast physical loot only. The receiver checks the ML
@@ -419,7 +423,8 @@ local function receiveCorpse(p,row)
 end
 local function entry(e,target,priority,trace)
     if S.store.damaged and S.store.damaged[e.id] then return end
-    packet({t='entry',e=e,trace=trace},target,(not target and math.min(priority or 1,-1.5) or priority),'E:'..(target or '*')..':'..e.id)
+    local j=packet({t='entry',e=e,trace=trace},target,(not target and math.min(priority or 1,-1.5) or priority),'E:'..(target or '*')..':'..e.id)
+    if j and not target then j.repairable=e.id;A.SyncDebug.RecordEvent("queued",e.id,j.id.." / "..j.n.." parts") end
 end
 local function verifyJob(key,fn,done,failed)
     if S.verifying[key] or #S.verifyQueue>=256 then return end
@@ -427,14 +432,14 @@ local function verifyJob(key,fn,done,failed)
     S.verifying[key]=task;S.verifyQueue[#S.verifyQueue+1]=task;return task
 end
 local function prepare(op)
-    assert(not A.LocalHistory.Recovery(S.d),A.LocalHistory.readOnly)
     local k=writer();local old=S.high[k.pk];local deps={}
     -- A later decay, loot award or restore can use a balance which already
     -- includes an early manual receipt. Link to what the writer actually saw;
     -- only manifests advertise the strictly complete prefix.
     for pk,h in pairs(S.high)do deps[pk]=h.id end
     if old then deps[k.pk]=old.id end
-    local tick=math.max(S.maxClock,S.noteClock)
+    local recovery=A.LocalHistory.Recovery(S.d)
+    local tick=math.max(S.maxClock,S.noteClock,recovery and recovery.clock or 0)
     local body={v=op.mainNotes and 5 or op.bidChanges and 4 or 3,season=A.season,g=channel(),pk=k.pk,by=k.by,seq=old and old.n+1 or 1,clock=tick+1,deps=deps,op=op}
     local id=X.Hash(B.Encode(body));return {body=body,id=id}
 end
@@ -489,7 +494,7 @@ end
 -- Emit one journal delta for the whole guild, including explicit clearances.
 function S.PublishNotes(d,observed)
     N.Observe(d,observed)
-    if A.LocalHistory.Recovery(d) or not observed or not S.registered or not S.Bind() or S.store.damaged or S.d~=d or not A.Access.CanEdit(d) then return end
+    if not observed or not S.registered or not S.Bind() or S.store.damaged or S.d~=d or not A.Access.CanEdit(d) then return end
     if not S.notesScanned then S.notesScanned=true;S.scanAt=nil end
     local delta={}
     for key,v in pairs(observed) do
@@ -541,9 +546,9 @@ local function recoverMixed(op)
     S.created={};S.dirty=false;S.lastHello=nil
 end
 function S.Flush()
-    if A.db and (A.db.pendingLocalHistoryClear or A.LocalHistory.Recovery(A.Data())) then return end
+    if A.db and A.db.pendingLocalHistoryClear then return end
     if A.Group and A.Group.WaitResult and A.Group.WaitResult() then return end
-    if not S.registered or not S.Bind() or S.store.damaged or S.store.needsProjection then return end
+    if not S.registered or not S.Bind() or S.store.damaged then return end
     if S.store.broadcast then
         local env=S.store.entries[S.store.broadcast];if env then entry(env,nil,1) end
         S.store.broadcast=nil
@@ -577,10 +582,11 @@ function S.Flush()
         local manuals=op.events and #op.events>0
         for _,e in ipairs(op.events or {}) do if not J.ManualEvent(e) then manuals=false;break end end
         local boss=op.events and op.events[1] and op.events[1].kind=='boss' and J.BossBatch(op.events)
-        if manuals or boss then
+        local attendance=op.events and J.AttendanceBatch(op.events)
+        if manuals or boss or attendance then
             local meta={};for k,v in pairs(op) do if k~='events' then meta[k]=v end end
             if next(meta) then emit(meta) end
-            if boss then emit({events=op.events}) else for _,e in ipairs(op.events) do emit({events={e}}) end end
+            if boss or attendance then emit({events=op.events}) else for _,e in ipairs(op.events) do emit({events={e}}) end end
         else emit(op) end
         S.d.journalOrder=1;J.AcceptDelta(S.meta,edits,op);J.Advance(S.canonical,S.d,op,edits)
     end
@@ -656,6 +662,7 @@ local function stage(env,peer,verified)
     if size<1024 then
         S.staged[env.id]=env;S.applyAt=S.applyAt or now()+.15
         if A.DropDisplay and b.op and b.op.drops then A.DropDisplay.Verified(S.d,env) end
+        A.SyncDebug.RecordEvent("verified",env.id,peer)
         local independent=J.Standalone(env)
         if independent then S.independent[env.id]=true end
         if independent or not linked(env,S.head,S.store.entries) then
@@ -984,19 +991,36 @@ function S.Receive(prefix,message,ch,peer)
         mainRun=run;message='D|'..rest
     end
     if H.Raw(message,peer,officer(row),ch) then return end
+    -- A receiver which already saw part of an officer's guild publication may
+    -- ask that officer for individual missing fragments. Never broadcast ACKs.
+    if ch=='WHISPER' and message:sub(1,3)=='F3?' then
+        local id,parts=message:match('^F3%?|([%d%-]+)|([%d,]+)$')
+        local j=id and S.liveSent[id]
+        if not j or not A.Versions.Compact(peer) or now()-j.finished>120 or #parts>48 or now()-(S.repairRate[peer] or -10)<1 then return end
+        local seen={};local count=0
+        for n in parts:gmatch('%d+') do n=tonumber(n);if not n or n<1 or n>j.n or seen[n] or count>=8 then return end;seen[n]=true;count=count+1 end
+        S.repairRate[peer]=now()
+        for n in pairs(seen) do raw('F3!|'..id..'|'..n..'|'..j.n..'|'..j.s:sub((n-1)*178+1,n*178),peer) end
+        return
+    elseif ch=='WHISPER' and message:sub(1,4)=='F3!|' then
+        local id,part=message:match('^F3!|([%d%-]+)|(%d+)|');local t=id and S.rx[peer..'::'..id]
+        if not t or not t.askedParts or not t.askedParts[tonumber(part)] or not officer(row) then return end
+        ch='GUILD';message='J2|'..message:sub(5)
+    end
     local parent=ch=='WHISPER' and message:match('^P%?|(%x+)$')
     if parent and X.ValidHex(parent,64) and A.Versions.Allows(peer) then local e=S.store.entries[parent];if e then entry(e,peer,1) end;return end
-    if message:sub(1,3)=='J2|' then
+    local liveJournal=message:sub(1,3)=='J2|'
+    if liveJournal then
         if ch~='GUILD' or not officer(row) then return end
         message='D'..message:sub(3)
     end
     local id,part,total,s=message:match('^D|([%w%-]+)|(%d+)|(%d+)|(.*)$')
     part,total=tonumber(part),tonumber(total)
-    if not id or #id>40 or total>71000 or part<1 or part>total or #s>178 then return end
+    if not id or #id>40 or total>71000 or part<1 or part>total or #s>((ch=='WHISPER' and A.Versions.Compact(peer)) and 220 or 178) then return end
     S.diag.parts=S.diag.parts+1
-    local k=peer..':'..(historyRun and (historyRun..historySide) or mainRun or '')..':'..id;local t=S.rx[k]
+    local k=peer..':'..(historyRun and (historyRun..historySide) or mainRun or '')..':'..id;if liveJournal and S.liveFinished[k] then return end;local t=S.rx[k]
     if not t then local n=0;for _ in pairs(S.rx)do n=n+1 end;if n>=64 then return end
-        t={n=total,p={},c=0,bytes=0,ch=ch,at=now(),first=now()};S.rx[k]=t end
+        t={n=total,p={},c=0,bytes=0,ch=ch,peer=peer,id=id,live=liveJournal,at=now(),first=now()};S.rx[k]=t end
     if t.n~=total or t.ch~=ch then return end
     if t.p[part] and t.p[part]~=s then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil;return end
     if not t.p[part] then t.wireBytes=(t.wireBytes or 0)+#message; if S.rxBytes+#s>16*1024*1024 then return end;S.rxBytes=S.rxBytes+#s;t.p[part]=s;t.c=t.c+1;t.bytes=t.bytes+#s
@@ -1011,17 +1035,23 @@ function S.Receive(prefix,message,ch,peer)
         if historyRun and (obj.t~='fa' or obj.run~=historyRun or obj.side~=historySide) then return end
         if mainChunk~=(obj.t=='m9') or mainRun and mainRun~=obj.run then return end
         handle(obj,peer,row,ch,t.first)
+        if liveJournal then S.liveFinished[k]=now();if obj.t=="entry" and obj.e then A.SyncDebug.RecordEvent("assembled",obj.e.id,id.." / "..total.." parts") end end
     end
 end
 local function transmit()
     local item=S.queue[1];local job
+    -- First fingerprint request is control traffic. It can pass bulk/snapshots
+    -- but not a fresh raid award or balance change.
+    local rawIndex=1
+    for i,v in ipairs(S.queue) do if v.m:sub(1,5)=='HF2?|' then rawIndex=i;item=v;break end end
+    local threshold=item and item.m:sub(1,5)=='HF2?|' and -1 or 0
     for _,v in pairs(S.jobs)do
-        if (not item or v.priority<0) and (not job or v.priority<job.priority or (v.priority==job.priority and v.serial<job.serial)) then job=v end
+        if (not item or v.priority<threshold) and (not job or v.priority<job.priority or (v.priority==job.priority and v.serial<job.serial)) then job=v end
     end
     if job then
         if job.history and job.target and not A.Versions.Allows(job.target) then S.jobs[job.tag or job]=nil;return end
         local hdr=not job.direct and (job.main9 and ('M9D|'..job.mainRun..'|'..job.serial) or job.scopedHistory and ('H9|'..job.run..'|'..job.syncSide..'|'..job.serial) or (job.groupHistory and 'J2|' or 'D|')..job.id)
-        item={m=job.direct or (hdr..'|'..job.i..'|'..job.n..'|'..job.s:sub((job.i-1)*178+1,job.i*178)),target=job.target}
+        item={m=job.direct or (hdr..'|'..job.i..'|'..job.n..'|'..job.s:sub((job.i-1)*(job.width or 178)+1,job.i*(job.width or 178))),target=job.target}
     end
     if not item then return end
     local fn=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
@@ -1035,10 +1065,11 @@ local function transmit()
     end
     if not ok or (issecretvalue and issecretvalue(res)) or (res~=nil and res~=true and res~=0) then
         if job and job.fpTrace then A.SyncDebug.Handshake('serve',job.target,job.run,'sendfail') end
+        A.SyncDebug.RecordEvent('send failed',job and (job.entryID or job.run or job.id) or item.target,(issecretvalue and issecretvalue(res)) and 'restricted' or res)
         S.diag.sendError=(issecretvalue and issecretvalue(res)) and 'restricted' or tostring(res):sub(1,80)
         if H.run then H.run.sendFailure=(item.target or 'GUILD')..': '..S.diag.sendError end
         -- A whisper to a disconnected peer must not block guild broadcasts.
-        if item.target then if job then S.jobs[job.tag or job]=nil else table.remove(S.queue,1);if item.done then item.done(false) end end
+        if item.target then if job then S.jobs[job.tag or job]=nil else table.remove(S.queue,rawIndex);if item.done then item.done(false) end end
         else S.sendAfter=now()+2 end
         return
     end
@@ -1060,10 +1091,23 @@ local function transmit()
         if job.syncSide=='i' and H.run and H.run.selected[job.target or ''] and job.run==H.run.selected[job.target].run and job.n>4 then H.run.usefulAt=now() end
         job.i=job.i+1;if job.i>job.n then
         S.jobs[job.tag or job]=nil
+        if job.repairable then A.SyncDebug.RecordEvent("submitted",job.repairable,job.id) end
+        if job.repairable and job.n>1 and #job.s<=262144 then
+            local used=0
+            for key,other in pairs(S.liveSent) do
+                if now()-other.finished>120 then S.liveSent[key]=nil
+                else used=used+#other.s end
+            end
+            while used+#job.s>1048576 do
+                local oldest;for key,j in pairs(S.liveSent) do if not oldest or j.finished<S.liveSent[oldest].finished then oldest=key end end
+                if not oldest then break end;used=used-#S.liveSent[oldest].s;S.liveSent[oldest]=nil
+            end
+            S.liveSent[job.id]={finished=now(),s=job.s,n=job.n}
+        end
         if job.fpTrace then A.SyncDebug.Handshake('serve',job.target,job.run,'sent') end
         if job.historyIDs and job.target then for _,id in ipairs(job.historyIDs) do H.Sent(job.target,id,job.run) end end
         if job.entryID and job.target then H.Sent(job.target,job.entryID,job.transferRun) end
-    end else table.remove(S.queue,1);if item.done then item.done(true) end end
+    end else table.remove(S.queue,rawIndex);if item.done then item.done(true) end end
 end
 -- Keep the existing shared ten messages/second ceiling, throttle backoff and
 -- live-job priority. Only the next eligible packet is sent; never catch up in bursts.
@@ -1103,6 +1147,17 @@ function S.Tick()
     if not S.Bind() or not S.registered then S.inactive=true;return end
     if S.inactive then S.inactive=nil;S.lastHello=nil end
     S.Flush()
+    if not S.repairAt or now()>=S.repairAt then
+        S.repairAt=now()+2
+        for id,j in pairs(S.liveSent) do if now()-j.finished>120 then S.liveSent[id]=nil end end
+        for _,t in pairs(S.rx) do
+            if t.live and now()-t.at>3 and now()-(t.lastAsk or -10)>5 and (t.tries or 0)<6 and A.Versions.Compact(t.peer) then
+                local a={};t.askedParts=t.askedParts or {}
+                for n=1,t.n do if not t.p[n] then a[#a+1]=n;t.askedParts[n]=true;if #a==8 then break end end end
+                if #a>0 then A.SyncDebug.RecordEvent("missing parts",t.id,table.concat(a,','));raw('F3?|'..t.id..'|'..table.concat(a,','),t.peer);t.tries=(t.tries or 0)+1;t.lastAsk=now();break end
+            end
+        end
+    end
     -- A login roster can arrive before signing or note permissions are ready.
     if not S.notesScanned and now()>=(S.scanAt or 0) then
         S.scanAt=now()+60
@@ -1110,6 +1165,7 @@ function S.Tick()
     end
     if not S.lastHello or now()-S.lastHello>=60 then
         S.lastHello=now()
+        for k,t in pairs(S.liveFinished) do if now()-t>120 then S.liveFinished[k]=nil end end
         for k,t in pairs(S.rx)do if now()-(t.at or now())>120 then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil end end
         for k,t in pairs(S.pending) do if now()-t>=15 then S.pending[k]=nil end end
         for k,t in pairs(S.gapSent) do if now()-t>=8 then S.gapSent[k]=nil end end
@@ -1161,7 +1217,7 @@ function S.HistoryStatus()
     local n,waiting=0,0;for _,v in pairs(S.head) do n=n+v.n end;for _ in pairs(S.staged) do waiting=waiting+1 end
     for _ in pairs(S.store.openReceipts or {}) do n=n+1 end
     local gaps=0;for _ in pairs(missingParents()) do gaps=gaps+1 end
-    local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: sync with a member who has the missing records.' or ''
+    local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: totals may be incomplete; sync with a member who has the missing records.' or ''
     local status=H.run and (' | '..A.SyncDebug.Brief(H.run)) or (H.last and (' | '..H.last) or '')
     return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12))..status..recovery..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
@@ -1202,6 +1258,9 @@ function S.FullPut(e)
     S.store.needsProjection=true
     if e.body.v==5 then N.Verified(e.id,'history');indexNotes(e);S.store.noteProofs[e.id]=nil;S.noteRefresh=S.noteRefresh or now()+.35 end
     S.streams[e.body.pk]=S.streams[e.body.pk] or {};S.streams[e.body.pk][e.body.seq]=e.id
+    local h=S.high[e.body.pk]
+    if not h or h.n<e.body.seq then S.high[e.body.pk]={n=e.body.seq,id=e.id} end
+    S.maxClock=math.max(S.maxClock,e.body.clock)
     A.FullHistory.Changed(e.id)
     return old and 'repair' or 'add'
 end

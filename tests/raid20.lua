@@ -1,0 +1,184 @@
+-- Run from repo root: texlua tests/raid20.lua [faults]. No WoW installation needed.
+-- Actual addon protocols and business code; only game APIs, clocks and chat transport are simulated.
+local faults=arg[1]=='faults'
+local previous=os.getenv('RRT_PREVIOUS')
+local mixed=arg[1]=='mixed' and assert(previous,'set RRT_PREVIOUS to an extracted 0.8.2 addon folder')
+local wipe=arg[1]=='wipe'
+local T,epoch=0,1700000000
+math.randomseed(7391)
+local names,ranks,main,chars,queue,chat={},{},{},{},{},{}
+for i=1,23 do names[i]=i==1 and 'Stoneward Warr' or ('Player '..string.char(64+i))
+ ranks[i]=(i==1 or i==21) and 'Officer' or 'Member';main[i]='Account'..string.char(64+i) end
+main[19]=main[18] -- two raiders, one EP account
+local link='|cffa335ee|Hitem:16868:0:0:0|h[Simulation Pauldrons]|h|r'
+local corpse='Creature-0-1-2-3-10363-00000001'
+local function clock()return epoch+math.floor(T)end
+local seen,blocked={},{}
+local function make(i)
+ local A={msgs={}}
+ local E=setmetatable({},{__index=_G});E._G=E;A.env=E
+ local function unit(u) if u=='NPC' and A.partner then return A.partner elseif u=='player' then return i elseif i<=20 and type(u)=='string' then return tonumber(u:match('^raid(%d+)$')) end end
+ E.time=clock;E.GetTime=function()return T end;E.GetServerTime=clock;E.debugprofilestop=function()return os.clock()*1000 end
+ E.GetBuildInfo=function()return '1.60.1','71309',nil,16001 end
+ E.GetNormalizedRealmName=function()return 'Forever' end
+ E.GetGuildInfo=function(u)local j=unit(u);if j then return 'Simulation',ranks[j] end end
+ E.IsInGuild=function()return true end
+ E.GetNumGuildMembers=function()return #names end
+ E.GetGuildRosterInfo=function(j)return names[j],ranks[j],ranks[j]=='Officer' and 1 or 5,60,'Warrior','', '', i==1 and main[j] or '',true,0,'WARRIOR',nil,nil,nil,nil,nil,('Player-1-%08x'):format(j) end
+ E.UnitFullName=function(u)return names[unit(u)] end;E.UnitName=function(u)if u=='target' then return 'General Drakkisath' end;return E.UnitFullName(u) end
+ E.UnitGUID=function(u)local j=unit(u);return j and ('Player-1-%08x'):format(j) or u=='target' and corpse or nil end
+ E.UnitClass=function()return 'Warrior','WARRIOR',1 end
+ E.UnitIsConnected=function(u)return unit(u)~=nil end;E.UnitIsUnit=function(a,b)return unit(a) and unit(a)==unit(b) end
+ E.UnitIsGroupLeader=function(u)return i<=20 and unit(u)==1 end
+ E.IsInRaid=function()return i<=20 end;E.IsInGroup=E.IsInRaid
+ E.GetNumGroupMembers=function()return i<=20 and 20 or 0 end
+ E.GetNumSubgroupMembers=function()return 0 end
+ E.GetLootMethod=function()return 'master',nil,1 end
+ E.GetInstanceInfo=function()return 'Upper Blackrock Spire','raid' end;E.UnitIsDeadOrGhost=function(u)return u=='target' end
+ E.GetNumLootItems=function()return 1 end;E.GetLootSlotLink=function()return link end
+ E.GetLootSlotInfo=function()return 1,'Simulation Pauldrons',1,4,4 end;E.GetLootSourceInfo=function()return corpse,1 end
+ E.GetItemInfo=function()return 'Simulation Pauldrons',link,4,100,60,'Armor','Plate',1,'INVTYPE_SHOULDER',1,0,4,4 end
+ E.C_Container={GetContainerNumSlots=function(b)return b==0 and 1 or 0 end,GetContainerItemInfo=function(b,s)if not A.bagEmpty and b==0 and s==1 then return {stackCount=1,hyperlink=link,isLocked=false} end end}
+ E.ItemLocation={CreateFromBagAndSlot=function()return {} end};E.C_Item={GetItemGUID=function()return 'Item-1-ABCD' end}
+ E.CreateFrame=function()return {RegisterEvent=function()end,UnregisterEvent=function()end,SetScript=function(s,k,f)s[k]=f end}end
+ E.RegisterAddonMessagePrefix=function()return true end
+ E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
+ E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
+ local dir=mixed and i==23 and (previous..'/') or 'RedoubtRaidTool/'
+ local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
+ A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
+ for f in src:gmatch('[^\r\n]+') do if f:match('%.lua$') then local loader=assert(loadfile(dir..f,'t',E))
+ if not ({['UI.lua']=true,['Core.lua']=true,['Theme.lua']=true,['BuffAlert.lua']=true})[f] then loader('RRT',A) end end end
+ A.Data=function()return A.db.profiles.Guild end;A.Roster=A.Compat.Roster;A.RaidRoster=A.Roster;A.GuildMembers=A.Compat.GuildMembers
+ A.SyncRaid=function()A.Model.SyncRaid(A.Data(),A.Roster(),A.GuildMembers(),names[i],clock(),true) end
+ A.db={profile='Guild',schema=2,profiles={Guild=A.Model.New()},ui={syncDebug=i==22}};A.Model.OpenSeason(A.db)
+ A.Sync.Init();while not A.Sync.Bind() do end;A.Group.Init();A.Sync.nonce=clock()..'-'..i
+ return A
+end
+local frame=1/20
+local function step()
+ T=T+frame
+ for _,c in ipairs(chars) do
+ c.Sync.frame.OnUpdate(c.Sync.frame,frame)
+ c.Group.Tick(frame)
+ end
+ local q=queue;queue={}
+ for _,p in ipairs(q) do
+ local from,pre,m,ch,to=table.unpack(p);local tag=m:match('^J2|([^|]+)|');local part=tonumber(m:match('^J2|[^|]+|(%d+)|'))
+ for j,c in ipairs(chars) do if j~=from and (ch=='GUILD' or ch=='WHISPER' and c.Compat.RosterNameKey(to)==c.Compat.RosterNameKey(names[j]) or ch=='RAID' and j<=20 and from<=20) then
+ local skip=false;local b=tag and blocked[tag]
+ if b and j==b.who and (b.all or b.n==part) then skip=true;b.hit=true end
+ if not skip then
+ if pre==c.Sync.prefix then c.Sync.Receive(pre,m,ch,names[from]);if faults and tag and j==22 then c.Sync.Receive(pre,m,ch,names[from]) end
+ elseif pre==c.Group.prefix then assert(j<=20);c.Group.Receive(pre,m,ch,names[from]) end
+ end
+ end end end
+end
+local function wait(label,f,limit)
+ local from=T
+ repeat if f() then print(('%-27s %.2fs'):format(label,T-from));return end;step() until T-from>(limit or 65)
+ for k,v in pairs(seen) do print(k,v) end;for _,i in ipairs({1,2,22,23}) do local c=chars[i];print('DIAG',i,c.Sync.HistoryStatus(),table.concat(c.msgs,' | '));for _,t in pairs(c.Sync.rx) do print('assembly',t.id,t.c,t.n,t.live,t.tries,c.Versions.Compact(t.peer)) end end
+ error(label..' timed out: '..tostring(T)..' '..table.concat(chars[22].msgs,' | '))
+end
+local function all(f) for i,c in ipairs(chars) do if not f(c,i) then return false end end;return true end
+local function some(s,pat) for _,v in ipairs(s) do if v:find(pat,1,true) then return true end end end
+local function ticks(n)for _=1,math.ceil(n/frame) do step() end end
+local function history(c,id) local n=0;for _,g in ipairs(c.Model.HistoryFolders(c.Data())) do for _,row in ipairs(g.rows) do if row.event.id==id then n=n+1 end end end;return n end
+local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then return assert(c.Sync.jobs['E:*:'..eid]).id,eid end end end end
+for i=1,#names do chars[i]=make(i) end
+local a=chars[1];local d=a.Data();local rd=a.Roster();assert(#rd==20 and #chars==23)
+-- Drive normal directory discovery; roster sync is explicitly invoked by the simulated roster event.
+for _,c in ipairs(chars) do c.SyncRaid=nil end
+local function roster(c)c.Model.SyncRaid(c.Data(),c.Roster(),c.GuildMembers(),c.Compat.Actor(),clock(),true) end
+a.SyncRaid=function()roster(a) end
+local notes={};for i,name in ipairs(names) do notes[a.Compat.RosterNameKey(name)]={main=main[i]} end
+a.Sync.PublishNotes(d,notes);roster(a);a.Sync.Commit(d)
+wait('guild setup',function()return all(function(c)return c.Data().players[main[2]] and c.Versions.Allows(names[1]) or c==a end) end)
+a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a);local groupNames={};for i=1,20 do groupNames[i]=names[i] end
+a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
+local rid=d.activeRaid
+wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
+if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
+local missing
+if faults then local e=a.Model.MainPoints(d,main[1],'ep',1,'Earlier change',names[1],clock());a.Sync.Commit(d);local tag,id=job(a,e.id);missing=id;blocked[tag]={who=23,all=true} end
+local rows={};for i=1,20 do rows[i]={character=names[i],present=i~=20} end
+local attendance=a.Model.Attendance(d,rows,names[1],clock());a.Sync.Commit(d);assert(attendance.awardedMains==18)
+if faults then local tag=job(a,attendance.id);blocked[tag]={who=22,n=2} end
+wait('attendance + history',function()return all(function(c,i)local db=c.Data();return (mixed and i==23 or history(c,attendance.id)==1) and db.players[main[2]].ep==10 and db.players[main[20]].ep==0 and (i==1 or mixed and i==23 or some(c.msgs,'On-time Attendance confirmed.')) end)end)
+for _,c in ipairs(chars) do for j=1,23 do local p=c.Data().players[main[j]];local expected=(j<20 and 10 or 0)+(faults and j==1 and c~=chars[23] and 1 or 0);assert((p and p.ep or 0)==expected,'attendance total '..j) end end
+if faults then assert(not chars[23].Sync.store.entries[missing]);for _,v in pairs(blocked) do assert(v.hit) end end
+local assess={};for i=1,20 do assess[i]={character=names[i],bossKill=i~=20,topDamage=i==2} end
+a.BossChat.Confirm(d,'General Drakkisath',names[1],clock(),assess);a.Sync.Commit(d)
+wait('boss + role-specific chat',function()return all(function(c,i)local s=i==1 and 'kill confirmed' or i>20 and 'General Drakkisath killed.' or i==20 and 'No EP change' or ' EP (';return c.Data().players[main[2]].ep==16 and some(c.msgs,s) end)end)
+local function adjust(curr,amount,reason)
+ local e=a.Model.MainPoints(d,main[2],curr,amount,reason,names[1],clock());a.Sync.Commit(d)
+ wait(reason,function()return all(function(c)return history(c,e.id)==1 and some(c.msgs,reason) end)end);return e
+end
+adjust('gp',10,'Manual +10 GP');adjust('ep',-2,'Manual -2 EP')
+-- Catch up a wholly missed unrelated transaction with the real pull-only login/full engine.
+if faults then
+ chars[23].Sync.RefreshHistory()
+ wait('full recovery of omitted ID',function()return chars[23].Sync.store.entries[missing] and chars[23].Data().players[main[1]].ep==d.players[main[1]].ep end,220)
+end
+a.Drops.Scan();a.Drops.Scan()
+wait('corpse drop + source',function()return all(function(c)local v=c.Data().raids[rid].drops;return v and #v==1 and v[1].item=='item:16868' and v[1].source=='General Drakkisath' and some(c.msgs,'General Drakkisath dropped') end)end)
+assert(not pcall(chars[2].Model.MainPoints,chars[2].Data(),main[2],"gp",10,"unauthorized",names[2],clock()))
+local s=assert(a.Loot.Start(link,0,1,{order=1,unit=1,record=d.raids[rid].drops[1],item='item:16868'}));local sid=s.id
+wait('open loot session',function()return all(function(c,i)local v=c.Data().lootSessions and c.Data().lootSessions[sid];local tab=c.Group.TabSessions();return v and v.status=='bidding' and (i<=20 and #tab==1 or i>20 and #tab==0) end)end)
+a.Loot.Bid('+',names[2]);a.Loot.Bid('+',names[3])
+if clock()<s.endsAt then ticks(s.endsAt-clock()+.2) end
+a.Loot.Finish(s);a.Loot.Assign(s,names[2])
+wait('closed bidding',function()return all(function(c)local v=(c.Data().lootSessions or {})[sid];return v and v.status=='pending' and v.bids[names[2]] and v.bids[names[3]] and not v.eventID end)end)
+a.Loot.Confirm(s);local award=s.eventID;local gp=s.gp;assert(award and gp>0)
+wait('confirmed award / GP',function()return all(function(c)local v=c.Data().lootSessions[sid];return v and v.winner==names[2] and v.eventID==award and history(c,award)==1 and c.Data().players[main[2]].gp==60+gp and some(c.msgs,'Loot award:') end)end)
+for i,c in ipairs(chars) do local list=c.Drops.AwardHistory(c.Data());local found=0;for _,v in ipairs(list) do if v.lootSession==sid and v.id==award and v.character==names[2] and v.delta==gp then found=found+1 end end;assert(found==1,'Award history projection '..i) end
+a.partner=2;a.Loot.TradeShow()
+a.env.GetTradePlayerItemLink=function(n)if n==1 then return link end end
+a.env.GetTradePlayerItemInfo=function()return 'Simulation Pauldrons',1,1 end
+a.Loot.TradeAccept(1,1);assert(a.Loot.trade.accepted);a.Loot.TradeClosed()
+a.bagEmpty=true;a.Loot.TradeSuccess()
+wait('delivered / no second GP',function()return all(function(c)local v=c.Data().lootSessions[sid];return v.deliveredAt and c.Data().players[main[2]].gp==60+gp end)end)
+a.Model.EndRaid(d,names[1],clock());a.Sync.Commit(d)
+wait('end / clear active tab',function()return all(function(c)return c.Data().raids[rid].finish and #c.Group.TabSessions()==0 end)end)
+wait('all fingerprints identical',function()local root=a.FullHistory.ReadyRoot();return root and all(function(c)return c.FullHistory.ReadyRoot()==root end)end,200)
+for _,c in ipairs(chars) do
+ local att,bs,gpmsg,epmsg,awardmsg=0,0,0,0,0
+ for _,m in ipairs(c.msgs) do
+  if m:find('On-time Attendance confirmed.',1,true) then att=att+1 end
+  if m:find('General Drakkisath killed',1,true) or m:find('General Drakkisath kill confirmed',1,true) then bs=bs+1 end
+  if m:find('Manual +10 GP',1,true) then gpmsg=gpmsg+1 end
+  if m:find('Manual -2 EP',1,true) then epmsg=epmsg+1 end
+  if m:find('Loot award:',1,true) then awardmsg=awardmsg+1 end
+ end
+ assert(((c==a or mixed and c==chars[23]) and att==0 or att==1) and bs==1 and gpmsg==1 and epmsg==1 and awardmsg==1,'duplicate or missing chat on '..c.Compat.Actor()..': '..table.concat({att,bs,gpmsg,epmsg,awardmsg},'/'))
+end
+for i,c in ipairs(chars) do for j=1,23 do local p1=d.players[main[j]];local p2=c.Data().players[main[j]];assert((not p1 and not p2) or (p1 and p2 and p1.ep==p2.ep and p1.gp==p2.gp)) end end
+print('PASS: 20 raiders + 3 online guild observers; ledger, points, drop, award, scope and root; faults='..tostring(faults))
+
+if faults then
+ assert((seen['F3?'] or 0)>0 and (seen['F3!'] or 0)>0)
+ assert(chars[22].SyncDebug.Text():find('missing parts',1,true))
+ if chars[23].HistorySync.run then chars[23].HistorySync.StopFull('test finished previous run');ticks(3) end
+ -- The very last event is lost in its entirety by an observer; no later live
+ -- packet or per-event guild ACK is needed to notice it during explicit sync.
+ local e=a.Model.MainPoints(d,main[2],'gp',2,'Final missing GP',names[1],clock());a.Sync.Commit(d)
+ local msg,id=job(a,e.id);blocked[msg]={who=23,all=true}
+ ticks(6);assert(blocked[msg].hit and not chars[23].Sync.store.entries[id])
+ chars[23].Sync.RefreshHistory()
+ wait('missing final GP recovered',function()local c=chars[23];return c.Sync.store.entries[id] and c.Data().players[main[2]].gp==d.players[main[2]].gp and history(c,e.id)==1 end,240)
+ wait('root after final recovery',function()local r=a.FullHistory.ReadyRoot();return r and chars[23].FullHistory.ReadyRoot()==r end)
+end
+if wipe then
+ local old=a.Sync.lastEntry.body.pk
+ local db=a.db;db.pendingLocalHistoryClear={profile='Guild',season=1}
+ assert(a.LocalHistory.ApplyRequested(db))
+ a=make(1);chars[1]=a;a.db=db;a.SyncRaid=nil;assert(a.Sync.Bind());d=a.Data()
+ assert(a.LocalHistory.Recovery(d) and not next(a.Sync.store.entries))
+ a.Model.StartRaid(d,'UBRS',names[1],clock());a.Sync.Commit(d)
+ local second=d.activeRaid;assert(second and second~=rid and a.Sync.lastEntry.body.pk~=old)
+ for _,v in pairs(a.Sync.store.entries) do assert(v.body.pk~=old) end
+ wait('new raid after local wipe',function()return all(function(c)return c.Data().activeRaid==second end)end)
+ a.Sync.RefreshHistory()
+ wait('merge after local wipe',function()return d.raids[rid] and d.activeRaid==second and d.players[main[2]].gp==60+gp and d.raids[rid].finish end,300)
+ print('PASS: new writer after wipe and same-season historical balances recovered')
+end

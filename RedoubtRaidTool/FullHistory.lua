@@ -37,7 +37,7 @@ local function send(c,k,p,tag,priority)
         p.ds=c.failed and 'failed' or c.pendingVerify and next(c.pendingVerify) and 'verify'
             or k=='done' and 'done' or c.check and 'rebuild' or c.reply and 'audit' or 'ready'
     end
-    if c.stats and not c.initiator and (k=='done' or k=='equal' or k=='heads' or k=='summary' or k=='fail') then
+    if c.stats and not c.initiator and (k=='done' or k=='fail' or (not A.Versions.Compact(c.peer) and (k=='equal' or k=='heads' or k=='summary'))) then
         local m={};for key,val in pairs(c.stats) do if key~='begin' then m[key]=val end end
         p.perf=m
     end
@@ -161,7 +161,7 @@ local function probe(c)
         if H.run~=r or r.selected[c.peer]~=c then return end
         if sent then
             x.probeSent=x.probeSent or now();x.probes=(x.probes or 0)+1
-            c.firstSend=c.firstSend or now()
+            if not c.firstSend then c.firstSend=now();c.at=c.firstSend end
             D.Wait(r,c.peer,'peer fingerprint reply')
         end
     end)
@@ -380,14 +380,14 @@ local function fill(c,tx)
     while #rows<Z.rows do
         local id=nextID(tx);if not id then break end
         local e=A.Sync.store.entries[id];assert(e and not (A.Sync.store.damaged or {})[id],'Invalid local batch source')
-        local bytes=#A.Wire.EncodeRecords({e},slice)
+        local bytes=#A.Wire.EncodeRecords({e},slice,A.Versions.Compact(c.peer))
         if #rows>0 and size+bytes>Z.rawMax then tx.hold=id;break end
         size=size+bytes;rows[#rows+1]=e;ids[#ids+1]=id
     end
     if #ids==0 then return end
     local function split(a,keys)
         local token=(c.batchSeq or 0)+1
-        local raw=A.Wire.EncodeRecords(a,slice)
+        local raw=A.Wire.EncodeRecords(a,slice,A.Versions.Compact(c.peer))
         local z=#raw<=Z.rawMax and Z.Pack(raw,slice)
         if not z or #z>Z.packedMax then
             if #keys>1 then
@@ -418,7 +418,7 @@ local function pump(c,t)
     end
     for _,b in pairs(tx.flight) do active=active+1;if t-b.at>18 then
         local tag='F:'..c.run..':'..c.peer..':'..(c.initiator and 'i' or 'r')..':batch:'..b.token
-        if not A.Sync.jobs[tag] then send(c,'batchStatus',{token=b.token,ids=b.ids},'status:'..b.token,2) end;b.at=t
+        if not A.Sync.jobs[tag] then send(c,'batchStatus',{token=b.token,ids=not A.Versions.Compact(c.peer) and b.ids or nil},'status:'..b.token,2) end;b.at=t
     end end
     while active<2 do
         if #tx.ready==0 and not tx.eof and not tx.build then
@@ -515,23 +515,39 @@ local function onFast(c,o,k)
         end
         return true
     end
+    if k=='batchStatus' and o.ids==nil and A.Versions.Compact(c.peer) then
+        if not num(o.token,10000000) or not (c.initiator or c.accept) then return true end
+        if c.batchDone and c.batchDone[o.token] then send(c,'batchAck',{token=o.token,a=c.add,b=c.repair},'ack:'..o.token,1)
+        elseif not (c.batchRx and c.batchRx[o.token]) and not (c.decoding and c.decoding[o.token]) then
+            send(c,'batchUnknown',{token=o.token},'unknown:'..o.token,1)
+        end
+        return true
+    end
+    if k=='batchUnknown' and A.Versions.Compact(c.peer) then
+        local b=c.tx and c.tx.flight[o.token];if b then send(c,'batchStatus',{token=b.token,ids=b.ids},'ids:'..b.token,2) end
+        return true
+    end
     if k=='batchStatus' then
         if not num(o.token,10000000) or type(o.ids)~='table' or #o.ids<1 or #o.ids>Z.rows or not (c.initiator or c.accept) then return true end
-        local missing={}
-        for _,id in ipairs(o.ids) do
+        local missing,slots={},{}
+        for i,id in ipairs(o.ids) do
             if not hex(id,64) then return true end
             if not c.got[id] and A.Sync.store.entries[id] and not (A.Sync.store.damaged or {})[id] then
                 stored(c,id);c.want[id]=nil
             end
-            if not c.got[id] then missing[#missing+1]=id end
+            if not c.got[id] then missing[#missing+1]=id;slots[#slots+1]=i end
         end
         if #missing==0 then send(c,'batchAck',{token=o.token,a=c.add,b=c.repair},'ack:'..o.token,1)
-        elseif not (c.batchRx and c.batchRx[o.token]) and not (c.decoding and c.decoding[o.token]) then send(c,'batchRetry',{token=o.token,ids=missing},'retry:'..o.token,2) end
+        elseif not (c.batchRx and c.batchRx[o.token]) and not (c.decoding and c.decoding[o.token]) then send(c,'batchRetry',A.Versions.Compact(c.peer) and {token=o.token,slots=slots} or {token=o.token,ids=missing},'retry:'..o.token,2) end
         return true
     end
     if k=='batchRetry' then
         if not num(o.token,10000000) then return true end
         local tx=c.tx;local b=tx and tx.flight[o.token]
+        if b and o.slots and A.Versions.Compact(c.peer) then
+            if type(o.slots)~='table' or #o.slots<1 or #o.slots>#b.ids then return true end
+            o.ids={};for i,n in ipairs(o.slots) do if not num(n,#b.ids) or n<1 then return true end;o.ids[i]=b.ids[n] end
+        end
         if not b or type(o.ids)~='table' or #o.ids<1 or #o.ids>#b.ids then return true end
         if c.stats then c.stats.retries=(c.stats.retries or 0)+#o.ids end
         local allowed,asked={},{};for _,id in ipairs(b.ids) do allowed[id]=true end
@@ -972,7 +988,8 @@ local function tickPeer(r,c,t)
         resetPass(c);c.pulled=nil;c.openAt=nil
     end
     if c.fast and not P.View() then c.at=t end -- first migration is sliced and resumable
-    if t-c.start>1800 or t-c.at>110 or not A.Versions.Allows(c.peer) then
+    if c.probeQueued and not c.firstSend and t-c.start>45 then fail(c,'localQueue');return end
+    if t-c.start>1800 or (not (c.probeQueued and not c.firstSend) and t-c.at>110) or not A.Versions.Allows(c.peer) then
         fail(c,t-c.start>1800 and 'limit' or t-c.at>110 and 'idle' or 'offline');return
     end
     receipts(c)

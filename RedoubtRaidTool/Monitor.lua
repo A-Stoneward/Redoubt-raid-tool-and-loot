@@ -81,7 +81,7 @@ function N.Snapshot()
                 if key==playerKey then row.cooldown=N.LocalCooldown()
                 else
                     local peer=N.peers[key]
-                    if peer and (not peer.guid or peer.guid==C.UnitGUID(unit)) and N.Now()-peer.received<=18 then
+                    if peer and (not peer.guid or peer.guid==C.UnitGUID(unit)) and N.Now()-peer.received<=(peer.slow and 100 or 18) and row.online~=false then
                         row.cooldown={state=peer.state,remaining=math.max(0,math.ceil(peer.expires-N.Now()))}
                         -- A fresh peer packet must confirm readiness after a countdown.
                         if peer.state=='CD' and row.cooldown.remaining==0 then row.cooldown.state='UNKNOWN' end
@@ -109,8 +109,15 @@ function N.Receive(prefix,message,channel,sender)
     end
     local who=C.ChatMember(sender,rows)
     if who and classOf(who.unit)=='DRUID' then
-        N.peers[N.Key(who.name)]={state=state,expires=N.Now()+seconds,received=N.Now(),guid=who.guid}
+        N.peers[N.Key(who.name)]={state=state,expires=N.Now()+seconds,received=N.Now(),slow=A.Versions.Compact(who.name),guid=who.guid}
     end
+end
+local function quietGroup()
+    for _,unit in ipairs(N.Units()) do
+        local name=C.Identity(unit)
+        if not name or (N.Key(name)~=N.Key(C.Actor()) and not A.Versions.Compact(name)) then return false end
+    end
+    return true
 end
 function N.Share()
     if not N.registered then return end
@@ -118,12 +125,16 @@ function N.Share()
     local cooldown=N.LocalCooldown();if not cooldown then return end
     local now=N.Now();local state=cooldown.state
     if N.lastSend and now-N.lastSend<1 then return end
-    if N.lastSend and now-N.lastSend<5 and N.lastState==state then return end
+    if N.lastSend and N.lastState==state and (state~='CD' or math.abs((N.lastExpiry or 0)-now-cooldown.remaining)<2) then
+        if now-N.lastSend<5 then return end
+        if N.slow==nil then N.slow=quietGroup() end
+        if N.slow and now-N.lastSend<45 then return end
+    end
     local send=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
     if not send then return end
     -- Only this client's readable Rebirth status is sent; no mana, EP or GP.
     local ok,res=pcall(send,N.prefix,'1;'..state..';'..cooldown.remaining,channel)
-    if ok and not (issecretvalue and issecretvalue(res)) and (res==nil or res==true or res==0) then N.lastSend=now;N.lastState=state end
+    if ok and not (issecretvalue and issecretvalue(res)) and (res==nil or res==true or res==0) then N.lastSend=now;N.lastState=state;N.lastExpiry=now+cooldown.remaining end
 end
 function N.Init()
     if N.frame then return end
@@ -135,7 +146,7 @@ function N.Init()
         if event=='CHAT_MSG_ADDON' then N.Receive(...)
         else
             local channel=N.Channel();if channel~=N.lastChannel then N.peers={} end
-            N.lastChannel=channel;N.lastSend=nil
+            N.lastChannel=channel;N.lastSend=nil;N.slow=nil
         end
     end)
     local elapsedTotal=0

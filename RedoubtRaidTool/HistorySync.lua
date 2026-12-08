@@ -76,7 +76,7 @@ local function finish(r,result)
     end
     A.Print(summary)
     if A.LocalHistory.Recovery(A.Sync.d) then
-        A.Print('Local history recovery is incomplete. Guild changes remain read-only here. Retry Full history sync when a member with the missing records is online.')
+        A.Print('Local history recovery is incomplete. Current point totals may be incomplete. Retry Full history sync when a member with the missing records is online.')
     end
 end
 local function unsettled()

@@ -30,7 +30,7 @@ function H.Applied(d,transactions,first)
     local wanted,dropRaids={},{}
     for _,env in ipairs(transactions) do
         for _,e in ipairs(env.body.op and env.body.op.events or {}) do
-            if (e.chatVersion==1 or e.bossNotice==1 or e.kind=='loot' or A.Journal.ManualEvent(e)) and e.time>=H.since and C.RosterNameKey(e.actor)~=C.RosterNameKey(C.Actor()) then
+            if (e.chatVersion==1 or e.bossNotice==1 or e.kind=='loot' or e.kind=='attendance' or A.Journal.ManualEvent(e)) and e.time>=H.since and C.RosterNameKey(e.actor)~=C.RosterNameKey(C.Actor()) then
                 wanted[e.id]=env
             end
         end
@@ -78,6 +78,7 @@ function H.Applied(d,transactions,first)
     end)
     for _,e in ipairs(ordered) do
         if e.kind=='raidStart' or e.kind=='raidEnd' then H.RaidNotice(d,e.id,e.kind,author(d,e),e.raid or e.id)
+        elseif e.kind=='attendance' then once(d,e.id,'On-time Attendance confirmed.')
         elseif e.kind=='boss' and A.BossChat then A.BossChat.Announce(d,e,awards[e.id] or {},position[e.id])
         elseif A.Journal.ManualEvent(e) then H.Manual(d,e)
         elseif e.kind=='loot' then H.LootNotice(d,e)

@@ -14,6 +14,12 @@ function D.World(initial,reload)
     cfg.syncDebugVersion=A.version;D.sessionReady=true
 end
 function D.Enabled()return ui() and ui().syncDebug==true end
+function D.RecordEvent(phase,id,detail)
+    if not D.Enabled() or not id then return end
+    D.events=D.events or {}
+    if #D.events>=96 then table.remove(D.events,1) end
+    D.events[#D.events+1]=('%.2fs %s %s %s'):format(clock(),phase,tostring(id):sub(1,32),tostring(detail or ''))
+end
 function D.Toggle()
     ui().syncDebug=not D.Enabled()
     local r=A.HistorySync.run
@@ -24,7 +30,7 @@ local why={hash='record content does not match ID',invalid='invalid record',auth
     peer='peer reported failure; no details',idle='no protocol reply for 110 s',stuck='no progress for 140 s',limit='session time limit',
     replyMissing='no fingerprint or transfer reply after retry',offline='peer no longer compatible or available',legacy='older protocol cannot confirm complete integrity',
     missing='both peers lack a valid original',damaged='unresolved damaged history',localBusy='local history not ready',
-    loginIdle='no traffic for 45 s',loginStuck='no progress for 100 s',discover='discovery timed out',interrupted='local sync restarted'}
+    localQueue='fingerprint still in local send queue after 45 s',loginIdle='no traffic for 45 s',loginStuck='no progress for 100 s',discover='discovery timed out',interrupted='local sync restarted'}
 function D.Code(err)
     local s=tostring(err):lower()
     if s:find('integrity',1,true) then return 'hash' end
@@ -228,6 +234,9 @@ function D.Text()
     if #traces>0 then a[#a+1]='Fingerprint diagnostics:\n'..table.concat(traces,'\n') end
     if #inbound>0 then table.sort(inbound);table.insert(a,1,'Serving incoming sync:\n'..table.concat(inbound,'\n')) end
     if A.HistorySync.run then table.insert(a,1,'Current sync:\n'..D.Live(A.HistorySync.run)) end
-    if D.Enabled() then a[#a+1]=A.MainDirectory.Debug() end
+    if D.Enabled() then
+        a[#a+1]=A.MainDirectory.Debug()
+        if D.events and #D.events>0 then a[#a+1]='Live journal (local):\n'..table.concat(D.events,'\n') end
+    end
     return #a>0 and table.concat(a,'\n\n') or 'No sync reports yet. Enable Sync debug, then run Full history sync.'
 end

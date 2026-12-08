@@ -211,10 +211,10 @@ function G.OnRecord(d,e)
     end
     if e.kind=='raidStart' or (e.kind=='raidEnd' and not e.departed) then
         enqueue({t='RN',kind=e.kind,id=e.id,rid=e.raid or e.id,by=e.actorMain or C.CharacterLabel(e.actor)})
-    elseif e.kind=='attendance' then G.SayNotice('On-time Attendance confirmed.')
+    elseif e.kind=='attendance' then return -- guild ledger announces after application
     elseif e.kind=='break' then
         enqueue({t='BR',id=e.id,rid=e.raid,minutes=e.delta,started=e.time})
-    elseif e.kind=='points' and not (e.attendance or e.boss or e.decay or e.undoLoot) and e.delta~=0 then
+    elseif e.kind=='points' and not A.Journal.ManualEvent(e) and not (e.attendance or e.boss or e.decay or e.undoLoot) and e.delta~=0 then
         G.SayNotice(A.Chat.PointLine(d,e))
     end
 end
@@ -547,7 +547,7 @@ function G.Accept(p,sender)
     end
     if p.t=='BK' then return end -- older, unsigned preview
     if p.t=='BK3' then receiveGuest(p,sender);return end
-    if p.t=='DH' or p.t=='DP' or p.t=='DQ' then
+    if p.t=='DH' or p.t=='DP' or p.t=='DQ' or p.t=='DR' then
         if p.dv==2 and A.DropWire then A.DropWire.Receive(p,sender) end
         return
     end
@@ -600,6 +600,7 @@ function G.Accept(p,sender)
     end
     if p.t=='N' then
         if p.awardID and A.Sync and A.Sync.registered and A.Sync.Bind() and C.ChatMember(sender,A.Compat.GuildMembers()) then return end
+        if p.text=='On-time Attendance confirmed.' and A.Versions.Peer(sender) then return end
         if plain(p.text,750) and (not A.Chat or p.at>=A.Chat.since) then A.Print(p.text) end;return
     end
     local baseRows,baseVersion
