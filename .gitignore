@@ -1,0 +1,5 @@
+# Local WoW client files and guild data
+/WTF/
+/SavedVariables/
+/Logs/
+*.lua.bak
