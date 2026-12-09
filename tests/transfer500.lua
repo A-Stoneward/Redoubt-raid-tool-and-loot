@@ -2,6 +2,7 @@
 -- Actual addon protocols and business code; only game APIs, clocks and chat transport are simulated.
 -- Usage: texlua /path/to/tests/transfer500.lua from either release checkout.
 local extra=arg[1]=='edge'
+local lose=arg[1]=='batchloss';local lost,loseTag
 local withheld=false
 local pairOnly=false
 -- Optional FIFO byte link per sender. This constrains delivery, never grants
@@ -67,7 +68,7 @@ local function make(i)
  A.Sync.Init();while not A.Sync.Bind() do end;A.Group.Init();A.Sync.nonce=clock()..'-'..i
  return A
 end
-local frame=1/20
+local frame=1/(tonumber(os.getenv('RRT_FPS')) or 20)
 local function step()
  T=T+frame
  for _,c in ipairs(chars) do
@@ -80,6 +81,11 @@ local function step()
  for j,c in ipairs(chars) do if c.Compat.Actor()~=names[from] and (ch=='GUILD' or ch=='WHISPER' and c.Compat.RosterNameKey(to)==c.Compat.RosterNameKey(c.Compat.Actor()) or ch=='RAID' and c.env.IsInRaid() and from<=N) then
  local skip=false;local b=tag and blocked[tag]
  if b and j==b.who and (b.all or b.n==part) then skip=true;b.hit=true end
+ if lose and not lost and from==1 and stage=='full' and ch=='WHISPER' then
+    local serial,part,payload=m:match('^H9|[^|]+|[ir]|(%d+)|(%d+)|%d+|(.*)$')
+    if part=='1' and payload:match('^~85|2|') then loseTag=serial end
+    if serial and serial==loseTag and part=='2' then lost=true;skip=true end
+ end
  if not skip then
  if pre==c.Sync.prefix then
  local hidden
@@ -157,13 +163,26 @@ assert(count(a)==prefixCount+500 and count(b)==prefixCount)
 -- Allow the source to finish its local fingerprint independently of the timed run.
 wait('source fingerprint',function()return a.FullHistory.ReadyRoot()end,300);ticks(3)
 stage='full';start=T;b.Sync.RefreshHistory();assert(b.HistorySync.run)
-local first,finalWrite
+local first,finalWrite,restarted,during
+local extraN=0
 repeat step();if not first and count(b)>prefixCount then first=T-start end
- if not finalWrite and count(b)==prefixCount+500 then finalWrite=T-start end
+ if arg[1]=='restart' and not restarted and count(b)>=prefixCount+85 then
+    b.HistorySync.StopFull('client reloaded');local db=b.db;local num=count(b)
+    local fresh=make(N+1);fresh.db=db;fresh.SyncRaid=nil;assert(fresh.Sync.Bind())
+    b=fresh;chars[2]=b;restarted=true;assert(count(b)==num)
+    ticks(8);b.Sync.RefreshHistory();assert(b.HistorySync.run)
+ end
+ if arg[1]=='concurrent' and not during and count(b)>=prefixCount+85 then
+    local e=a.Model.MainPoints(d,main[2],'gp',2,'Live during full sync',names[1],clock()+501)
+    a.Sync.Commit(d);during=a.Sync.lastEntry;assert(during.body.op.events[1].id==e.id);extraN=1
+ end
+ if not finalWrite and count(b)==prefixCount+500+extraN then finalWrite=T-start end
 until (not b.HistorySync.run) or T-start>2400
 assert(not b.HistorySync.run and first and finalWrite,'incomplete: '..b.Sync.HistoryStatus())
-assert(count(b)==prefixCount+500 and #b.Data().ledger==prefixRows+500)
+assert(count(b)==prefixCount+500+extraN and #b.Data().ledger==prefixRows+500+extraN)
+assert(arg[1]~='restart' or restarted);assert(arg[1]~='concurrent' or during and b.Journal.Equal(during,b.Sync.store.entries[during.id]))
 assert(a.FullHistory.ReadyRoot() and a.FullHistory.ReadyRoot()==b.FullHistory.ReadyRoot())
 for _,env in ipairs(original)do assert(b.Journal.Equal(env,b.Sync.store.entries[env.id]))end
 for j=1,N do assert(d.players[main[j]].gp==b.Data().players[main[j]].gp)end
+assert(not lose or lost,'fault injection did not drop a history fragment')
 report(stage,T-start);print(('first/last commit %.2f/%.2fs, checked 500 original records'):format(first,finalWrite))

@@ -14,21 +14,21 @@ function J.ID(d,nextID)
     local id=tick*stride+owner
     assert(id<9007199254740990,'Guild history ID limit reached.');clocks[k]=tick;return id
 end
-function J.State(d)
-    local t={};for _,k in ipairs(fields)do t[k]=M.Copy(d[k]) end
+function J.State(d,step)
+    local t={};for _,k in ipairs(fields)do t[k]=M.Copy(d[k],step) end
     for _,r in pairs(t.raids)do r.members=nil;r.participants=nil;r.breakUntil=nil end
     return t
 end
-function J.Validate(s,allowPendingStart)
-    B.Validate({format='RedoubtRaidTool',version=2,season=A.season,addonVersion=A.version or 'Guild',createdAt=0,profile='Guild',database=s,guild={}},allowPendingStart)
+function J.Validate(s,allowPendingStart,step)
+    B.Validate({format='RedoubtRaidTool',version=2,season=A.season,addonVersion=A.version or 'Guild',createdAt=0,profile='Guild',database=s,guild={}},allowPendingStart,step)
     for _,p in pairs(s.players) do assert(p.gp>=50,'Invalid GP minimum.')end
 end
 -- The per-client observation contains only mutable metadata, never balances.
 -- Raid progress and balances are projections of the immutable event stream.
-function J.Meta(d)
-    local t={players={},characters=M.Copy(d.characters),classes=M.Copy(d.classes),ranks=M.Copy(d.ranks),rules=M.Copy(d.rules),loot=M.Copy(d.lootSessions or {}),drops={},rowRefs={}}
-    for k,p in pairs(d.players)do t.players[k]={name=p.name,rank=p.rank}end
-    for id,r in pairs(d.raids)do if r.drops then t.rowRefs[id]=r.drops;t.drops[id]={rows=M.Copy(r.drops),rev=r.dropRevision or 0,master=r.dropMaster,witness=r.dropWitness}end end
+function J.Meta(d,step)
+    local t={players={},characters=M.Copy(d.characters,step),classes=M.Copy(d.classes,step),ranks=M.Copy(d.ranks,step),rules=M.Copy(d.rules,step),loot=M.Copy(d.lootSessions or {},step),drops={},rowRefs={}}
+    for k,p in pairs(d.players)do if step then step() end; t.players[k]={name=p.name,rank=p.rank}end
+    for id,r in pairs(d.raids)do if step then step() end; if r.drops then t.rowRefs[id]=r.drops;t.drops[id]={rows=M.Copy(r.drops,step),rev=r.dropRevision or 0,master=r.dropMaster,witness=r.dropWitness}end end
     return t
 end
 local function equal(a,b)
@@ -358,12 +358,31 @@ function J.Standalone(env)
     for k in pairs(e) do if not allowedManual[k] then return end end
     return e
 end
-function J.Project(entries,start)
-    for _,env in pairs(entries)do assert(env.body.season==A.season,'Entry belongs to a different history.') end
+-- Incremental stable merge sort for the private projection. A native table.sort
+-- comparator cannot yield on the game client's Lua 5.1 VM.
+local function orderEntries(t,step)
+    if not step or #t<64 then table.sort(t,J.Compare);return t end
+    local tmp,width,n={},1,#t
+    while width<n do
+        for a=1,n,width*2 do
+            local mid=math.min(n+1,a+width);local finish=math.min(n,a+2*width-1)
+            local i,j=a,mid
+            for k=a,finish do
+                if k%16==0 then step() end
+                if i<mid and (j>finish or not J.Compare(t[j],t[i])) then tmp[k]=t[i];i=i+1
+                else tmp[k]=t[j];j=j+1 end
+            end
+        end
+        t,tmp=tmp,t;width=width*2
+    end
+    return t
+end
+function J.Project(entries,start,step)
+    for _,env in pairs(entries)do if step then step() end; assert(env.body.season==A.season,'Entry belongs to a different history.') end
     if start then assert(start.season==A.season,'Wrong history baseline.') end
-    local root=chooseBase(entries);local d=start and M.Copy(start) or (root and M.Copy(root.body.base)) or M.New()
-    local order={};for _,env in pairs(entries)do if env.body.op then order[#order+1]=env end end;table.sort(order,J.Compare)
-    for _,env in ipairs(order)do J.AddSetup(d,env.body.op.setup) end
+    local root=chooseBase(entries);local d=start and M.Copy(start,step) or (root and M.Copy(root.body.base,step)) or M.New()
+    local order={};for _,env in pairs(entries)do if step then step() end; if env.body.op then order[#order+1]=env end end;order=orderEntries(order,step)
+    for _,env in ipairs(order)do if step then step() end; J.AddSetup(d,env.body.op.setup) end
     local ids,skip,guids
     local lastClosed
     local function index()
@@ -372,9 +391,9 @@ function J.Project(entries,start)
         for id,s in pairs(d.lootSessions or {})do if s.eventID and s.status~='undone' then guids[s.guid]=id end end
     end
     index()
-    for _,env in ipairs(order) do
+    for _,env in ipairs(order) do if step then step() end;
         local o=env.body.op
-        if o.restore then d=M.Copy(o.restore);index()end
+        if o.restore then d=M.Copy(o.restore,step);index()end
         for k,r in pairs(o.players or {})do
             local p=d.players[k] or {ep=0,gp=50};d.players[k]=p;p.rank=r.rank;p.name=r.name
         end
@@ -407,7 +426,7 @@ function J.Project(entries,start)
                 d.lootSessions[id]=J.PatchBid(s,patch,env.body.by)
             end
         end
-        for _,src in ipairs(o.events or {})do
+        for _,src in ipairs(o.events or {})do if step then step() end;
             local e=M.Copy(src);local k=e.kind
             assert(not ids[e.id],'Duplicate event ID from distinct transactions.');ids[e.id]=true
             local r=e.raid and d.raids[e.raid]
@@ -475,7 +494,7 @@ function J.Project(entries,start)
         end
         d.activeRaid=best
     end
-    d.journalOrder=1;J.Validate(d,true);return d
+    d.journalOrder=1;J.Validate(d,true,step);return d
 end
 function J.Apply(d,s)
     for id,r in pairs(s.raids)do local old=d.raids[id];if old then

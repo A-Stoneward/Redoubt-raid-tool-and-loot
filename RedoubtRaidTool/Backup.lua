@@ -92,7 +92,7 @@ function B.ValidateBidders(d,s)
         end
     end end
 end
-function B.Validate(bundle,allowPendingStart)
+function B.Validate(bundle,allowPendingStart,step)
     tab(bundle);assert(bundle.format=='RedoubtRaidTool','Unsupported backup format.')
     assert(bundle.season==A.season and type(bundle.database)=='table' and bundle.database.season==A.season,'This backup belongs to a different history and cannot be restored.')
     assert(bundle.version==2,'Unsupported backup version.')
@@ -116,7 +116,7 @@ function B.Validate(bundle,allowPendingStart)
     end
     local kinds={player=true,character=true,class=true,rank=true,playerRank=true,points=true,loot=true,decay=true,raidStart=true,checkpoint=true,attendance=true,boss=true,['break']=true,raidEnd=true}
     local events,last={},0
-    for _,e in ipairs(array(d.ledger)) do
+    for _,e in ipairs(array(d.ledger)) do if step then step() end;
         tab(e);assert(e.season==A.season,'Backup contains entries from a different history.');integer(e.id,1);assert(not events[e.id] and (d.journalOrder==1 or e.id>last),'Duplicate or unordered history ID.');last=math.max(last,e.id);events[e.id]=e
         assert(kinds[e.kind],'Unknown history event.');str(e.actor);num(e.time)
         for _,key in ipairs({'name','main','actorMain','character','currency','reason','item','rank','label'}) do optional(e[key],str) end
@@ -196,7 +196,7 @@ function B.Validate(bundle,allowPendingStart)
         end
     end
     local decayCounts,bossAwards={},{}
-    for _,e in ipairs(d.ledger) do
+    for _,e in ipairs(d.ledger) do if step then step() end;
         if e.attendance then assert(events[e.attendance] and events[e.attendance].kind=='attendance' and events[e.attendance].raid==e.raid,'Invalid attendance award reference.') end
         optional(e.before,function(n) num(n,0,100000000) end);optional(e.after,function(n) num(n,0,100000000) end)
         if e.boss then
@@ -218,7 +218,7 @@ function B.Validate(bundle,allowPendingStart)
             assert(not currencies[e.currency],'Duplicate decay award.');currencies[e.currency]=true
         end
     end
-    for _,e in ipairs(d.ledger) do if e.kind=='decay' then
+    for _,e in ipairs(d.ledger) do if step then step() end; if e.kind=='decay' then
         local accounts=decayCounts[e.id] or {};assert(count(accounts)==e.playerCount,'Incomplete decay history.')
         for _,currencies in pairs(accounts) do assert(currencies.ep and currencies.gp,'Incomplete decay balances.') end
     end end
@@ -286,7 +286,7 @@ function B.Validate(bundle,allowPendingStart)
         end
         integer(d.nextLootID,1);assert(d.nextLootID>greatest,'Invalid next loot ID.')
     end
-    for _,e in ipairs(d.ledger) do
+    for _,e in ipairs(d.ledger) do if step then step() end;
         if e.lootSession then
             local session=d.lootSessions and d.lootSessions[e.lootSession]
             assert(session and session.eventID==e.id,'Orphaned or duplicate loot commit.')

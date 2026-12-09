@@ -7,13 +7,13 @@ local function now()return GetTime and GetTime() or A.Sync.clock end
 local function sorted(m)local a={};for k in pairs(m) do a[#a+1]=k end;table.sort(a,function(x,y) if type(x)~=type(y) then return type(x)<type(y) end;return x<y end);return a end
 local function hex(x,n)return X.ValidHex(x,n) end
 local function num(x,max)return type(x)=='number' and x%1==0 and x>=0 and x<=max end
-local function pending(s)return s.dirty and next(s.created) or next(s.verifying) or next(s.staged) or s.store.inbox end
+local function pending(s)return s.projectJob or s.dirty and next(s.created) or next(s.verifying) or next(s.staged) or s.store.inbox end
 local function quantity(n)return n..(n==1 and ' record' or ' records') end
 function F.Reset()
-    F.epoch=0;F.watch={};F.tasks={}
+    F.epoch=0;F.watch={};F.tasks={};A.HistorySections.Reset()
 end
 function F.Changed(id)
-    A.HistoryFingerprint.Written(id,A.Sync.store.entries[id])
+    A.HistoryFingerprint.Written(id,A.Sync.store.entries[id]);A.HistorySections.Written(A.Sync.store.entries[id])
     F.epoch=(F.epoch or 0)+1
 end
 local P=A.HistoryFingerprint
@@ -120,6 +120,7 @@ local function countPlan(c,key,ids)
 end
 local function resetPass(c)
     pauseMeters(c)
+    c.section=nil;c.secWait=nil;c.secReady=nil;c.secRetry=nil;c.secSource=nil
     c.delta8=nil;c.deferHeads=nil;c.getIDs=nil;c.req=nil;c.remote=nil;c.want={};c.give={};c.pages=nil;c.work=nil;c.scanAt=nil;c.waitAck=nil;c.same=nil
     c.suffix=nil;c.tx=nil;c.receiveRange=nil;c.finishedStream=nil;c.tailAccepted=nil;c.checkAt=nil;c.tailSent=nil;c.checkRoot=nil;c.checkedLocal=nil;c.tailHello=nil;c.tailRanges=nil
 end
@@ -217,8 +218,8 @@ local function schedule(c,fn)
 end
 function F.Work()
     local q=F.tasks
-    if not q or not q[1] then P.Work();return end
-    F.deadline=H.CPU()+1.3
+    if not q or not q[1] then if P.p and not P.p.root and not P.p.invalidKey then P.Work() elseif A.HistorySections.Pending() then A.HistorySections.Work(H.CPU()+(A.Sync.workBudget or 1.3)) end;return end
+    F.deadline=H.CPU()+(A.Sync.workBudget or 1.3)
     repeat
         local task=table.remove(q,1)
         if not closed(task.c) then
@@ -249,6 +250,11 @@ local function summary(c)
     end
     if not c.noTail and healthy(v) and safeHeads(A.Sync.head,v.n) then
         send(c,'heads',{root=v.root,n=v.n,h=A.Sync.head},'heads:'..v.root);return
+    end
+    if not c.noSections and A.Versions.Events85(c.peer) and not v.invalidKey and not next(v.bad) then
+        local index=A.HistorySections.Manifest(v)
+        if not index then c.reply=true;return end
+        send(c,'sections85',{root=v.root,index=index,n=v.n},'sections:'..v.root);return
     end
     local modern=A.Versions.Blocks(c.peer)
     if modern and c.askedEmpty==nil and c.offered and c.offered~='-' and c.offered~=v.root then
@@ -284,7 +290,7 @@ end
 local function ack(c)
     send(c,'ack',{a=c.add,b=c.repair}) -- cumulative, duplicate packets do not inflate counts
 end
-local function take(c,o)
+local function take(c,o,checked)
     local e=o.e;if type(e)~='table' or not hex(e.id,64) or type(e.body)~='table' or not hex(e.body.pk,64) or type(e.body.by)~='string' then return end
     local s=A.Sync;local id=e.id
     if c.initiator and not c.want[id] then return end
@@ -302,7 +308,7 @@ local function take(c,o)
     end
     if c.initiator then D.Wait(H.run,c.peer,'local content check') end
     if c.debugPeer then c.pendingVerify=c.pendingVerify or {};c.pendingVerify[id]=true end
-    local task=H.io.verify('fa:'..c.run..':'..c.peer..':'..id,function() s.FullCheck(e) end,function()
+    local task=H.io.verify('fa:'..c.run..':'..c.peer..':'..id,function() s.FullCheck(e,checked) end,function()
         if closed(c) then return end
         local start=c.stats and H.CPU();local kind,err=s.FullPut(e)
         if start then c.stats.putUs=(c.stats.putUs or 0)+math.floor((H.CPU()-start)*1000+.5) end
@@ -377,16 +383,29 @@ local Z=A.HistoryBatch
 local function fill(c,tx)
     local rows,ids={},{}
     local size=0
-    while #rows<Z.rows do
+    local modern=A.Versions.Events85(c.peer)
+    local cap=modern and ((c.batchSeq or 0)==0 and 10 or 40) or Z.rows
+    while #rows<cap do
         local id=nextID(tx);if not id then break end
         local e=A.Sync.store.entries[id];assert(e and not (A.Sync.store.damaged or {})[id],'Invalid local batch source')
-        local bytes=#A.Wire.EncodeRecords({e},slice,A.Versions.Compact(c.peer))
+        local bytes=modern and 0 or #A.Wire.EncodeRecords({e},slice,A.Versions.Compact(c.peer))
         if #rows>0 and size+bytes>Z.rawMax then tx.hold=id;break end
         size=size+bytes;rows[#rows+1]=e;ids[#ids+1]=id
     end
     if #ids==0 then return end
     local function split(a,keys)
         local token=(c.batchSeq or 0)+1
+        if modern then
+            local wire,len=A.Compact84.Batch85(a,slice)
+            if wire then
+                c.batchSeq=token;tx.ready[#tx.ready+1]={packet={b85=wire,len=len,token=token},ids=keys,token=token}
+                if c.stats then c.stats.batches=(c.stats.batches or 0)+1;c.stats.packed=(c.stats.packed or 0)+#wire;c.stats.raw=(c.stats.raw or 0)+len end
+                return
+            elseif #a>1 then
+                local l,lk,r,rk={},{},{},{};for i,e in ipairs(a) do if i<=math.floor(#a/2) then l[#l+1]=e;lk[#lk+1]=keys[i] else r[#r+1]=e;rk[#rk+1]=keys[i] end end
+                split(l,lk);split(r,rk);return
+            end
+        end
         if A.Versions.Events84(c.peer) then
             local packed,len=A.Compact84.Batch(a,slice)
             if packed then
@@ -430,6 +449,7 @@ local function pump(c,t)
         if not A.Sync.jobs[tag] then send(c,'batchStatus',{token=b.token,ids=not A.Versions.Compact(c.peer) and b.ids or nil},'status:'..b.token,2) end;b.at=t
     end end
     while active<2 do
+        if tx.archive and #tx.ready==0 then tx.eof=not tx.retry or #tx.retry==0 end
         if #tx.ready==0 and not tx.eof and not tx.build then
             tx.build=true;schedule(c,function()
                 if c.tx~=tx then return end
@@ -440,7 +460,9 @@ local function pump(c,t)
         active=active+1;tx.flight[b.token]=b;transmit(b)
     end
     if active==0 and tx.eof and not tx.build then c.tx=nil
-        if tx.delta then
+        if tx.secEnd then
+            c.lastSecEnd=tx.secEnd;send(c,'end85',tx.secEnd,'sectionEnd:'..tx.secEnd.key,2)
+        elseif tx.delta then
             c.lastDelta=tx.delta;send(c,'blockEnd',tx.delta,'end:'..tx.delta.num,2)
         elseif c.suffix then
             send(c,'streamEnd',{a=c.add,b=c.repair},'streamEnd',2);c.finishedStream=true
@@ -463,13 +485,15 @@ local function receivedBatch(c,o)
     local function receipt() send(c,'batchAck',{token=o.token,a=c.add,b=c.repair},'ack:'..o.token,1) end
     if c.batchDone[o.token] then receipt();return end
     if c.batchRx[o.token] then return end
-    local rows=o.b84 and A.Compact84.Unbatch(o.b84,o.len,slice) or (o.single and {o.single} or A.Wire.DecodeRecords(Z.Unpack(o.z,o.len,slice),slice))
+    local verified=setmetatable({},{__mode="k"})
+    local rows=o.b85 and A.Compact84.Unbatch85(o.b85,o.len,slice,verified) or o.b84 and A.Compact84.Unbatch(o.b84,o.len,slice) or (o.single and {o.single} or A.Wire.DecodeRecords(Z.Unpack(o.z,o.len,slice),slice))
     local ids,seen={},{}
     for _,e in ipairs(rows) do
         if type(e)~='table' or not hex(e.id,64) or type(e.body)~='table' or not hex(e.body.pk,64) or not num(e.body.seq,10000000) or seen[e.id] then fail(c,'rows');return end
         local range=c.receiveRange and c.receiveRange[e.body.pk]
         if c.suffix and not (range and e.body.seq>=range[1] and e.body.seq<=range[2]) then fail(c,'rows');return end
         local d=c.delta8;local q=d and d.request
+        if c.initiator and c.secWait and not c.got[e.id] and A.HistorySections.Key(e)==c.secWait.key then c.want[e.id]=true end
         if c.initiator and q and (q.all or q.keys[e.id:sub(1,2)]) then c.want[e.id]=true end
         if c.initiator and not c.suffix and not c.want[e.id] and not c.got[e.id] then fail(c,'rows');return end
         seen[e.id]=true;ids[#ids+1]=e.id
@@ -477,15 +501,23 @@ local function receivedBatch(c,o)
     end
     if #A.Sync.verifyQueue+#ids>240 then return end
     c.batchRx[o.token]=ids
-    for _,e in ipairs(rows) do take(c,{e=e,batch=true}) end
+    for _,e in ipairs(rows) do take(c,{e=e,batch=true},verified[e]) end
 end
 local function receipts(c)
+    local acked={}
     for token,ids in pairs(c.batchRx or {}) do
         local done=true;for _,id in ipairs(ids) do if not c.got[id] then done=false;break end end
         if done then
             c.batchRx[token]=nil;c.batchDone[token]=true
-            send(c,'batchAck',{token=token,a=c.add,b=c.repair},'ack:'..token,1)
+            if A.Versions.Events85(c.peer) then acked[#acked+1]=token else send(c,'batchAck',{token=token,a=c.add,b=c.repair},'ack:'..token,1) end
         end
+    end
+    if #acked>0 then
+        local q=c.acks or {};c.acks=q;for _,token in ipairs(acked) do q[#q+1]=token end
+        c.ackAt=c.ackAt or now()+.25
+    end
+    if c.acks and (#c.acks>=2 or now()>=c.ackAt) then
+        send(c,'stored85',{tokens=c.acks,a=c.add,b=c.repair},'acks:'..c.acks[1],1);c.acks=nil;c.ackAt=nil
     end
 end
 local function receivePlan(c,short,long)
@@ -501,7 +533,7 @@ local function fallback(c,why,otherN)
         D.Step(H.run,c.peer,'detailed comparison: '..x.compareWhy,true) end
     c.noTail=true;c.delta8=nil;c.suffix=nil;c.tx=nil;c.receiveRange=nil;c.finishedStream=nil;c.suffixCheck=nil
     if c.initiator then
-        c.remote=nil;c.pulled=nil;c.openAt=now();local v=P.View();local req={empty=v and v.n==0 and healthy(v) or nil}
+        c.remote=nil;c.pulled=nil;c.openAt=now();local v=P.View();local req={empty=v and v.n==0 and healthy(v) or nil,plain85=v and next(v.bad)~=nil or nil}
         if A.Versions.Blocks(c.peer) and v and v.root and not v.invalidKey then
             req.keys=table.concat(sorted(v.cache.blocks));req.base=v.root
         end
@@ -510,11 +542,50 @@ local function fallback(c,why,otherN)
 end
 local function onFast(c,o,k)
     local s=A.Sync;local v=P.View()
+    if k=='sections85' and c.initiator and A.Versions.Events85(c.peer) then
+        if not hex(o.root,64) or type(o.index)~='table' or not num(o.n,10000000) then return true end
+        if c.section and c.remote and c.remote.root==o.root then return true end
+        local count=0;for key,val in pairs(o.index)do
+            if type(key)~='string' or #key>90 or not key:match('^[rw][%da-f:]+$') or type(val)~='table' or not hex(val[1],64) or not num(val[2],10000000) then return true end
+            count=count+val[2]
+        end
+        if count~=o.n then return true end
+        resetPass(c);c.hasAnswer=true;c.remote={root=o.root,modern=true};c.section={index=o.index};c.progress=now()
+        H.run.usefulAt=now();D.Step(H.run,c.peer,'comparing raid and non-raid sections');return true
+    elseif k=='getSec85' and not c.initiator and A.Versions.Events85(c.peer) then
+        if not v or v.root~=o.root then c.noTail=true;summary(c);return true end
+        if c.tx then return true end
+        local key=o.key;local sec=type(key)=='string' and A.HistorySections.groups and A.HistorySections.groups[key]
+        if not sec or sec.hash~=o.hash or type(o.have)~='table' or #o.have>100000 then return true end
+        if c.lastSecEnd and c.lastSecEnd.root==o.root and c.lastSecEnd.key==key and c.lastSecEnd.request==o.request then
+            send(c,'end85',c.lastSecEnd,'sectionEnd:'..key);return true end
+        local have,extra,miss={},{},{}
+        for _,id in ipairs(o.have)do if not hex(id,64) then return true end;have[id]=true;if not sec.ids[id] then extra[#extra+1]=id end end
+        for _,id in ipairs(sec.list)do if not have[id] then miss[#miss+1]=id end end
+        startTx(c,nil,byWriter(miss),#miss)
+        local chunks=A.HistorySections.Select(sec,miss)
+        if chunks then
+            c.tx.archive=true;c.tx.ids={};c.tx.ready={}
+            for _,p in ipairs(chunks)do
+                c.batchSeq=(c.batchSeq or 0)+1
+                c.tx.ready[#c.tx.ready+1]={packet={token=c.batchSeq,len=p.len,b85=p.b85},ids=p.ids,token=c.batchSeq}
+            end
+        end
+        c.tx.secEnd={key=key,request=o.request,root=o.root,extra=extra};return true
+    elseif k=='end85' and c.initiator and c.secWait then
+        local q=c.secWait
+        if o.root==q.root and o.key==q.key and o.request==q.request and type(o.extra)=='table' then
+            for _,id in ipairs(o.extra)do if q.haveSet[id] and not c.pullOnly then c.give[id]=true end end
+            c.secWait=nil;c.progress=now();H.run.usefulAt=now()
+        end
+        return true
+    end
     if k=='progressPlan' then
         if not c.initiator and c.accept and not c.suffix then plan(c,'inMeter',o.pt) end
         return true
     end
     if k=='batch' then
+        if o.b85 and not A.Versions.Events85(c.peer) then return true end
         if not c.initiator and c.accept then plan(c,'inMeter',o.pt) end
         touch(c.inMeter)
         if not num(o.token,10000000) then return true end
@@ -537,7 +608,7 @@ local function onFast(c,o,k)
         return true
     end
     if k=='batchStatus' then
-        if not num(o.token,10000000) or type(o.ids)~='table' or #o.ids<1 or #o.ids>Z.rows or not (c.initiator or c.accept) then return true end
+        if not num(o.token,10000000) or type(o.ids)~='table' or #o.ids<1 or #o.ids>(A.Versions.Events85(c.peer) and 40 or Z.rows) or not (c.initiator or c.accept) then return true end
         local missing,slots={},{}
         for i,id in ipairs(o.ids) do
             if not hex(id,64) then return true end
@@ -564,6 +635,12 @@ local function onFast(c,o,k)
         confirmed(c,b.ids,asked);tx.flight[o.token]=nil;tx.eof=nil
         for _,id in ipairs(b.ids) do if not asked[id] and c.give then c.give[id]=nil end end
         for _,id in ipairs(o.ids) do tx.retry=tx.retry or {};tx.retry[#tx.retry+1]=id end;return true
+    end
+    if k=='stored85' and A.Versions.Events85(c.peer) then
+        if type(o.tokens)=='table' and #o.tokens<=40 then
+            for _,token in ipairs(o.tokens) do onFast(c,{token=token,a=o.a,b=o.b},'batchAck') end
+        end
+        return true
     end
     if k=='batchAck' then
         if not num(o.token,10000000) then return true end
@@ -593,6 +670,7 @@ local function onFast(c,o,k)
                 or not safeHeads(s.head,v.n) and 'gap in local writer sequence' or 'invalid peer writer heads'
             fallback(c,why,o.n);return true
         end
+        if A.Versions.Events85(c.peer) and (o.n==0 or v.n==0) then fallback(c,'first copy by section',o.n);return true end
         if covers(o.h) and o.n<v.n then
             if c.pullOnly then c.remote={root=o.root};c.checkedLocal=v.root;c.checkRoot=o.root;c.suffix='subset';send(c,'check',{root=o.root},'check')
             else
@@ -627,7 +705,7 @@ local function onFast(c,o,k)
         if not c.tailAccepted then c.tailAccepted=true;startTx(c,c.tailRanges) end;return true
     end
     if k=='details' and not c.initiator then
-        c.askedEmpty=o.empty==true;c.blockMask=nil;c.maskRoot=nil
+        c.noSections=o.plain85==true;c.askedEmpty=o.empty==true;c.blockMask=nil;c.maskRoot=nil
         if A.Versions.Blocks(c.peer) and type(o.keys)=='string' and #o.keys<=512 and #o.keys%2==0 and hex(o.base,64) then
             local mask={};for i=1,#o.keys,2 do local key=o.keys:sub(i,i+1);if not hex(key,2) then return true end;mask[key]=true end
             c.blockMask=mask;c.maskRoot=o.base
@@ -1018,7 +1096,27 @@ local function tickPeer(r,c,t)
     if c.scanAt and t>=c.scanAt then c.scanAt=nil;open(c) end
     -- While pulling, the remote snapshot and its list of missing IDs are still
     -- valid. Avoid fetching every page again after each batch we just stored.
-    if c.remote and c.remote.modern then
+    if c.section then
+        local d=c.section;local U=A.HistorySections
+        if not d.keys then
+            if next(v.bad) then c.section=nil;fallback(c,'repair local records by ID');return end
+            local m=U.Manifest(v);if not m then return end;d.keys={};d.pos=1
+            for k,remote in pairs(d.index)do if not m[k] or m[k][1]~=remote[1] then d.keys[#d.keys+1]=k end end
+            if not c.pullOnly then for k in pairs(m)do if not d.index[k] then for _,id in ipairs(U.groups[k].list)do c.give[id]=true end end end end
+            table.sort(d.keys)
+        end
+        if not c.secWait and d.keys[d.pos] then
+            local k=d.keys[d.pos];d.pos=d.pos+1;c.secSerial=(c.secSerial or 0)+1
+            local sec=U.groups[k];local have=sec and sec.list or {};local lookup={};for _,id in ipairs(have)do lookup[id]=true end
+            c.secWait={key=k,root=c.remote.root,hash=d.index[k][1],have=have,haveSet=lookup,request=c.secSerial}
+        end
+        local q=c.secWait
+        if q then
+            if not q.at or t-q.at>=15 then q.at=t;send(c,'getSec85',{key=q.key,root=q.root,hash=q.hash,have=q.have,request=q.request},'section:'..q.key) end
+            return
+        end
+        c.planned=true
+    elseif c.remote and c.remote.modern then
         if not examine8(c,v,t) then return end
     elseif not (c.fast and c.planned and next(c.want)) and not examine(c,v) then return end
     if c.getIDs then
@@ -1045,7 +1143,20 @@ local function tickPeer(r,c,t)
     elseif next(c.give) then
         local total=countPlan(c,'outMeter',c.give)
         send(c,'progressPlan',{pt=total},'progressPlan:'..total,2)
-        startTx(c,nil,byWriter(sorted(c.give)),total);pump(c,t)
+        local ids=byWriter(sorted(c.give));startTx(c,nil,ids,total)
+        if c.section then
+            local ready,rest,seen={},{},{}
+            for _,id in ipairs(ids) do local key=A.HistorySections.Key(A.Sync.store.entries[id])
+                local sec=A.HistorySections.groups[key]
+                if sec and sec.archive and not c.section.index[key] and not seen[key] then
+                    seen[key]=true;for _,p in ipairs(sec.archive) do c.batchSeq=(c.batchSeq or 0)+1
+                        ready[#ready+1]={packet={token=c.batchSeq,len=p.len,b85=p.b85},ids=p.ids,token=c.batchSeq}
+                    end
+                elseif not seen[key] then rest[#rest+1]=id end
+            end
+            c.tx.ready=ready;c.tx.ids=rest
+        end
+        pump(c,t)
     elseif c.remote.root==v.root and rebuild(c) then
         if c.checkRoot~=v.root or t-(c.checkAt or 0)>12 then
             c.checkRoot=v.root;c.checkAt=t;send(c,'check',{root=v.root},'check')

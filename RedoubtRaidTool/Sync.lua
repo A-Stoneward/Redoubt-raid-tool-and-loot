@@ -12,9 +12,22 @@ end
 local function member(name)
     if not name or name=='' then return end
     if not S.members or now()-(S.rosterAt or 0)>5 then S.members=C.GuildMembers();A.Versions.Roster(S.members);S.rosterAt=now();S.memberNames={} end
+    if not name then return end
     local row=S.memberNames[name]
     if not row then row=C.ChatMember(name,S.members);if row then S.memberNames[name]=row end end
     return row
+end
+function S.GuildPeer(name)
+    if not name or not S.bound then return nil end
+    local rows=S.members;if not rows then return member(name) end
+    if S.guildMapRows~=rows then
+        S.guildMapRows=rows;S.guildMap={}
+        for _,r in ipairs(rows) do local k=C.RosterNameKey(r.name);if k then
+            if S.guildMap[k]~=nil then S.guildMap[k]=false else S.guildMap[k]=r end
+        end end
+    end
+    local k=C.RosterNameKey(name)
+    return k and (S.guildMap[k] or (not C.IsForever() and C.ChatMember(name,rows))) or nil
 end
 -- Only freshly observed server rows enter the permission/peer cache.
 function S.UseRoster(rows)
@@ -337,7 +350,7 @@ function S.Bind()
         S.echo={};S.echoAt=nil;S.echoJob=nil;S.seedRecent=true
         S.liveTail=nil;S.liveEcho=nil;S.liveSeen={};S.liveKeys={}
         S.awardRepeat={};if A.AwardDisplay then A.AwardDisplay.Prune(d) end
-        S.verifying={};S.verifyQueue={};H.Reset(io);A.HistoryFingerprint.Attach(S.store);A.Versions.Reset(scope)
+        S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};H.Reset(io);A.HistoryFingerprint.Attach(S.store);A.Versions.Reset(scope)
         S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;N.Bind(directoryIO)
     end
     return true
@@ -374,19 +387,31 @@ local function packet(obj,target,priority,tag,encoded)
     end
     obj.season=A.season
     local compact=target and A.Versions.Compact(target) and (obj.t=='fa' or obj.t=='entry')
-    local packed
+    local packed,legacyTargets
     if not encoded and not target and obj.t=='entry' and A.Versions.Live84() then
-        local ok,result=pcall(A.Compact84.Live,obj.e,obj.trace);if ok then packed=result end
+        local ok,result=pcall(A.Compact84.Live,obj.e,obj.trace);if ok and result then
+            local _,candidates=A.Versions.LiveRoute()
+            if candidates and #candidates>0 then
+                local old=A.Wire.Encode(obj);local yes,list=A.Versions.LiveRoute(#result+3,#old+24*math.ceil(#old/178))
+                if yes then packed=result;legacyTargets=list else encoded=old end
+            else packed=result end
+        end
     end
     local direct=packed and #packed+3<=255 and ('K4|'..packed)
     -- Multipart compact entries use the existing fragment repair protocol.
-    local s=packed and (direct and packed or ('~4'..A.Deflate:EncodeForPrint(A.Deflate:DecodeForWoWAddonChannel(packed)))) or encoded or A.Wire.Encode(obj,nil,compact)
+    local bulk=obj.t=='fa' and obj.k=='batch' and obj.b85 and A.Versions.Events85(target) and
+        ('~85|'..obj.token..'|'..obj.len..'|'..(obj.pt or 0)..'|'..obj.b85)
+    local s=bulk or packed and (direct and packed or ('~4'..A.Deflate:EncodeForPrint(A.Deflate:DecodeForWoWAddonChannel(packed)))) or encoded or A.Wire.Encode(obj,nil,compact)
     assert(#s<=12*1024*1024,'Journal packet too large.')
     S.serial=S.serial+1
     local scoped=obj.t=='fa' and target and A.Versions.Scoped(target)
     local width=compact and (scoped and math.min(220,255-#('H9|'..obj.run..'|'..obj.side..'|'..S.serial)-14) or 205) or 178
     local job={direct=direct or nil,width=width,serial=S.serial,s=s,i=1,n=direct and 1 or math.ceil(#s/width),id=S.nonce..'-'..S.serial,target=target,tag=tag,priority=priority or 2,history=history,groupHistory=history and not target,entryID=(obj.t=='entry' or (obj.t=='fa' and obj.k=='data' and obj.side=='i')) and obj.e.id or nil,transferRun=obj.t=='fa' and obj.run or nil}
-    job.run=obj.run;job.syncSide=obj.side;job.scopedHistory=obj.t=='fa' and target and A.Versions.Scoped(target);S.jobs[tag or job]=job;S.outPending=true;return job
+    job.run=obj.run;job.syncSide=obj.side
+    if legacyTargets then for _,address in ipairs(legacyTargets) do
+        packet({t='direct85',e=obj.e,trace=obj.trace},address,priority,'direct85:'..address..':'..obj.e.id)
+    end end
+    job.scopedHistory=obj.t=='fa' and target and A.Versions.Scoped(target);S.jobs[tag or job]=job;S.outPending=true;return job
 end
 -- A non-officer may broadcast physical loot only. The receiver checks the ML
 -- named by the officer's raid start; this path cannot carry an award or a GP delta.
@@ -394,7 +419,7 @@ function S.ObserveDrop(d,id,raid,e)
     if not e.mlCapture or not A.Drops or C.FullNameKey(A.Drops.Master())~=actor()
         or not S.registered or not S.Bind() or d~=S.d then return end
     if A.Access.CanEdit(d) then
-        packet({t='drop7',raid=id,name=raid.name,start=raid.start,owner=raid.owner,row={sourceGUID=e.sourceGUID,source=e.source,item=e.item,quality=e.quality,quantity=e.quantity,time=e.time}},nil,-2);return
+        if not A.Versions.All85() then packet({t='drop7',raid=id,name=raid.name,start=raid.start,owner=raid.owner,row={sourceGUID=e.sourceGUID,source=e.source,item=e.item,quality=e.quality,quantity=e.quantity,time=e.time}},nil,-2) end;return
     end
     local p={t='corpse',raid=id,start=raid.start,owner=raid.owner,item=e.item,guid=e.sourceGUID,
         boss=e.source,n=e.quantity,q=e.quality,at=e.time}
@@ -479,7 +504,7 @@ local function emit(op)
             for _,r in ipairs(A.AwardDisplay.Collect(op,S.meta,S.d,env.body.by)) do
                 local body=A.AwardDisplay.Encode(r);local tag='F:'..r.kind..':'..('%.0f'):format(r.session)
                 if trace then packet({t='award1',body=body,id=env.id,trace=trace},nil,-3,tag)
-                else displayJob(body,tag) end;S.awardRepeat[tag]={at=now()+3,body=body}
+                else displayJob(body,tag) end;if not A.Versions.All85() then S.awardRepeat[tag]={at=now()+3,body=body} end
             end
         end)
         if not ok then report('Live loot display: '..tostring(err)) end
@@ -619,7 +644,7 @@ function S.PrepareRestore(old,stage)
     assert(not S.store.damaged,'Finish journal recovery before restoring a backup.');stage.guildSync=M.Copy(S.store);stage.guildSync.historyFingerprint=nil;R.Remember(stage.guildSync,env);stage.guildSync.entries[env.id]=env;stage.guildSync.broadcast=env.id
 end
 local function finite(n)return type(n)=='number' and n>=1 and n<=9007199254740991 and n%1==0 end
-local function envelope(env)
+local function envelope(env,checked)
     assert(type(env)=='table' and env.sig==nil and X.ValidHex(env.id,64))
     local b=env.body;assert(type(b)=='table' and (b.v==3 or b.v==4 or b.v==5) and b.season==A.season and b.g==channel() and X.ValidHex(b.pk,64)
         and type(b.by)=='string' and #b.by<=200 and finite(b.seq) and finite(b.clock) and type(b.deps)=='table'
@@ -632,7 +657,7 @@ local function envelope(env)
     end
     local n=0;for pk,id in pairs(b.deps)do n=n+1;assert(n<=500 and X.ValidHex(pk,64) and X.ValidHex(id,64))end
     assert((b.seq==1 and not b.deps[b.pk]) or (b.seq>1 and b.deps[b.pk]))
-    assert(X.Hash(B.Encode(b))==env.id,'Journal integrity check failed.')
+    assert(checked==env.id or X.Hash(B.Encode(b))==env.id,'Journal integrity check failed.')
 end
 local function stage(env,peer,verified)
     if type(env.id)~='string' or S.store.entries[env.id] or S.staged[env.id] then return end
@@ -681,10 +706,10 @@ local function stage(env,peer,verified)
         end
     end
 end
-function S.Work()
+local function workOne(stop)
     if not (S.verifyQueue and S.verifyQueue[1]) then A.FullHistory.Work();return end
     local q=S.verifyQueue;local task=q and q[1];if not task then return end
-    local start=H.CPU();X.deadline=start+1.5;X.steps=0
+    local start=H.CPU();X.deadline=stop or start+1.3;X.steps=0
     local v=H.metrics[task.id];if v then v.started=v.started or now() end
     local ok,err=coroutine.resume(task.co);X.deadline=nil
     if task.measure then local m=task.measure;m.verifyUs=(m.verifyUs or 0)+math.floor((H.CPU()-start)*1000+.5)
@@ -705,6 +730,15 @@ function S.Work()
     end
     local cost=H.CPU()-start;H.FrameTime(cost)
     if H.Enabled() then S.verifyPeak=math.max(S.verifyPeak or 0,cost);S.verifyCPU=(S.verifyCPU or 0)+cost end
+end
+function S.Work()
+    local stop=H.CPU()+(S.workBudget or 1.3)
+    if S.projectJob and not (S.verifyQueue and S.verifyQueue[1]) then S.StepProjection(stop);return end
+    repeat
+        workOne(stop)
+        local q=S.verifyQueue and S.verifyQueue[1]
+        if not q or q.id:sub(1,3)~='fa:' then break end
+    until H.CPU()>=stop
 end
 -- Fast path only for pure, in-order, already content-checked bid changes.
 -- Stage all results privately: a rejected batch cannot partially mutate the DB.
@@ -902,6 +936,10 @@ local function receiveLive(obj,row)
     local last=obj.rows[#obj.rows][1];return last~='P' and last~='B'
 end
 local function handle(obj,peer,row,ch,first)
+    if obj.t=='direct85' then
+        if ch~='WHISPER' or not officer(row) or type(obj.e)~='table' or type(obj.e.body)~='table' or C.RosterNameKey(obj.e.body.by)~=peer then return end
+        obj.t='entry';ch='GUILD'
+    end
     if obj.t=='award1' and not officer(row) then return end
     if obj.t=='fa' then if ch=='WHISPER' and A.Versions.Deep(peer) then A.FullHistory.Handle(obj,peer,first) end
     elseif obj.t=='notice' and ch=='GUILD' and officer(row) then if receiveLive(obj,row) then H.Mark(obj.id,peer,obj.trace,'c') end
@@ -1071,6 +1109,10 @@ function S.Receive(prefix,message,ch,peer)
         if liveJournal and payload:sub(1,2)=='~4' then
             local missing;obj,missing=A.Compact84.Read(assert(A.Deflate:DecodeForPrint(payload:sub(3))),channel())
             if not obj then S.RequestBoss84(missing,peer,address,raw);return end
+        elseif historyRun and payload:sub(1,4)=='~85|' and A.Versions.Events85(peer) then
+            local tk,len,pt,at=payload:match('^~85|(%d+)|(%d+)|(%d+)|()')
+            if not at or #tk>8 or #len>5 or #pt>8 or #payload-at>6145 then return end
+            obj={t='fa',k='batch',season=A.season,run=historyRun,side=historySide,token=tonumber(tk),len=tonumber(len),pt=tonumber(pt),b85=payload:sub(at)}
         else obj=A.Wire.Decode(payload) end
         if type(obj)~='table' or obj.season~=A.season then return end
         if historyRun and (obj.t~='fa' or obj.run~=historyRun or obj.side~=historySide) then return end
@@ -1218,6 +1260,11 @@ function S.Tick()
         local rows,complete=C.GuildMembers();if complete then S.UseRoster(rows) end
     end
     N.Tick(S.firstRoster)
+    if S.rebuildAt and now()>=S.rebuildAt then
+        if not S.projectJob and not next(S.verifying) and not next(S.staged) then
+            S.rebuildAt=nil;if S.store.needsProjection then S.FullRebuild() end
+        end
+    end
     resumeInbox(now());H.Tick();A.Versions.Tick(raw,S.firstRoster or H.login)
     if S.indexAt and now()>=S.indexAt then S.indexAt=nil;closeGaps() end
     for tag,v in pairs(S.awardRepeat) do if now()>=v.at and not S.jobs[tag] then
@@ -1260,7 +1307,7 @@ function S.HistoryStatus()
     local gaps=0;for _ in pairs(missingParents()) do gaps=gaps+1 end
     local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: totals may be incomplete; sync with a member who has the missing records.' or ''
     local status=H.run and (' | '..A.SyncDebug.Brief(H.run)) or (H.last and (' | '..H.last) or '')
-    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12))..status..recovery..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
+    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
 function S.RefreshHistory()
 
@@ -1279,8 +1326,8 @@ function S.RefreshMains()
 end
 -- Full sync only: original IDs bind the writer stream and original guild/season.
 -- The peer supplies history; preserve original authors and reject damaged bodies.
-function S.FullCheck(e)
-    envelope(e)
+function S.FullCheck(e,checked)
+    envelope(e,checked)
     if e.body.base then J.Validate(e.body.base) elseif e.body.op.restore then J.Validate(e.body.op.restore) end
     for _,event in ipairs(e.body.op and e.body.op.events or {}) do
         assert(event.season==A.season and C.FullNameKey(event.actor)==e.body.by,'Invalid full history author.')
@@ -1296,7 +1343,7 @@ function S.FullPut(e)
     if S.store.damaged then S.store.damaged[e.id]=nil;if not next(S.store.damaged) then S.store.damaged=nil end end
     S.store.entries[e.id]=e;R.Remember(S.store,e);clearInbox(e.id)
     S.staged[e.id]=nil;S.independent[e.id]=nil
-    S.store.needsProjection=true
+    S.store.needsProjection=true;S.rebuildAt=now()+.45
     if e.body.v==5 then N.Verified(e.id,'history');indexNotes(e);S.store.noteProofs[e.id]=nil;S.noteRefresh=S.noteRefresh or now()+.35 end
     S.streams[e.body.pk]=S.streams[e.body.pk] or {};S.streams[e.body.pk][e.body.seq]=e.id
     local h=S.high[e.body.pk]
@@ -1305,26 +1352,36 @@ function S.FullPut(e)
     A.FullHistory.Changed(e.id)
     return old and 'repair' or 'add'
 end
+-- Only private tables cross yields. Any accepted write invalidates the snapshot.
+-- Never yield while mutating the live model, its totals or its local setup.
 function S.FullRebuild()
     if S.store.damaged or S.dirty and next(S.created) or next(S.verifying) then return false end
+    if S.projectJob then return false end
+    if S.projectError and S.projectError.epoch==A.FullHistory.epoch then return false end
+    if not S.store.needsProjection then return not S.store.openReceipts end
     resetIndex()
     if S.store.openReceipts then return false end
-    local projected=J.Project(S.store.entries)
-    local visible=J.State(projected);J.AddSetup(visible,S.d.pendingSetup)
-    -- Locally observed roster and in-flight UI fields are not journal data.
-    local differentRaid=false
-    for id,r in pairs(visible.raids) do
-        local live=S.d.raids[id]
-        if not live or not J.Equal(live.drops,r.drops) or live.finish~=r.finish or not J.Equal(live.bosses,r.bosses) then differentRaid=true;break end
-    end
-    if S.store.needsProjection or differentRaid or mismatch(S.d,visible) or not J.Equal(S.d.lootSessions,visible.lootSessions)
-        or not J.Equal(S.d.rules,visible.rules) or not J.Equal(S.canonical,projected) then
-        adopt(S.d,projected);S.dirty=false
+    local store,db,epoch=S.store,S.d,A.FullHistory.epoch
+    local job={store=store,db=db,epoch=epoch};S.projectJob=job
+    job.co=coroutine.create(function()
+        local function step()if H.CPU()>=job.stop then coroutine.yield() end end
+        local projected=J.Project(store.entries,nil,step)
+        local visible=J.State(projected,step);J.AddSetup(visible,db.pendingSetup)
+        local meta=J.Meta(visible,step)
+        if store~=S.store or db~=S.d or epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then return end
+        J.Apply(db,visible);S.canonical=projected;S.eventIndex=nil;S.meta=meta;S.count=#db.ledger;S.touched={}
+        S.dirty=false;store.needsProjection=nil;S.projectError=nil;A.HistorySections.nextArchive=true
+        if next(S.staged) then S.applyAt=now()+.15 end
         if A.UI then A.UI.Refresh() end
-    end
-    S.store.needsProjection=nil
-    if next(S.staged) then S.applyAt=now()+.15 end
-    return true
+    end)
+    return false
+end
+function S.StepProjection(stop)
+    local j=S.projectJob
+    if j.store~=S.store or j.db~=S.d or j.epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then S.projectJob=nil;S.rebuildAt=now()+.35;return end
+    j.stop=stop;local ok,why=coroutine.resume(j.co)
+    if not ok or coroutine.status(j.co)=='dead' then S.projectJob=nil end
+    if not ok then S.projectError={epoch=j.epoch};report(why) end
 end
 io.verify=verifyJob
 io.missing=missingParents;io.digest=digest;io.raw=raw;io.packet=packet;io.entry=entry;io.member=member
@@ -1361,7 +1418,9 @@ function S.Init()
     local elapsed=0;f:SetScript('OnUpdate',function(_,dt)
         S.clock=S.clock+dt
         local fp=A.HistoryFingerprint.p
-        if (A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey) or (S.verifyQueue and S.verifyQueue[1]) then local ok,err=pcall(S.Work);if not ok then report(err) end end
+        if (A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey) or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending() then
+            S.workBudget=H.run and H.run.mode=='full' and dt<.034 and not (InCombatLockdown and InCombatLockdown()) and 3 or 1.3
+            local ok,err=pcall(S.Work);if not ok then report(err) end end
         if N.work and N.work[1] then N.Work() end
         elapsed=elapsed+dt
         if elapsed>=.08 then

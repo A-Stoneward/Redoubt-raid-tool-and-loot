@@ -108,14 +108,14 @@ function N.Receive(prefix,message,channel,sender)
         rows[#rows+1]={name=C.Identity(unit),unit=unit,guid=C.UnitGUID(unit)}
     end
     local who=C.ChatMember(sender,rows)
-    if who and classOf(who.unit)=='DRUID' then
+    if who and A.Sync.GuildPeer(who.name) and classOf(who.unit)=='DRUID' then
         N.peers[N.Key(who.name)]={state=state,expires=N.Now()+seconds,received=N.Now(),slow=A.Versions.Compact(who.name),guid=who.guid}
     end
 end
 local function quietGroup()
     for _,unit in ipairs(N.Units()) do
         local name=C.Identity(unit)
-        if not name or (N.Key(name)~=N.Key(C.Actor()) and not A.Versions.Compact(name)) then return false end
+        if name and A.Sync.GuildPeer(name) and (N.Key(name)~=N.Key(C.Actor()) and not A.Versions.Compact(name)) then return false end
     end
     return true
 end

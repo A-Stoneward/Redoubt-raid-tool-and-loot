@@ -193,8 +193,8 @@ local function runs(rows,step)
     end
     return bytes()
 end
-local function unruns(raw,step)
-    local n,s,h,done=reader(raw);local short=readStrings(n,s);local total=n(20);assert(total>0);local rows={}
+local function unruns(raw,step,limit,receipts)
+    local n,s,h,done=reader(raw);local short=readStrings(n,s);local total=n(limit or 20);assert(total>0);local rows={}
     while #rows<total do
         local count=n(total-#rows);assert(count>0);local pk=h();local by=short();local g=short();local season=n();local seq=n();local clock=n()
         local parent=seq>1 and h() or nil;local tail=h();local dependencies={};for i=1,n(500)do local k=h();assert(k~=pk and not dependencies[k]);dependencies[k]=h()end;local tm,id=0,0
@@ -209,7 +209,7 @@ local function unruns(raw,step)
         end
         assert(parent==tail,'Batch tail hash mismatch.')
     end
-    done();return rows
+    done();if receipts then for _,e in ipairs(rows) do receipts[e]=e.id end end;return rows
 end
 function Q.Batch(rows,step)
     local raw=runs(rows,step);local kind=raw and 'm' or 'g'
@@ -224,4 +224,56 @@ function Q.Unbatch(s,len,step)
     assert(raw and #raw==len and extra==0,'Invalid compressed history batch.')
     if s:sub(1,1)=='m' then return unruns(raw,step) end
     return A.Wire.DecodeRecords(raw,step)
+end
+
+-- A schema table describes recurring shapes (award, kill assessment, attendance,
+-- etc.) once per batch. Values and unknown fields are preserved, not rederived
+-- from the receiver's current raid or settings. W.Encode shares string refs.
+local function columns(rows,step)
+    local schemas,known={},{};local ticks=0
+    local function pack(v)
+        if type(v)~='table' then return v end
+        ticks=ticks+1;if step and ticks%16==0 then step() end
+        local keys={};local array=true
+        for k in pairs(v) do keys[#keys+1]=k;if type(k)~='number' or k%1~=0 or k<1 or k>#v then array=false end end
+        if array and #keys==#v then
+            local a={0};for i=1,#v do a[i+1]=pack(v[i]) end;return a
+        end
+        table.sort(keys,function(a,b)if type(a)~=type(b) then return type(a)<type(b) end;return a<b end)
+        local sig=B.Encode(keys);local pos=known[sig]
+        if not pos then pos=#schemas+1;known[sig]=pos;schemas[pos]=keys end
+        local a={pos};for i,k in ipairs(keys)do a[i+1]=pack(v[k]) end;return a
+    end
+    local data={};for i,e in ipairs(rows)do data[i]=pack(e) end
+    return A.Wire.Encode({schemas,data},step,true)
+end
+local function expand(raw,step)
+    local obj=A.Wire.Decode(raw,step);local schemas,rows=obj[1],obj[2]
+    assert(type(schemas)=='table' and #schemas<=4096 and type(rows)=='table' and #rows>=1 and #rows<=40)
+    local ticks=0
+    local function get(v)
+        if type(v)~='table' then return v end
+        ticks=ticks+1;if step and ticks%16==0 then step() end
+        local tag=v[1];assert(type(tag)=='number' and tag%1==0 and tag>=0)
+        local keys=schemas[tag];assert(tag==0 or type(keys)=='table' and #keys==#v-1)
+        local r={};for i=2,#v do local k=tag==0 and i-1 or keys[i-1]
+            assert((type(k)=='number' or type(k)=='string') and r[k]==nil);r[k]=get(v[i]) end;return r
+    end
+    local out={};for i,v in ipairs(rows) do out[i]=get(v) end;return out
+end
+function Q.Batch85(rows,step)
+    assert(#rows>=1 and #rows<=40)
+    local raw=runs(rows,step);local kind='m'
+    if not raw then raw=columns(rows,step);kind='c' end
+    if #raw>24576 then return end
+    local wire=D:EncodeForWoWAddonChannel(D:CompressDeflate(raw,{level=4}))
+    if #wire<=6144 then return kind..wire,#raw end
+end
+function Q.Unbatch85(s,len,step,receipts)
+    assert(type(s)=='string' and #s<=6145 and (s:sub(1,1)=='m' or s:sub(1,1)=='c'))
+    assert(type(len)=='number' and len>=1 and len<=24576 and len%1==0)
+    local raw,extra=D:InflateLimited(assert(D:DecodeForWoWAddonChannel(s:sub(2))),len)
+    assert(raw and #raw==len and extra==0)
+    if s:sub(1,1)=='m' then return unruns(raw,step,40,receipts) end
+    return expand(raw,step)
 end

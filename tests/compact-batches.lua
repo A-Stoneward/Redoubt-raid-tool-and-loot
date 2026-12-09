@@ -19,3 +19,12 @@ payload,n=q.Batch(rows);assert(payload:sub(1,1)=='g');assert(A.Journal.Equal(row
 local def=A.Deflate;local oversized=def:EncodeForPrint(def:CompressDeflate(string.rep('X',32000)))
 assert(not pcall(q.Unbatch,'g'..oversized,50))
 print('PASS: ledger batches with mixed writers and gaps; generic fallback; bounded decompression')
+
+local first,nn=q.Batch85(rows);assert(first:sub(1,1)=='c')
+assert(A.Journal.Equal(rows,q.Unbatch85(first,nn)))
+rows[2].body.op={unknown={bytes=string.char(1,2,127,254,255)..'|',value=false,[5]='sparse'}}
+rows[2].id=hash(rows[2].body);first,nn=q.Batch85(rows)
+assert(A.Journal.Equal(rows,q.Unbatch85(first,nn)))
+assert(not pcall(q.Unbatch85,first,nn+1))
+assert(not pcall(q.Unbatch85,first:sub(1,math.floor(#first/2)),nn))
+print('PASS: mixed column batches, unknown fields, binary payload and damaged transfer')

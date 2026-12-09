@@ -14,6 +14,7 @@ local link='|cffa335ee|Hitem:16868:0:0:0|h[Simulation Pauldrons]|h|r'
 local corpse='Creature-0-1-2-3-10363-00000001'
 local function clock()return epoch+math.floor(T)end
 local seen,blocked={},{}
+local archiveStream,archiveLost
 local function make(i)
  local A={msgs={}}
  local E=setmetatable({},{__index=_G});E._G=E;A.env=E
@@ -66,7 +67,12 @@ local function step()
  for _,p in ipairs(q) do
  local from,pre,m,ch,to=table.unpack(p);local tag=m:match('^J2|([^|]+)|');local part=tonumber(m:match('^J2|[^|]+|(%d+)|'));if m:sub(1,3)=='K4|' then tag=m;part=1 end
  for j,c in ipairs(chars) do if j~=from and (ch=='GUILD' or ch=='WHISPER' and c.Compat.RosterNameKey(to)==c.Compat.RosterNameKey(names[j]) or ch=='RAID' and j<=20 and from<=20) then
- local skip=false;local b=tag and blocked[tag]
+ local skip=false;
+ if archiveStream and not archiveLost and from==1 and j==23 and ch=='WHISPER' then
+    local serial,part,payload=m:match('^H9|[^|]+|[ir]|(%d+)|(%d+)|%d+|(.*)$')
+    if part=='1' and payload:match('^~85|') then archiveStream=serial end
+    if serial==archiveStream and part=='2' then archiveLost=true;skip=true end
+ end;local b=tag and blocked[tag]
  if b and j==b.who and (b.all or b.n==part) then skip=true;b.hit=true end
  if not skip then
  if pre==c.Sync.prefix then c.Sync.Receive(pre,m,ch,names[from]);if faults and tag and j==22 then c.Sync.Receive(pre,m,ch,names[from]) end
@@ -181,4 +187,58 @@ if wipe then
  a.Sync.RefreshHistory()
  wait('merge after local wipe',function()return d.raids[rid] and d.activeRaid==second and d.players[main[2]].gp==60+gp and d.raids[rid].finish end,300)
  print('PASS: new writer after wipe and same-season historical balances recovered')
+end
+
+if arg[1]=='archives' or arg[1]=='login85' or arg[1]=='diverged' or arg[1]=='both' or arg[1]=='pullonly' or arg[1]=='repair85' or arg[1]=='archloss' then
+ -- New session, one officer holding a complete closed raid and one returning
+ -- guild observer. The latter is not in the raid and has no current roster.
+ local both=arg[1]=='both' or arg[1]=='pullonly';local observer=both and 21 or 23;local old=chars[observer];local remoteRoot=a.FullHistory.ReadyRoot()
+ local own
+ if both then
+    old.Model.MainPoints(old.Data(),main[2],'gp',3,'Local-only +3',names[observer],clock());old.Sync.Commit(old.Data());own=old.Sync.lastEntry
+    assert(own and own.body.op.events[1].delta==3)
+ end
+ local db=old.db;db.pendingLocalHistoryClear={profile=db.profile,season=1};assert(old.LocalHistory.ApplyRequested(db))
+ local fresh=make(observer);fresh.db=db;fresh.SyncRaid=nil;assert(fresh.Sync.Bind())
+ chars[observer]=fresh
+ -- Only this pair is reachable via addon messages.
+ for n=2,23 do if n~=observer then chars[n].Sync.Receive=function()end;chars[n].env.SendAddonMessage=function()return true end end end
+ local kinds={};local function hook(c)
+  local io=c.HistorySync.io;local send=io.packet;io.packet=function(o,...)
+   if arg[1]=='archloss' and c==a and o.k=='batch' and o.b85 then
+    local w=a.FullHistory.watch[a.Compat.RosterNameKey(names[observer])];if w and w.tx and w.tx.archive and not archiveStream then archiveStream=true end
+   end
+   kinds[o.k or o.t]=(kinds[o.k or o.t] or 0)+1;return send(o,...)
+  end
+ end
+ hook(a);hook(fresh)
+ ticks(18)
+ if arg[1]=='diverged' or both then
+   -- Keep most of the raid, but remove some middle records. Create an
+   -- independently valid local-only manual receipt with another writer stream.
+   if both then
+    assert(fresh.Sync.FullPut(own))
+   end
+   local missing={};local good=0
+   for id,e in pairs(a.Sync.store.entries) do
+    local es=e.body.op and e.body.op.events
+    if es and es[1] and es[1].kind=='boss' then missing[id]=e
+    else assert(fresh.Sync.FullPut(e));good=good+1 end
+   end
+   assert(good>0 and next(missing))
+ end
+ if arg[1]=='repair85' then
+    local bad
+    for id,e in pairs(a.Sync.store.entries)do assert(fresh.Sync.FullPut(fresh.Model.Copy(e)));if e.body.op and e.body.op.events and e.body.op.events[1] and e.body.op.events[1].kind=='boss' then bad=id end end
+    assert(bad);fresh.Sync.store.entries[bad].body.clock=fresh.Sync.store.entries[bad].body.clock+50
+    fresh.HistoryFingerprint.Audit()
+    wait('damage found',function()local v=fresh.HistoryFingerprint.View();return v and v.bad[bad] end,120)
+ end
+ if arg[1]=='login85' or arg[1]=='pullonly' then fresh.HistorySync.Start('login') else fresh.Sync.RefreshHistory() end
+ wait('closed raid copied',function()return not fresh.HistorySync.run and fresh.Data().lootSessions and fresh.Data().lootSessions[sid] and (arg[1]=='pullonly' and fresh.FullHistory.ReadyRoot() and a.FullHistory.ReadyRoot()==remoteRoot or fresh.FullHistory.ReadyRoot() and fresh.FullHistory.ReadyRoot()==a.FullHistory.ReadyRoot()) end,500)
+ for id,e in pairs(a.Sync.store.entries)do assert(fresh.Journal.Equal(e,fresh.Sync.store.entries[id])) end
+ assert(fresh.Data().lootSessions[sid].deliveredAt);assert(fresh.Data().players[main[2]].gp==60+gp+(both and 3 or 0) and d.players[main[2]].gp==60+gp+(arg[1]=='both' and 3 or 0))
+ assert(arg[1]~='archloss' or archiveLost,'did not drop an archive fragment')
+ if arg[1]=='repair85' then assert(not fresh.Sync.store.damaged);print('PASS: repaired local content from original verified peer copy')
+ else assert(kinds.sections85 and kinds.getSec85 and kinds.end85) end;print('PASS: verified section exchange, preserved IDs, award, GP and delivered state',kinds.getSec85)
 end

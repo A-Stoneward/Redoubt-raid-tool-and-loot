@@ -11,9 +11,9 @@ local function number(v)
     assert(n and n==n and n~=math.huge and n~=-math.huge and math.abs(n)<=100000000,'Neplatny pocet bodu.')
     return n
 end
-function M.Copy(v)
+function M.Copy(v,step)
     if type(v)~='table' then return v end
-    local t={}; for k,x in pairs(v) do t[k]=M.Copy(x) end; return t
+    local t={};if step then step() end;for k,x in pairs(v) do t[k]=M.Copy(x,step) end;return t
 end
 function M.New()
     return {schema=2,season=A.season,players={},characters={},classes={},ranks={},ledger={},nextID=1,raids={}}

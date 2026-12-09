@@ -97,7 +97,7 @@ end
 function G.Replica(offline,preferred)
     if not G.Offline(offline) then return end
     local best
-    for _,r in ipairs(roster()) do if r.online~=false and C.FullNameKey(r.name)~=C.FullNameKey(offline) then
+    for _,r in ipairs(roster()) do if r.online~=false and C.FullNameKey(r.name)~=C.FullNameKey(offline) and A.Sync.GuildPeer(r.name) then
         if C.FullNameKey(r.name)==C.FullNameKey(preferred) then return r.name end
         if not best or C.FullNameKey(r.name)<C.FullNameKey(best) then best=r.name end
     end end
@@ -146,7 +146,7 @@ function G.Ready()
     if not d or not channel then return false end
     local rows=roster();if G.peers and G.readyVersion==rosterVersion then return true end
     local peers={};local shared=not G.peers;local me=key(C.Actor())
-    for _,r in ipairs(rows) do local k=key(r.name);if k and k~=me then peers[k]=true;if G.peers and G.peers[k] then shared=true end end end
+    for _,r in ipairs(rows) do local k=key(r.name);if k and k~=me and A.Sync.GuildPeer(r.name) then peers[k]=true;if G.peers and G.peers[k] then shared=true end end end
     if completeRows and not shared and (next(peers) or (G.peers and next(G.peers))) then G.Reset() end
     G.readyVersion=rosterVersion;if completeRows or not G.peers then G.peers=peers end;G.database=d;return true
 end
@@ -169,35 +169,6 @@ end
 -- Drop packets share the throttled, chunked raid/party transport. They are
 -- presentation data; receiving one must never create a guild transaction.
 function G.SendDropPacket(packet,topic) packet.dv=2;enqueue(packet,topic) end
--- Guest receipts only affect chat; require the actual raid leader and their
--- guild writer rank at receipt. Never import another guild's history.
-function G.SendBossGuests(e,guests,env)
-    if not G.Channel() or not G.registered or not A.Access.CanControlRaid(A.Data()) then return end
-    local guild=safe(GetGuildInfo,'player');if not C.Text(guild) then return end
-    enqueue({t='BK3',body={A.season,guild,C.RosterNameKey(e.actor),env.id,e.raid,e.id,e.name,e.time,guests}})
-end
-local function guestLeader(sender,guild)
-
-    local own=C.Text(safe(GetGuildInfo,'player'))
-    if own==guild or (not own and safe(IsInGuild)~=false) then return end
-    for _,unit in ipairs(A.Monitor.Units()) do
-        if safe(UnitIsGroupLeader,unit) and C.RosterNameKey(C.Identity(unit))==sender then
-            local ok,g,r=pcall(GetGuildInfo,unit)
-            return ok and C.Text(g)==guild and C.WriterRank(r)
-        end
-    end
-end
-local function receiveGuest(p,sender)
-    local x=A.HistoryHash;local b=p.body;local who=C.RosterNameKey(sender)
-    if type(b)~='table' or #b~=9 or b[1]~=A.season or not plain(b[2]) or who~=b[3] or not x.ValidHex(b[4],64)
-        or not plain(b[7]) or not number(b[8]) or b[8]<A.Chat.since or math.abs(now()-b[8])>120
-        or type(b[9])~='table' or #b[9]>40 then return end
-    for i=5,6 do local n=b[i];if type(n)~='number' or not(n>=1 and n<=9007199254740991) or n%1~=0 then return end end
-    local me=C.RosterNameKey(C.Actor());local target=false
-    for _,v in ipairs(b[9]) do if not plain(v) then return end;if C.RosterNameKey(v)==me then target=true end end
-    if not target or not guestLeader(who,b[2]) then return end
-    A.BossChat.Guest(b[5],b[6],b[7])
-end
 function G.SayNotice(text,awardID) enqueue({t='N',text=text,awardID=awardID}) end
 function G.OnRecord(d,e)
     if not A.db or d~=A.Data() or key(e.actor)~=key(C.Actor()) or not G.Ready() then return end
@@ -546,7 +517,7 @@ function G.Accept(p,sender)
         return
     end
     if p.t=='BK' then return end -- older, unsigned preview
-    if p.t=='BK3' then receiveGuest(p,sender);return end
+    if p.t=='BK3' then return end
     if p.t=='DH' or p.t=='DP' or p.t=='DQ' or p.t=='DR' then
         if p.dv==2 and A.DropWire then A.DropWire.Receive(p,sender) end
         return
@@ -681,7 +652,7 @@ end
 function G.Receive(prefix,message,channel,sender)
     prefix,message,channel,sender=C.Text(prefix),C.Text(message),C.Text(channel),C.Text(sender)
     if prefix~=G.prefix or not G.Ready() or channel~=G.Channel() or key(sender)==key(C.Actor()) or not message or #message>255 then return end
-    local member=C.ChatMember(sender,roster());if not member then return end
+    local member=C.ChatMember(sender,roster());if not member or not A.Sync.GuildPeer(member.name) then return end
     sender=member.name;if key(sender)==key(C.Actor()) then return end
     if message:match('^[CHOFQ]7|') then fastMessage(message,sender);return end
     local id,part,total,data=message:match('^D|([%w%-]+)|(%d+)|(%d+)|(.*)$');part,total=tonumber(part),tonumber(total)

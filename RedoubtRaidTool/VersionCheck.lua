@@ -12,7 +12,7 @@ local function newer(x,y)
 end
 function V.Reset(scope)
     if V.scope==scope and V.seen then return end
-    V.scope=scope;V.seen={};V.peers={};V.sessions={};V.challenge=nil;V.refresh=nil;V.refreshAt=nil;V.best=A.version;V.announced=nil;V.repaint=nil;V.replied={} end
+    V.scope=scope;V.seen={};V.peers={};V.sessions={};V.challenge=nil;V.refresh=nil;V.refreshAt=nil;V.best=A.version;V.announced=nil;V.capSent=nil;V.repaint=nil;V.replied={} end
 -- The J8 + season message prefix identifies this wire protocol. Display state
 -- is last seen; history eligibility requires a report from the current session.
 function V.Peer(name)
@@ -37,14 +37,36 @@ end
 function V.Compact(name)
     local p=V.Peer(name);return p and not newer('0.8.3',p.version)
 end
+function V.Events85(name)
+    local p=V.Peer(name);return p and not newer('0.8.5',p.version)
+end
 function V.Events84(name)
     local p=V.Peer(name);return p and not newer('0.8.4',p.version)
 end
 -- Use the legacy broadcast in a mixed guild. A subsequently discovered older
 -- client can still request these same v3 records using its regular history sync.
 function V.Live84()
-    for _,p in pairs(V.peers or {}) do if newer('0.8.4',p.version) then return false end end
+    return V.LiveRoute()
+end
+function V.All85()
+    for k in pairs(V.peers or {}) do if not V.Events85(k) then return false end end
     return true
+end
+-- Compare total delivered wire bytes when both routes exist. A targeted
+-- legacy-format message needs an explicit receiver capability; merely seeing
+-- an older version does not imply it is safe to whisper it.
+function V.LiveRoute(small,common)
+    local targets,n={},1
+    for k,p in pairs(V.peers or {}) do if V.Allows(k) then
+        n=n+1
+        if not V.Events84(k) then
+            if not p.directLive then return false end
+            targets[#targets+1]=p.address
+        end
+    end end
+    if #targets==0 then return true,targets end
+    if not small or not common then return true,targets end
+    return n*small+#targets*common<n*common,targets
 end
 V.Deep=V.Allows
 V.Fingerprint=V.Allows
@@ -72,12 +94,21 @@ function V.Tick(raw,ready)
         V.announced=true;remember(C.Actor(),A.version)
         raw('RV?|'..A.version..'|'..A.Sync.nonce)
     end
+    if ready and not V.capSent and V.peers and next(V.peers) then
+        V.capSent=true;raw('RVc|'..A.Sync.nonce..'|d')
+    end
     if V.repaint then
         V.repaint=nil
         local u=A.UI;if u and u.pages and u.pages.Guild and u.pages.Guild:IsVisible() then u.RefreshGuild() end
     end
 end
 function V.Receive(message,ch,peer,row,raw)
+    local cookie=message:match('^RVc|(%d+%-%d+)|d$')
+    if cookie and (ch=='GUILD' or ch=='WHISPER') then
+        local k=C.RosterNameKey(row.name);local known=V.Peer(row.name)
+        if known and V.sessions[k]==cookie then known.directLive=true end
+        return true
+    end
     local op,v,nonce=message:match('^RV([?!])|([%d%.]+)|([%d%-]+)$')
     if not op or #nonce>40 or not nonce:match('^%d+%-%d+') or not parts(v) then return end
     if op=='?' and (ch=='GUILD' or ch=='WHISPER') then

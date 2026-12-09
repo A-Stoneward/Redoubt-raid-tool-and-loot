@@ -32,7 +32,7 @@ local function heartbeat(h)
     if not h.checkedGroup or G.clock-h.checkedGroup>=20 then
         h.checkedGroup=G.clock;h.allCompact=true
         for _,r in ipairs(A.Loot.Roster()) do
-            if C.RosterNameKey(r.name)~=C.RosterNameKey(C.Actor()) and r.online~=false and not A.Versions.Compact(r.name) then h.allCompact=false;break end
+            if C.RosterNameKey(r.name)~=C.RosterNameKey(C.Actor()) and r.online~=false and A.Sync.GuildPeer(r.name) and not A.Versions.Compact(r.name) then h.allCompact=false;break end
         end
     end
     if not h.allCompact then head(h);return end

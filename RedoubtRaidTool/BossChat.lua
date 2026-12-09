@@ -26,10 +26,7 @@ function N.Authored(d,env)
         local n=0
         for _,e in ipairs(events) do if e.boss==kill.id and e.kind=='points' and e.delta~=0 then n=n+1 end end
         N.Confirmed(d,kill,n)
-        if A.Group and A.Group.SendBossGuests then
-            local guests={};for _,r in ipairs(kill.assessments or {}) do if r.pug and not r.main then guests[#guests+1]=r.character end end
-            if #guests>0 then A.Group.SendBossGuests(kill,guests,env) end
-        end
+
     end end
 end
 function N.Guest(raid,id,name) once(A.Data(),raid,id,name..' killed. No EP change.') end
