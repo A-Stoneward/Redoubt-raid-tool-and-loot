@@ -28,6 +28,7 @@ function H.Reset(io)
         for p,c in pairs(r.selected) do if not c.reported then D.End(r,p,false,D.Error('interrupted')) end end
     end
     if A.FullHistory then A.FullHistory.Reset() end
+    A.Gossip.Reset()
     H.io=io;H.waitHello={};H.run=nil;H.login=nil;H.watch={};H.enabledPeers={};H.trace={};H.tracePeer={};H.metrics={};H.liveStates={};H.nextTick=0;H.cleanup=0;H.last=nil
 end
 function H.Start(mode)
@@ -76,7 +77,7 @@ local function finish(r,result)
     end
     A.Print(summary)
     if A.LocalHistory.Recovery(A.Sync.d) then
-        A.Print('Local history recovery is incomplete. Current point totals may be incomplete. Retry Full history sync when a member with the missing records is online.')
+        A.Print('Local history recovery is incomplete. Guild changes remain read-only here. Retry Full history sync when a member with the missing records is online.')
     end
 end
 local function unsettled()
@@ -128,6 +129,7 @@ function H.Raw(m,peer,rank,ch)
         return true
     end
     if m:sub(1,3)=='HF2' then return A.FullHistory.Raw(m,peer,ch) end
+    if A.Gossip.Raw(m,peer,ch) then return true end
     local probe,run,hash=m:match('^HC([?!])|([%d%-]+)|(%x+)$')
     if probe then
         if ch~='WHISPER' or not okid(run) or not X.ValidHex(hash,32) or not A.Versions.Allows(peer) then return true end
@@ -337,7 +339,16 @@ local function tick()
         if A.Versions.Fingerprint(p) then A.FullHistory.Select(r,p)
         else D.Step(r,p,'summary requested');D.Wait(r,p,'history summary');H.io.packet({t='hq',run=r.id,diag=r.debug and 1 or nil},p,1) end
     end
-    if r.fpLogin then A.FullHistory.Run(r,finish);return end
+    if r.fpLogin then
+        -- A pull from a partner that is itself incomplete can exchange requests
+        -- without end. After four minutes without a stored record, close it;
+        -- the background comparison continues with other members.
+        if A.HistoryFingerprint.View() and t-math.max(r.applied or 0,r.selectedAt or r.start)>240 then
+            r.failure=D.Error('stuck');if A.Sync.StopHistoryRun then A.Sync.StopHistoryRun(r) end
+            finish(r,'partial');return
+        end
+        A.FullHistory.Run(r,finish);return
+    end
     -- A login is a one-way pull. Never offer our longer stream or repair a peer here.
     local p,v=next(r.selected)
     if not A.Versions.Allows(p) or v.conflict or r.rejected or t-r.start>1800 or t-r.last>45 or t-r.progress>100 then
@@ -384,6 +395,7 @@ end
 function H.Tick()
     local t=clock();if t<(H.nextTick or 0) then return end;H.nextTick=t+.35
     tick();if H.run then H.run.tickOK=t end
+    A.Gossip.Tick()
 end
 function H.StopFull(reason)
     local r=H.run

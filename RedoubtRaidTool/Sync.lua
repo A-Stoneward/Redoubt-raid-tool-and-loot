@@ -227,6 +227,31 @@ local function resetIndex()
     end
     S.digest=nil;S.historyOrder=nil
 end
+-- Replay everything that is stored. A record whose own history is still
+-- incomplete (an open receipt) is included only while the result stays a
+-- valid state; otherwise it is held back until its predecessors arrive.
+-- The outcome depends only on the set of stored records, never on arrival order.
+local function projectAll(entries,extra,step)
+    local ok,state=pcall(J.Project,entries,nil,step)
+    if ok then S.held=nil;return state end
+    local open={};local receipts=S.store.openReceipts or {}
+    for id in pairs(receipts) do local e=entries[id];if e then open[#open+1]=e end end
+    if extra and not receipts[extra.id] then open[#open+1]=extra end
+    if #open==0 then error(state,0) end
+    table.sort(open,J.Compare)
+    local set,held={},{}
+    for id,e in pairs(entries) do set[id]=e end
+    for _,e in ipairs(open) do set[e.id]=nil end
+    local fine,good=pcall(J.Project,set,nil,step)
+    if not fine then error(state,0) end -- the complete part itself is invalid: unchanged behaviour
+    for i,e in ipairs(open) do
+        if i<=12 then
+            set[e.id]=e;local valid,s=pcall(J.Project,set,nil,step)
+            if valid then good=s else set[e.id]=nil;held[e.id]=true end
+        else held[e.id]=true end
+    end
+    S.held=held;return good
+end
 local function digest()if not S.digest then S.digest=X.Hash(B.Encode(S.head)):sub(1,32)end;return S.digest end
 local function clearInbox(id)
     local box=S.store.inbox
@@ -319,7 +344,7 @@ function S.Bind()
         end end
         local ref
         if not S.store.damaged and next(S.store.entries) then
-            local ok,state=pcall(J.Project,S.store.entries)
+            local ok,state=pcall(projectAll,S.store.entries)
             if ok then ref=state;if not S.store.openReceipts then S.store.needsProjection=nil end else S.store.needsProjection=true end
         end
         ref=ref or ((S.store.damaged or S.store.needsProjection) and J.State(d)) or M.New()
@@ -469,6 +494,7 @@ local function prepare(op)
     -- only manifests advertise the strictly complete prefix.
     for pk,h in pairs(S.high)do deps[pk]=h.id end
     if old then deps[k.pk]=old.id end
+    assert(not A.LocalHistory.Recovery(S.d),A.LocalHistory.readOnly)
     local recovery=A.LocalHistory.Recovery(S.d)
     local tick=math.max(S.maxClock,S.noteClock,recovery and recovery.clock or 0)
     local body={v=op.mainNotes and 5 or op.bidChanges and 4 or 3,season=A.season,g=channel(),pk=k.pk,by=k.by,seq=old and old.n+1 or 1,clock=tick+1,deps=deps,op=op}
@@ -529,7 +555,7 @@ end
 -- Emit one journal delta for the whole guild, including explicit clearances.
 function S.PublishNotes(d,observed)
     N.Observe(d,observed)
-    if not observed or not S.registered or not S.Bind() or S.store.damaged or S.d~=d or not A.Access.CanEdit(d) then return end
+    if A.LocalHistory.Recovery(d) or not observed or not S.registered or not S.Bind() or S.store.damaged or S.d~=d or not A.Access.CanEdit(d) then return end
     if not S.notesScanned then S.notesScanned=true;S.scanAt=nil end
     local delta={}
     for key,v in pairs(observed) do
@@ -581,9 +607,9 @@ local function recoverMixed(op)
     S.created={};S.dirty=false;S.lastHello=nil
 end
 function S.Flush()
-    if A.db and A.db.pendingLocalHistoryClear then return end
+    if A.db and (A.db.pendingLocalHistoryClear or A.LocalHistory.Recovery(A.Data())) then return end
     if A.Group and A.Group.WaitResult and A.Group.WaitResult() then return end
-    if not S.registered or not S.Bind() or S.store.damaged then return end
+    if not S.registered or not S.Bind() or S.store.damaged or S.store.needsProjection then return end
     if S.store.broadcast then
         local env=S.store.entries[S.store.broadcast];if env then entry(env,nil,1) end
         S.store.broadcast=nil
@@ -699,8 +725,12 @@ local function stage(env,peer,verified)
         if A.DropDisplay and b.op and b.op.drops then A.DropDisplay.Verified(S.d,env) end
         A.SyncDebug.RecordEvent("verified",env.id,peer)
         local independent=J.Standalone(env)
+        local alone=not linked(env,S.head,S.store.entries)
+        -- A lost broadcast must not hold back unrelated later records: apply
+        -- this one now if the resulting state is valid, and link it later.
+        if not independent and alone and b.v~=5 and not b.base and b.op then independent=true end
         if independent then S.independent[env.id]=true end
-        if independent or not linked(env,S.head,S.store.entries) then
+        if independent or alone then
             local box=S.store.inbox or {};S.store.inbox=box
             if not box[env.id] then box[env.id]=A.Wire.Encode({t='entry',e=env}) end
         end
@@ -801,7 +831,7 @@ local function apply()
                 if kind then H.Applied(e) end
             end
             resetIndex()
-            if not S.store.openReceipts then S.FullRebuild() end
+            S.FullRebuild()
         end
         return
     end
@@ -876,11 +906,17 @@ local function apply()
         return
     end
     if append and applyBids(ready) then return end
-    local s
+    local ok,s
     if append then
         local tail={};for _,env in ipairs(ready)do tail[env.id]=env end
-        s=J.Project(tail,S.canonical)
-    else for id,e in pairs(S.store.entries) do combined[id]=e end;s=J.Project(combined)end
+        ok,s=pcall(J.Project,tail,S.canonical)
+    else for id,e in pairs(S.store.entries) do combined[id]=e end;ok,s=pcall(projectAll,combined,direct) end
+    if direct and (not ok or (S.held and S.held[direct.id])) then
+        -- Not applicable on its own yet: it stays staged and is applied in
+        -- order once its predecessors are here, exactly as before.
+        S.independent[direct.id]=nil;return
+    end
+    if not ok then error(s,0) end
     for _,env in ipairs(ready)do if env.body.op and env.body.op.restore then S.d.pendingSetup=nil;break end end
     adopt(S.d,s);S.created={}
     for _,env in ipairs(ready)do put(env);H.Applied(env);S.staged[env.id]=nil end
@@ -961,7 +997,7 @@ local function handle(obj,peer,row,ch,first)
         -- Live: the server supplies the sender; never accept an authored change
         -- from a member. Historical relays use the negotiated FullHistory path.
         if ch=='GUILD' and (not officer(row) or C.RosterNameKey(e.body.by)~=C.RosterNameKey(row.name)) then return end
-        if ch=='WHISPER' and not (H.run and H.run.selected[peer]) then
+        if ch=='WHISPER' and not (H.run and H.run.selected[peer]) and not A.Gossip.Expecting(peer) then
             local req=S.needBoss84 and S.needBoss84[e.id]
             if not (req and req.peer==peer and req.expires>=now() and officer(row) and C.RosterNameKey(e.body.by)==peer and e.body.op and e.body.op.events and e.body.op.events[1].kind=='boss') then return end
             S.needBoss84[e.id]=nil;ch='GUILD'
@@ -1006,7 +1042,10 @@ function S.RequestBoss84(id,peer,address,send)
     if not S.needBoss84[id] and count<64 then S.needBoss84[id]={peer=peer,expires=now()+180};send('K4?|'..id,address) end
 end
 function S.Receive(prefix,message,ch,peer)
-    if prefix~=S.prefix or (ch~='GUILD' and ch~='WHISPER') or not S.Bind() then return end
+    -- The raid prefix carries only checkpoints, with its own send allowance.
+    local raidPrefix=prefix==S.prefix..'R' and (ch=='RAID' or ch=='PARTY')
+    if not raidPrefix and (prefix~=S.prefix or (ch~='GUILD' and ch~='WHISPER')) then return end
+    if not S.Bind() then return end
     message=C.Text(message);peer=C.Text(peer);if not message or #message>255 or not peer then return end
     if C.RosterNameKey(peer)==C.RosterNameKey(C.Actor()) then return end
     local row=member(peer)
@@ -1020,8 +1059,18 @@ function S.Receive(prefix,message,ch,peer)
     end
     local address=peer;peer=C.RosterNameKey(row.name)
     if not peer then return end
+    -- A sender the cached roster lists offline proves that cache is stale:
+    -- keep the peer eligible and ask the server for current rows.
+    A.Versions.Heard(peer)
+    if row.online==false and now()>=(S.rosterAskAt or 0) then
+        S.rosterAskAt=now()+(C.RequestGuildRoster() and 30 or 5)
+    end
     local op=message:sub(1,3)
     seenRoute(peer,address,op=='FV?' or op=='FV!' or op=='RV?' or op=='RV!')
+    if raidPrefix then
+        if not A.Checkpoint.Raw(message,peer,ch) then A.Gossip.Raw(message,peer,ch) end
+        return
+    end
     if ch=='WHISPER' then H.IO(peer,#message) end
     S.diag.rx=S.diag.rx+1;S.diag.peer=row.name
     if op=='K4|' then
@@ -1094,11 +1143,18 @@ function S.Receive(prefix,message,ch,peer)
     if not id or #id>40 or total>71000 or part<1 or part>total or #s>((ch=='WHISPER' and A.Versions.Compact(peer)) and 220 or 178) then return end
     S.diag.parts=S.diag.parts+1
     local k=peer..':'..(historyRun and (historyRun..historySide) or mainRun or '')..':'..id;if liveJournal and S.liveFinished[k] then return end;local t=S.rx[k]
-    if not t then local n=0;for _ in pairs(S.rx)do n=n+1 end;if n>=64 then return end
+    if not t then
+        -- Only officers publish large guild messages; a member's own broadcast
+        -- (loot corpse) fits a few parts. Refuse the rest before buffering it.
+        if ch=='GUILD' and not liveJournal and total>8 and not officer(row) then return end
+        -- Officers' live entries keep their own slots, so bulk transfers in
+        -- progress cannot crowd out an award made at the same moment.
+        local n,live=0,0;for _,v in pairs(S.rx)do if v.live then live=live+1 else n=n+1 end end
+        if (liveJournal and live>=16) or (not liveJournal and n>=64) then return end
         t={n=total,p={},c=0,bytes=0,ch=ch,peer=peer,id=id,live=liveJournal,at=now(),first=now()};S.rx[k]=t end
     if t.n~=total or t.ch~=ch then return end
     if t.p[part] and t.p[part]~=s then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil;return end
-    if not t.p[part] then t.wireBytes=(t.wireBytes or 0)+#message; if S.rxBytes+#s>16*1024*1024 then return end;S.rxBytes=S.rxBytes+#s;t.p[part]=s;t.c=t.c+1;t.bytes=t.bytes+#s
+    if not t.p[part] then t.wireBytes=(t.wireBytes or 0)+#message; if S.rxBytes+#s>(t.live and 17 or 16)*1024*1024 then return end;S.rxBytes=S.rxBytes+#s;t.p[part]=s;t.c=t.c+1;t.bytes=t.bytes+#s
         if not mainChunk and total>4 and ch=='WHISPER' then A.FullHistory.Part(peer,historyRun,historySide) end
 
     end;t.at=now()
@@ -1305,9 +1361,9 @@ function S.HistoryStatus()
     local n,waiting=0,0;for _,v in pairs(S.head) do n=n+v.n end;for _ in pairs(S.staged) do waiting=waiting+1 end
     for _ in pairs(S.store.openReceipts or {}) do n=n+1 end
     local gaps=0;for _ in pairs(missingParents()) do gaps=gaps+1 end
-    local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: totals may be incomplete; sync with a member who has the missing records.' or ''
+    local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: sync with a member who has the missing records.' or ''
     local status=H.run and (' | '..A.SyncDebug.Brief(H.run)) or (H.last and (' | '..H.last) or '')
-    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
+    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
 function S.RefreshHistory()
 
@@ -1360,12 +1416,17 @@ function S.FullRebuild()
     if S.projectError and S.projectError.epoch==A.FullHistory.epoch then return false end
     if not S.store.needsProjection then return not S.store.openReceipts end
     resetIndex()
-    if S.store.openReceipts then return false end
+    -- Incomplete history is still shown (records count at once); while a
+    -- transfer is running, a partial replay starts at most every 5 seconds.
+    if S.store.openReceipts then
+        if now()<(S.partialAt or 0) then S.rebuildAt=math.max(S.rebuildAt or 0,S.partialAt);return false end
+        S.partialAt=now()+5
+    end
     local store,db,epoch=S.store,S.d,A.FullHistory.epoch
     local job={store=store,db=db,epoch=epoch};S.projectJob=job
     job.co=coroutine.create(function()
         local function step()if H.CPU()>=job.stop then coroutine.yield() end end
-        local projected=J.Project(store.entries,nil,step)
+        local projected=projectAll(store.entries,nil,step)
         local visible=J.State(projected,step);J.AddSetup(visible,db.pendingSetup)
         local meta=J.Meta(visible,step)
         if store~=S.store or db~=S.d or epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then return end
@@ -1400,12 +1461,13 @@ function S.Init()
         local ok,res,code=pcall(fn,S.prefix)
         if ok and type(code)=='number' then res=code end
         S.registered=ok and (res==nil or res==true or res==0 or res==1)
+        pcall(fn,S.prefix..'R')
     end
     local f=CreateFrame('Frame');S.frame=f
     for _,ev in ipairs({'CHAT_MSG_ADDON','GUILD_ROSTER_UPDATE','PLAYER_LOGIN','PLAYER_LOGOUT','PLAYER_GUILD_UPDATE'})do f:RegisterEvent(ev)end
     f:SetScript('OnEvent',function(_,event,...)
         local ok,err
-        local start=H.Enabled() and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(S.Receive,...)
+        local start=H.Enabled() and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
         elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush() end)
         else S.members=nil;S.rankRetry=nil
             if event~='GUILD_ROSTER_UPDATE' then S.lastHello=nil;S.firstRoster=nil
@@ -1420,17 +1482,17 @@ function S.Init()
         local fp=A.HistoryFingerprint.p
         if (A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey) or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending() then
             S.workBudget=H.run and H.run.mode=='full' and dt<.034 and not (InCombatLockdown and InCombatLockdown()) and 3 or 1.3
-            local ok,err=pcall(S.Work);if not ok then report(err) end end
-        if N.work and N.work[1] then N.Work() end
+            local ok,err=pcall(A.Perf.Run,'work',S.Work);if not ok then report(err) end end
+        if N.work and N.work[1] then A.Perf.Run('mains',N.Work) end
         elapsed=elapsed+dt
         if elapsed>=.08 then
             elapsed=0
-            local start=H.Enabled() and H.CPU();local ok,err=pcall(S.Tick);if start then H.FrameTime(H.CPU()-start) end;if not ok then report(err) end
+            local start=H.Enabled() and H.CPU();local ok,err=pcall(A.Perf.Run,'tick',S.Tick);if start then H.FrameTime(H.CPU()-start) end;if not ok then report(err) end
             if H.run and H.run.mode=='full' then local good,why=pcall(H.Watchdog);if not good then report(why) end end
         end
         if S.outPending then local t=now()
             if t>=(S.sendAfter or 0) and (not S.lastSend or t-S.lastSend>=.1-1e-8) then
-                local ok,err=pcall(S.Pump,t);if not ok then report(err) end
+                local ok,err=pcall(A.Perf.Run,'send',S.Pump,t);if not ok then report(err) end
             end
         end
     end)

@@ -45,7 +45,8 @@ local function make(i)
  E.RegisterAddonMessagePrefix=function()return true end
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
- local dir=mixed and i==23 and (previous..'/') or 'RedoubtRaidTool/'
+ local oldClient=mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
+ local dir=oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
  A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
  for f in src:gmatch('[^\r\n]+') do if f:match('%.lua$') then local loader=assert(loadfile(dir..f,'t',E))
@@ -73,9 +74,9 @@ local function step()
     if part=='1' and payload:match('^~85|') then archiveStream=serial end
     if serial==archiveStream and part=='2' then archiveLost=true;skip=true end
  end;local b=tag and blocked[tag]
- if b and j==b.who and (b.all or b.n==part) then skip=true;b.hit=true end
+ if b and (j==b.who or j==b.also) and (b.all or b.n==part) then skip=true;b.hit=true end
  if not skip then
- if pre==c.Sync.prefix then c.Sync.Receive(pre,m,ch,names[from]);if faults and tag and j==22 then c.Sync.Receive(pre,m,ch,names[from]) end
+ if pre==c.Sync.prefix or pre==c.Sync.prefix..'R' then c.Sync.Receive(pre,m,ch,names[from]);if faults and tag and j==22 then c.Sync.Receive(pre,m,ch,names[from]) end
  elseif pre==c.Group.prefix then assert(j<=20);c.Group.Receive(pre,m,ch,names[from]) end
  end
  end end end
@@ -180,13 +181,15 @@ if wipe then
  assert(a.LocalHistory.ApplyRequested(db))
  a=make(1);chars[1]=a;a.db=db;a.SyncRaid=nil;assert(a.Sync.Bind());d=a.Data()
  assert(a.LocalHistory.Recovery(d) and not next(a.Sync.store.entries))
- a.Model.StartRaid(d,'UBRS',names[1],clock());a.Sync.Commit(d)
- local second=d.activeRaid;assert(second and second~=rid and a.Sync.lastEntry.body.pk~=old)
- for _,v in pairs(a.Sync.store.entries) do assert(v.body.pk~=old) end
- wait('new raid after local wipe',function()return all(function(c)return c.Data().activeRaid==second end)end)
+ local ok,err=pcall(a.Model.StartRaid,d,'UBRS',names[1],clock())
+ assert(not ok and tostring(err):find('Local history was cleared',1,true) and not d.activeRaid)
+ assert(not pcall(a.Model.MainPoints,d,main[2],'gp',1,'Before recovery',names[1],clock()))
  a.Sync.RefreshHistory()
- wait('merge after local wipe',function()return d.raids[rid] and d.activeRaid==second and d.players[main[2]].gp==60+gp and d.raids[rid].finish end,300)
- print('PASS: new writer after wipe and same-season historical balances recovered')
+ wait('history recovered and unlocked',function()return not a.LocalHistory.Recovery(d) and d.raids[rid] and d.raids[rid].finish and d.players[main[2]].gp==60+gp end,400)
+ a.Model.StartRaid(d,'UBRS',names[1],clock());a.Sync.Commit(d)
+ assert(d.activeRaid and d.activeRaid~=rid and a.Sync.lastEntry.body.pk~=old)
+ print('PASS: wipe blocks start and manual changes until verified recovery; then a raid can start')
+
 end
 
 if arg[1]=='archives' or arg[1]=='login85' or arg[1]=='diverged' or arg[1]=='both' or arg[1]=='pullonly' or arg[1]=='repair85' or arg[1]=='archloss' then
@@ -241,4 +244,60 @@ if arg[1]=='archives' or arg[1]=='login85' or arg[1]=='diverged' or arg[1]=='bot
  assert(arg[1]~='archloss' or archiveLost,'did not drop an archive fragment')
  if arg[1]=='repair85' then assert(not fresh.Sync.store.damaged);print('PASS: repaired local content from original verified peer copy')
  else assert(kinds.sections85 and kinds.getSec85 and kinds.end85) end;print('PASS: verified section exchange, preserved IDs, award, GP and delivered state',kinds.getSec85)
+end
+
+if arg[1]=='checkpoint-change' then
+ assert(a.Gossip.Checkpoint():find('comparing',1,true))
+ local run=a.Checkpoint.run
+ wait('first ready response',function()return run.answers and next(run.answers) end,7)
+ assert(run.root~='-')
+ a.Model.MainPoints(d,main[2],'gp',1,'During checkpoint',names[1],clock());a.Sync.Commit(d)
+ wait('updated local fingerprint',function()local r=a.FullHistory.ReadyRoot();return r and r~=run.root end,6)
+ wait('changed checkpoint',function()return run.summary end,20)
+ assert(run.summary:find('0 verified matches',1,true) and run.summary:find('pending or changed',1,true))
+ print('PASS: changed local content invalidates earlier checkpoint responses')
+end
+
+if arg[1]=='checkpoint95' then
+ -- Lose an entire edit on clients A and B; deliver the next edit only to A.
+ -- A and B have identical heads but different GP. Leave gossip recovery
+ -- for later so the checkpoint observes this exact snapshot.
+ local member,pendingClient=chars[3],chars[2]
+ local function doCheckpoint(c)
+    assert(c.Gossip.Checkpoint():find('comparing',1,true))
+    wait('checkpoint summary',function()return c.Checkpoint.run.summary end,40)
+    return c.Checkpoint.run
+ end
+ local first=doCheckpoint(member);assert(first.summary=='19 verified matches.')
+ for _,c in ipairs(chars) do c.Gossip.next=T+1000;c.Gossip.Tick=function()c.Checkpoint.Tick(T) end end
+ local e=a.Model.MainPoints(d,main[2],'gp',2,'Gap',names[1],clock());a.Sync.Commit(d)
+ local msg=job(a,e.id);blocked[msg]={who=2,also=3,all=true};ticks(.9)
+ e=a.Model.MainPoints(d,main[2],'gp',3,'Later edit',names[1],clock());a.Sync.Commit(d)
+ msg=job(a,e.id);blocked[msg]={who=3,all=true};ticks(2)
+ assert(member.HistorySync.io.digest()==pendingClient.HistorySync.io.digest())
+ assert(member.Data().players[main[2]].gp~=pendingClient.Data().players[main[2]].gp)
+ assert(member.FullHistory.ReadyRoot() and not pendingClient.FullHistory.ReadyRoot())
+ local second=doCheckpoint(member)
+ assert(second.answers[member.Compat.RosterNameKey(names[2])]=='-')
+ assert(second.summary:find('0 verified matches',1,true) and second.summary:find('different history:',1,true) and second.summary:find('not verified: '..names[2],1,true),second.summary)
+ print('PASS: same journal / different GP, pending and divergent fingerprints classified separately')
+ local own=doCheckpoint(pendingClient)
+ assert(own.root=='-' and own.summary:find('0 verified matches',1,true) and own.summary:find('your fingerprint is pending',1,true),own.summary)
+end
+
+if arg[1]=='checkpoint-mixed' then
+ -- Client 4 actually loads 0.9.4. Drop all of client 5's checkpoint replies;
+ -- inject a 0.9.4 HS reply and an old 0.9.5 answer during a fresh checkpoint.
+ local c=a;local orig=chars[5].env.SendAddonMessage
+ chars[5].env.SendAddonMessage=function(pre,m,...)
+   if m:sub(1,3)=='A5|' then return true end;return orig(pre,m,...)
+ end
+ c.Gossip.Checkpoint();ticks(2)
+ local run=c.Checkpoint.run;assert(run.started)
+ c.Sync.Receive(c.Sync.prefix..'R','HS|'..c.HistorySync.io.digest():sub(1,12),'RAID',names[4])
+ c.Sync.Receive(c.Sync.prefix..'R','A5|1-1-1|'..c.FullHistory.ReadyRoot()..'|'..c.HistorySync.io.digest():sub(1,12),'RAID',names[5])
+ wait('mixed checkpoint',function()return run.summary end,30)
+ assert(run.summary:find('17 verified matches.',1,true) or run.summary:find('17 verified matches;',1,true),run.summary)
+ assert(run.summary:find('not verified: '..names[4]..' (older addon)',1,true) and run.summary:find('no reply: '..names[5],1,true),run.summary)
+ print('PASS: old version, stale answer and silent member never count as verified')
 end

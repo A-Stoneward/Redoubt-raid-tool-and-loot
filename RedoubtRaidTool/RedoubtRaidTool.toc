@@ -4,9 +4,10 @@
 ## Notes: Raid dashboard, shared player EP/GP, loot sessions and trade tracking. WoW Forever beta.
 ## IconTexture: Interface\AddOns\RedoubtRaidTool\Media\RedoubtEmblem.tga
 ## Author: Redoubt
-## Version: 0.8.5
+## Version: 0.9.5
 ## SavedVariables: RedoubtRaidDB, RedoubtRaidDB_Pre02
 Compat.lua
+Perf.lua
 Rules.lua
 Access.lua
 Model.lua
@@ -27,6 +28,8 @@ Repairs.lua
 VersionCheck.lua
 SyncDebug.lua
 HistorySync.lua
+Checkpoint.lua
+Gossip.lua
 Fingerprint.lua
 LocalHistory.lua
 HistoryBatch.lua
@@ -38,6 +41,15 @@ Drops.lua
 Group.lua
 BossChat.lua
 Chat.lua
+Discord.lua
+OfficerTools.lua
+Standby.lua
+TradeWindow.lua
+Deaths.lua
+Readiness.lua
+Reports.lua
+Invites.lua
+ToolsUI.lua
 LiveNotices.lua
 AwardDisplay.lua
 DropDisplay.lua

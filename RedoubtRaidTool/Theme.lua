@@ -1,10 +1,11 @@
 local _,A=...
 local S={}; A.Skin=S
 -- Atlas coordinates are source pixels on a padded 1024 x 512 TGA.
-S.theme={borderSize=12,cornerSize=32,sectionGap=10,sidebarIconSize=56,sidebarFontSize=22}
-S.layout={width=1664,height=1000,sidebarWidth=244,contentX=264,contentY=132,contentWidth=944,utilityX=1226,utilityWidth=416,contentHeight=804,commandBar={inset=18,bottom=20,height=36},
+-- Compact layout: the window is about half the old 1664 x 1000 full-screen shell.
+S.theme={borderSize=6,cornerSize=16,sectionGap=6,sidebarIconSize=22,sidebarFontSize=12}
+S.layout={width=864,height=540,sidebarWidth=110,contentX=116,contentY=40,contentWidth=516,utilityX=638,utilityWidth=218,contentHeight=462,commandBar={inset=8,bottom=8,height=24},
     navigation={{id='Raid',title='Raid management',caption='Raid'},{id='Guild',title='Guild overview',caption='Guild'},{id='Loot',title='Award history',caption='Loot'},{id='History',title='History'},{id='Consumables',title='Consumables',caption='Consumes'},{id='Export',title='Export'},{id='Import',title='Import'},{id='Settings',title='Settings'}},
-    sections={{id='control',height=288},{id='bosses',height=370},{id='attendance',height=120}}}
+    sections={{id='control',height=90},{id='bosses',height=290},{id='attendance',height=70}}}
 local atlas='Interface\\AddOns\\RedoubtRaidTool\\Media\\UIAtlas.tga'
 local regions={
     center={4,4,418,435},
@@ -40,23 +41,23 @@ function S.CreateHeaderBorder(parent,edge,cornerWidth,cornerHeight)
     return parts
 end
 function S.CreateHeader(parent)
-    local parts=S.CreateHeaderBorder(parent)
-    parts.center=headerTexture(parent,{620,44,890,106});rect(parts.center,parent,'TOPLEFT',12,-10,'BOTTOMRIGHT',-12,10)
+    local parts=S.CreateHeaderBorder(parent,5,14,10)
+    parts.center=headerTexture(parent,{620,44,890,106});rect(parts.center,parent,'TOPLEFT',5,-4,'BOTTOMRIGHT',-5,4)
     parent.headerSkin=parts;return parts
 end
 function S.CreateHeaderClose(parent,onClick)
-    local b=CreateFrame('Button',nil,parent);b:SetSize(32,32);b:SetPoint('TOPRIGHT',-14,-14)
-    b.headerSkin=S.CreateHeaderBorder(b,4,8,8)
-    b.headerSkin.center=headerTexture(b,{620,44,890,106});rect(b.headerSkin.center,b,'TOPLEFT',4,-4,'BOTTOMRIGHT',-4,4)
-    b.caption=b:CreateFontString(nil,'OVERLAY');b.caption:SetFont('Fonts\\FRIZQT__.TTF',20,'OUTLINE')
-    b.caption:SetSize(26,26);b.caption:SetJustifyH('CENTER');b.caption:SetPoint('CENTER',0,0);b.caption:SetText('×');b.caption:SetTextColor(.81,.78,.73,1)
+    local b=CreateFrame('Button',nil,parent);b:SetSize(20,20);b:SetPoint('TOPRIGHT',-7,-7)
+    b.headerSkin=S.CreateHeaderBorder(b,3,6,6)
+    b.headerSkin.center=headerTexture(b,{620,44,890,106});rect(b.headerSkin.center,b,'TOPLEFT',3,-3,'BOTTOMRIGHT',-3,3)
+    b.caption=b:CreateFontString(nil,'OVERLAY');b.caption:SetFont('Fonts\\FRIZQT__.TTF',14,'OUTLINE')
+    b.caption:SetSize(18,18);b.caption:SetJustifyH('CENTER');b.caption:SetPoint('CENTER',0,0);b.caption:SetText('×');b.caption:SetTextColor(.81,.78,.73,1)
     b:SetScript('OnClick',onClick)
     b:SetScript('OnEnter',function(self) self.caption:SetTextColor(1,.85,.62,1) end)
     b:SetScript('OnLeave',function(self) self.caption:SetTextColor(.81,.78,.73,1) end)
     return b
 end
 function S.CreateHeaderDivider(parent,x,y)
-    local t=headerTexture(parent,{908,61,916,93},'ARTWORK');t:SetSize(3,32);t:SetPoint('TOPLEFT',x,-y);return t
+    local t=headerTexture(parent,{908,61,916,93},'ARTWORK');t:SetSize(2,18);t:SetPoint('TOPLEFT',x,-y);return t
 end
 local function solid(parent,x,y,w,h,color)
     local t=parent:CreateTexture(nil,'BORDER'); t:SetTexture('Interface\\Buttons\\WHITE8X8')
@@ -68,21 +69,21 @@ local function panelTexture(parent,r,layer)
     t:SetTexCoord(r[1]/512,r[3]/512,r[2]/1024,r[4]/1024); return t
 end
 function S.CreateContentPanel(parent)
-    local parts=S.CreateHeaderBorder(parent,6,16,12)
+    local parts=S.CreateHeaderBorder(parent,5,12,9)
     local bg=texture(parent,'center','BACKGROUND')
-    bg:SetVertexColor(.24,.235,.23,1);rect(bg,parent,'TOPLEFT',5,-5,'BOTTOMRIGHT',-5,5)
+    bg:SetVertexColor(.24,.235,.23,1);rect(bg,parent,'TOPLEFT',4,-4,'BOTTOMRIGHT',-4,4)
     parts.center=bg;parent.contentSkin=parts;return parts
 end
 function S.CreateInset(parent)
     local line={.24,.23,.19,1}
     -- Keep all four edges inside the frame and above its fill/selection art.
-    -- Two UI pixels remain visible when the addon is scaled down.
+    -- One UI pixel: the compact window is shown at scale 1 by default.
     local edges={{'TOPLEFT','TOPRIGHT',true},{'BOTTOMLEFT','BOTTOMRIGHT',true},{'TOPLEFT','BOTTOMLEFT',false},{'TOPRIGHT','BOTTOMRIGHT',false}}
     local parts={}
     for i,edge in ipairs(edges) do
         local t=parent:CreateTexture(nil,'OVERLAY');t:SetTexture('Interface\\Buttons\\WHITE8X8');t:SetVertexColor(unpack(line))
         rect(t,parent,edge[1],0,0,edge[2],0,0)
-        if edge[3] then t:SetHeight(2) else t:SetWidth(2) end
+        if edge[3] then t:SetHeight(1) else t:SetWidth(1) end
         parts[i]=t
     end
     return parts
@@ -106,7 +107,7 @@ function S.CreateRosterRow(b,columns)
 end
 function S.CreateNineSlicePanel(parent)
     local e=S.theme.borderSize
-    local f=S.CreateHeaderBorder(parent,e,S.theme.cornerSize,20)
+    local f=S.CreateHeaderBorder(parent,e,S.theme.cornerSize,10)
     f.center=texture(parent,'center');f.center:SetVertexColor(.32,.31,.30,1)
     rect(f.center,parent,'TOPLEFT',e,-e,'BOTTOMRIGHT',-e,e)
     parent.skin=f;return f
@@ -178,12 +179,16 @@ function S.CreateSidebarItem(b,id)
     for _,t in ipairs(b.insetSkin or {}) do t:Hide() end; b.insetSkin=nil
     b.bg:SetAlpha(0); b.skinNormal=sidebarRow(b,false); b.skinActive=sidebarRow(b,true)
     local r=sidebarIcons[id]
-    if r then
+    if not r and S.sidebarIconPaths and S.sidebarIconPaths[id] then
+        -- Pages added later use a game icon instead of the custom sidebar art.
+        b.sidebarIcon=b:CreateTexture(nil,'ARTWORK');b.sidebarIcon:SetTexture(S.sidebarIconPaths[id]);b.sidebarIcon:SetTexCoord(.08,.92,.08,.92)
+        b.sidebarIcon:SetSize(S.theme.sidebarIconSize-4,S.theme.sidebarIconSize-4);b.sidebarIcon:SetPoint('LEFT',7,0)
+    elseif r then
         b.sidebarIcon=b:CreateTexture(nil,'ARTWORK');b.sidebarIcon:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\Sidebar'..id..'.tga')
-        local iconSize=id=='Guild' and 72 or S.theme.sidebarIconSize
-        b.sidebarIcon:SetSize(iconSize,iconSize);b.sidebarIcon:SetPoint('LEFT',8+(S.theme.sidebarIconSize-iconSize)/2,0)
+        local iconSize=id=='Guild' and 28 or S.theme.sidebarIconSize
+        b.sidebarIcon:SetSize(iconSize,iconSize);b.sidebarIcon:SetPoint('LEFT',5+(S.theme.sidebarIconSize-iconSize)/2,0)
     end
-    b.caption:ClearAllPoints(); b.caption:SetPoint('LEFT',74,0); b.caption:SetWidth(b:GetWidth()-84); b.caption:SetJustifyH('LEFT')
+    b.caption:ClearAllPoints(); b.caption:SetPoint('LEFT',31,0); b.caption:SetWidth(b:GetWidth()-33); b.caption:SetJustifyH('LEFT')
     S.SetButtonState(b,false,false)
     b:SetScript('OnEnter',function(self) S.SetButtonState(self,self.active,true) end)
     b:SetScript('OnLeave',function(self) S.SetButtonState(self,self.active,false) end)
@@ -191,7 +196,7 @@ function S.CreateSidebarItem(b,id)
         for _,group in ipairs({self.skinNormal,self.skinActive}) do
             sizeSidebarRow(group,w,h)
         end
-        self.caption:SetWidth(math.max(1,w-84))
+        self.caption:SetWidth(math.max(1,w-33))
     end)
     return b
 end
@@ -205,33 +210,33 @@ end
 S.sectionIcons={control='RaidControlIcon',bosses='BossProgressIcon',attendance='AttendanceSnapshotIcon'}
 function S.CreateSection(parent,title,x,y,w,h,label,icon)
     local p=CreateFrame('Frame',nil,parent); p:SetSize(w,h); p:SetPoint('TOPLEFT',x,-y); S.CreateContentPanel(p)
-    local head=CreateFrame('Frame',nil,p); head:SetPoint('TOPLEFT',4,-4); head:SetPoint('TOPRIGHT',-4,-4); head:SetHeight(32)
+    local head=CreateFrame('Frame',nil,p); head:SetPoint('TOPLEFT',4,-4); head:SetPoint('TOPRIGHT',-4,-4); head:SetHeight(22)
     local bg=headerTexture(head,{620,44,890,106});bg:SetAllPoints()
-    local line=solid(head,0,31,w-8,1,{.3,.25,.16,1})
+    local line=solid(head,0,21,w-8,1,{.3,.25,.16,1})
     if icon then
         p.headerIcon=head:CreateTexture(nil,'ARTWORK')
         p.headerIcon:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\'..(S.sectionIcons[icon] or S.sectionIcons.control)..'.tga')
-        p.headerIcon:SetSize(38,38);p.headerIcon:SetPoint('LEFT',6,0)
+        p.headerIcon:SetSize(20,20);p.headerIcon:SetPoint('LEFT',4,0)
     end
-    if title and label then p.title=label(head,title,icon and 50 or 12,4,w-(icon and 62 or 30),icon=='attendance' and 17 or 18,nil,'section') end
+    if title and label then p.title=label(head,title,icon and 28 or 8,2,w-(icon and 36 or 16),12,nil,'section') end
     p.header=head; return p
 end
 function S.CreateBossCheck(parent)
-    local t=panelTexture(parent,{26,450,46,470},'ARTWORK');t:SetSize(16,16);t:SetPoint('LEFT',0,0)
-    local check=panelTexture(parent,{26,338,47,360},'OVERLAY');check:SetSize(16,16);check:SetPoint('LEFT',0,0)
+    local t=panelTexture(parent,{26,450,46,470},'ARTWORK');t:SetSize(12,12);t:SetPoint('LEFT',3,0)
+    local check=panelTexture(parent,{26,338,47,360},'OVERLAY');check:SetSize(12,12);check:SetPoint('LEFT',3,0)
     return t,check
 end
 function S.CreateSidebar(parent,items,button,onSelect)
-    local center=sidebarTexture(parent,{24,0,48,46});rect(center,parent,'TOPLEFT',10,-5,'BOTTOMRIGHT',-10,5)
-    local left=headerTexture(parent,{9,48,40,104},'BORDER');rect(left,parent,'TOPLEFT',0,0,'BOTTOMLEFT',0,0);left:SetWidth(12)
-    local right=headerTexture(parent,{9,48,40,104},'BORDER',false,true);rect(right,parent,'TOPRIGHT',0,0,'BOTTOMRIGHT',0,0);right:SetWidth(12)
-    local available=parent:GetHeight()-160
-    local count=#items; local h=68
-    local scroll=CreateFrame('ScrollFrame',nil,parent); scroll:SetPoint('TOPLEFT',10,-16); scroll:SetPoint('BOTTOMRIGHT',-10,144)
-    local body=CreateFrame('Frame',nil,scroll); body:SetSize(parent:GetWidth()-20,math.max(available,count*h))
+    local center=sidebarTexture(parent,{24,0,48,46});rect(center,parent,'TOPLEFT',6,-3,'BOTTOMRIGHT',-6,3)
+    local left=headerTexture(parent,{9,48,40,104},'BORDER');rect(left,parent,'TOPLEFT',0,0,'BOTTOMLEFT',0,0);left:SetWidth(6)
+    local right=headerTexture(parent,{9,48,40,104},'BORDER',false,true);rect(right,parent,'TOPRIGHT',0,0,'BOTTOMRIGHT',0,0);right:SetWidth(6)
+    local available=parent:GetHeight()-86
+    local count=#items; local h=28
+    local scroll=CreateFrame('ScrollFrame',nil,parent); scroll:SetPoint('TOPLEFT',6,-6); scroll:SetPoint('BOTTOMRIGHT',-6,80)
+    local body=CreateFrame('Frame',nil,scroll); body:SetSize(parent:GetWidth()-12,math.max(available,count*h))
     scroll:SetScrollChild(body); local out={}
     for i,item in ipairs(items) do local id=item.id; out[id]=S.CreateSidebarItem(button(body,item.caption or item.title,0,(i-1)*h,body:GetWidth(),h,function() onSelect(id) end,false,S.theme.sidebarFontSize),id) end
-    scroll:EnableMouseWheel(true); scroll:SetScript('OnMouseWheel',function(self,delta) self:SetVerticalScroll(math.max(0,math.min(math.max(0,body:GetHeight()-available),self:GetVerticalScroll()-delta*36))) end)
+    scroll:EnableMouseWheel(true); scroll:SetScript('OnMouseWheel',function(self,delta) self:SetVerticalScroll(math.max(0,math.min(math.max(0,body:GetHeight()-available),self:GetVerticalScroll()-delta*28))) end)
     return out
 end
 function S.StackSections(parent,spec,builders)

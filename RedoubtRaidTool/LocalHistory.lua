@@ -83,3 +83,4 @@ function L.Reconciled()
     A.db.localHistoryRecovery[A.db.profile]=nil
     s.notesScanned=nil;s.scanAt=nil;A.MainDirectory.observed=nil;A.MainDirectory.observedStore=nil;s.displayView=nil
 end
+L.readOnly='Local history was cleared. Sync with a guild member who has the missing history before making guild changes.'

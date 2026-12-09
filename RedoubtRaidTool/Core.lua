@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='0.8.5'
+A.version='0.9.5'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -16,6 +16,24 @@ A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD
 /rr mains           compare Mains with one online guild member
 /rr historysync     full history sync with online addon users
 /rr historysync status / cancel     show progress / stop your full sync
+/rr discord         prepare a report for Discord: changes since the last report and standings
+/rr discord done    after pasting it into the channel: remember those changes as posted
+/rr checkpoint      compare verified history fingerprints in your group; pending or older clients are not verified
+/rr perf start / stop    measure how long sync work takes per frame; stop prints the results
+
+OFFICER TOOLS (Tools page, /rr tools)
+/rr standby add Name, Name   standby (bench) list; also remove Names / clear / list
+/rr standby pct 50   standby gets 50% of the raid EP; /rr standby auto on|off
+    Automatic: with attendance and every boss kill, as manual EP entries "Standby: ...".
+    Mains in the raid are skipped. The list is cleared when the raid ends.
+/rr standby award 5 Reason   award EP to the whole standby list now
+/rr ready           readiness check (durability, bag space, consumables; needs 0.9.4+)
+/rr ready announce  post the problems to raid chat
+/rr trade           loot in your bags with its remaining trade time (warnings at 30/15/5 min)
+/rr deaths          deaths during recent boss kills (pre-checked in Boss Kill)
+/rr stats [days]    season statistics; /rr audit [days] manual EP/GP changes
+/rr inv on|off      whisper "inv" for an invite; /rr inv keyword X; /rr inv guild on|off
+/rr inv raiders     invite online guild members with a main rank; /rr inv Name, Name
 
 /rr Main +20 ep Reason
 /rr Main -10 gp Correction reason
@@ -167,6 +185,20 @@ function A.Command(raw)
         A.Print(A.HistorySync.run and A.SyncDebug.Brief(A.HistorySync.run) or A.HistorySync.last or 'No history sync running.');return true,true
     elseif cmd=='historysync' and rest=='cancel' then
         A.Print(A.HistorySync.StopFull('cancelled locally'));return true,true
+    elseif cmd=='checkpoint' then
+        A.Print(A.Gossip.Checkpoint());return true,true
+    elseif cmd=='perf' then
+        for line in A.Perf.Command(rest):gmatch('[^\n]+') do A.Print(line) end
+        return true,true
+    elseif cmd=='discord' then
+        if rest=='done' then A.UI.DiscordDone() else A.UI.ShowDiscord(rest=='all') end
+        return true,true
+    elseif A.OfficerTools and A.OfficerTools.commands[cmd]
+        -- "/rr Main +5 ep reason" and "/rr Main wiped" keep priority for Mains with these names.
+        and not raw:match('^%s*.-%s+[+-]%d+%.?%d*%s+%a+%s+.-%s*$') and not raw:lower():match('%s+wiped%s*$') then
+        local ok,err=pcall(A.OfficerTools.Command,cmd,rest)
+        if not ok then A.Print(err) end
+        return true,true
     end
     local handlesOwnConfirmation=false
     local ok=A.Safe(function()
@@ -255,6 +287,9 @@ frame:SetScript('OnEvent',function(_,event,name,success)
         if A.Sync then A.Sync.Init() end
         if A.Drops then A.Drops.Init() end
         if A.Group then A.Group.Init() end
+        for _,m in ipairs({A.TradeWindow,A.Deaths,A.Readiness,A.Invites}) do
+            local ok,e=pcall(m.Init);if not ok then A.Print(e) end
+        end
         frame:RegisterEvent('GROUP_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_ENTERING_WORLD');pcall(frame.RegisterEvent,frame,'PARTY_LEADER_CHANGED')
         frame:RegisterEvent('GUILD_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_GUILD_UPDATE');frame:RegisterEvent('GET_ITEM_INFO_RECEIVED')
         frame:UnregisterEvent('ADDON_LOADED')

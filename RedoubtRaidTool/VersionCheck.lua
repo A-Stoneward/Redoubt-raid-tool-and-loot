@@ -12,7 +12,7 @@ local function newer(x,y)
 end
 function V.Reset(scope)
     if V.scope==scope and V.seen then return end
-    V.scope=scope;V.seen={};V.peers={};V.sessions={};V.challenge=nil;V.refresh=nil;V.refreshAt=nil;V.best=A.version;V.announced=nil;V.capSent=nil;V.repaint=nil;V.replied={} end
+    V.scope=scope;V.seen={};V.peers={};V.sessions={};V.heard={};V.challenge=nil;V.refresh=nil;V.refreshAt=nil;V.best=A.version;V.announced=nil;V.capSent=nil;V.repaint=nil;V.replied={} end
 -- The J8 + season message prefix identifies this wire protocol. Display state
 -- is last seen; history eligibility requires a report from the current session.
 function V.Peer(name)
@@ -31,18 +31,30 @@ end
 function V.Blocks(name)
     local p=V.Peer(name);return p and not newer('0.8.0',p.version)
 end
+function V.VerifiedCheckpoint(name)
+    local p=V.Peer(name);return p and not newer('0.9.5',p.version)
+end
 function V.Scoped(name)
     local p=V.Peer(name);return p and not newer('0.8.1',p.version)
 end
+-- Compact wire formats exist in the other branch's 0.8.4 and 0.8.5 and in ours
+-- from 0.9.1 on. 0.8.3 and 0.9.0 were released twice with different protocols
+-- (compact vs. background sync), so they only get the legacy formats.
+local function compactVersion(v)
+    return v=='0.8.4' or v=='0.8.5' or (parts(v) and not newer('0.9.1',v))
+end
+V.CompactVersion=compactVersion
 function V.Compact(name)
-    local p=V.Peer(name);return p and not newer('0.8.3',p.version)
+    local p=V.Peer(name);return p and compactVersion(p.version) or false
+end
+-- Section transfers and bulk batches (b85): the other branch's 0.8.5, and ours from 0.9.3.
+local function events85Version(v)
+    return v=='0.8.5' or (parts(v) and not newer('0.9.3',v))
 end
 function V.Events85(name)
-    local p=V.Peer(name);return p and not newer('0.8.5',p.version)
+    local p=V.Peer(name);return p and events85Version(p.version) or false
 end
-function V.Events84(name)
-    local p=V.Peer(name);return p and not newer('0.8.4',p.version)
-end
+V.Events84=V.Compact
 -- Use the legacy broadcast in a mixed guild. A subsequently discovered older
 -- client can still request these same v3 records using its regular history sync.
 function V.Live84()
@@ -76,10 +88,20 @@ function V.Discovery(peer,run)
     if V.sessions[k]~=session then V.peers[k]=nil end
     V.sessions[k]=session
 end
+-- The client's guild roster only changes after a server request, so a member
+-- who logged in since the last reply is still listed offline. An addon message
+-- that just arrived is better evidence of presence than that cache.
+local heardGrace=120
+local function clock()return GetTime and GetTime() or (A.Sync and A.Sync.clock) or 0 end
+function V.Heard(name)
+    local k=C.RosterNameKey(name);if k and V.heard then V.heard[k]=clock() end
+end
 function V.Roster(rows)
     if not V.peers then return end
+    local t=clock()
     for _,r in ipairs(rows) do if r.online==false then
-        local k=C.RosterNameKey(r.name);if k then V.peers[k]=nil;V.sessions[k]=nil end
+        local k=C.RosterNameKey(r.name)
+        if k and not (V.heard[k] and t-V.heard[k]<heardGrace) then V.peers[k]=nil;V.sessions[k]=nil;V.heard[k]=nil end
     end end
 end
 function V.Query(raw,token)
