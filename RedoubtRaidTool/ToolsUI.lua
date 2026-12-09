@@ -57,17 +57,21 @@ function T.ShowStats(days) T.statsDays=days;T.discord=nil;T.Select('stats') end
 function T.ShowAudit(days) T.auditDays=days;T.Select('audit') end
 function T.Build(f,L,U)
     local W=U.W;T.W=W;local S=A.Skin
-    local width=L.width-L.contentX-8;local height=L.contentHeight
+    local width=L.width-L.contentX-22;local height=L.contentHeight
     local page=S.CreateSection(f,'Officer Tools',L.contentX,L.contentY,width,height,W.label);T.page=page
+    -- Keep tool controls together in their own coordinate space under the full-size heading.
+    local scale=1.65
+    local body=CreateFrame('Frame',nil,page);body:SetScale(scale);body:SetPoint('TOPLEFT')
+    width=width/scale;height=height/scale;body:SetSize(width,height)
     T.tabs={};T.panels={}
     local tw=math.floor((width-12-(#TABS-1)*4)/#TABS)
     for i,t in ipairs(TABS) do
-        T.tabs[t[1]]=W.button(page,t[2],6+(i-1)*(tw+4),28,tw,22,function() T.discord=nil;T.Select(t[1]) end,false,11)
-        local p=CreateFrame('Frame',nil,page);p:SetPoint('TOPLEFT',0,-56);p:SetSize(width,height-56);p:Hide();T.panels[t[1]]=p
+        T.tabs[t[1]]=W.button(body,t[2],6+(i-1)*(tw+4),28,tw,22,function() T.discord=nil;T.Select(t[1]) end,false,11)
+        local p=CreateFrame('Frame',nil,body);p:SetPoint('TOPLEFT',0,-56);p:SetSize(width,height-56);p:Hide();T.panels[t[1]]=p
     end
     -- One shared, copyable output box; each panel only holds its controls.
     local controls=56 -- height of the controls area inside each panel
-    T.output=W.scrollText(page,6,56+controls,width-12,height-56-controls-6)
+    T.output=W.scrollText(body,6,56+controls,width-12,height-56-controls-6)
     T.output:SetMaxLetters(0)
     -- Tables are aligned with spaces, which needs a monospaced font (Source Code Pro, OFL).
     if not T.output:SetFont('Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\SourceCodePro-Regular.ttf',11,'') then

@@ -231,8 +231,19 @@ end
 -- incomplete (an open receipt) is included only while the result stays a
 -- valid state; otherwise it is held back until its predecessors arrive.
 -- The outcome depends only on the set of stored records, never on arrival order.
+-- WoW Lua cannot yield through pcall. resume protects each slice while
+-- allowing the replay to retain its local state between frame budgets.
+local function tryProject(entries,step)
+    if not step then return pcall(J.Project,entries) end
+    local worker=coroutine.create(function() return J.Project(entries,nil,step) end)
+    while true do
+        local ok,result=coroutine.resume(worker)
+        if not ok or coroutine.status(worker)=='dead' then return ok,result end
+        coroutine.yield()
+    end
+end
 local function projectAll(entries,extra,step)
-    local ok,state=pcall(J.Project,entries,nil,step)
+    local ok,state=tryProject(entries,step)
     if ok then S.held=nil;return state end
     local open={};local receipts=S.store.openReceipts or {}
     for id in pairs(receipts) do local e=entries[id];if e then open[#open+1]=e end end
@@ -242,11 +253,11 @@ local function projectAll(entries,extra,step)
     local set,held={},{}
     for id,e in pairs(entries) do set[id]=e end
     for _,e in ipairs(open) do set[e.id]=nil end
-    local fine,good=pcall(J.Project,set,nil,step)
+    local fine,good=tryProject(set,step)
     if not fine then error(state,0) end -- the complete part itself is invalid: unchanged behaviour
     for i,e in ipairs(open) do
         if i<=12 then
-            set[e.id]=e;local valid,s=pcall(J.Project,set,nil,step)
+            set[e.id]=e;local valid,s=tryProject(set,step)
             if valid then good=s else set[e.id]=nil;held[e.id]=true end
         else held[e.id]=true end
     end
@@ -1363,7 +1374,7 @@ function S.HistoryStatus()
     local gaps=0;for _ in pairs(missingParents()) do gaps=gaps+1 end
     local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: sync with a member who has the missing records.' or ''
     local status=H.run and (' | '..A.SyncDebug.Brief(H.run)) or (H.last and (' | '..H.last) or '')
-    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
+    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.projectError and S.projectError.epoch==A.FullHistory.epoch and (' | last replay error: '..S.projectError.reason) or '')..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
 function S.RefreshHistory()
 
@@ -1442,7 +1453,7 @@ function S.StepProjection(stop)
     if j.store~=S.store or j.db~=S.d or j.epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then S.projectJob=nil;S.rebuildAt=now()+.35;return end
     j.stop=stop;local ok,why=coroutine.resume(j.co)
     if not ok or coroutine.status(j.co)=='dead' then S.projectJob=nil end
-    if not ok then S.projectError={epoch=j.epoch};report(why) end
+    if not ok then S.projectError={epoch=j.epoch,reason=tostring(why):sub(1,240)};report(why) end
 end
 io.verify=verifyJob
 io.missing=missingParents;io.digest=digest;io.raw=raw;io.packet=packet;io.entry=entry;io.member=member

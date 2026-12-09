@@ -462,7 +462,6 @@ function M.ActivityHistory(d)
     for i=#d.ledger,1,-1 do
         local e=d.ledger[i]
         if (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) and not e.decay then rows[#rows+1]={kind='points',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]}
-        elseif e.kind=='attendance' then rows[#rows+1]={kind='attendance',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]}
         elseif e.kind=='decay' then rows[#rows+1]={kind='decay',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]} end
         if e.kind=='points' and e.currency=='ep' and d.players[e.main] then
             epAfter[e.main]=e.before or ((epAfter[e.main] or d.players[e.main].ep)-e.delta)

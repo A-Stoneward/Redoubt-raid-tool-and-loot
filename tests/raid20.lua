@@ -111,8 +111,19 @@ if faults then local e=a.Model.MainPoints(d,main[1],'ep',1,'Earlier change',name
 local rows={};for i=1,20 do rows[i]={character=names[i],present=i~=20} end
 local attendance=a.Model.Attendance(d,rows,names[1],clock());a.Sync.Commit(d);assert(attendance.awardedMains==18)
 if faults then local tag=job(a,attendance.id);blocked[tag]={who=22,n=2} end
-wait('attendance + history',function()return all(function(c,i)local db=c.Data();return (mixed and i==23 or history(c,attendance.id)==1) and db.players[main[2]].ep==10 and db.players[main[20]].ep==0 and (i==1 or mixed and i==23 or some(c.msgs,'On-time Attendance confirmed.')) end)end)
+wait('attendance + history',function()return all(function(c,i)local db=c.Data();return (mixed and i==23 or history(c,attendance.id)==0) and db.players[main[2]].ep==10 and db.players[main[20]].ep==0 and (i==1 or mixed and i==23 or some(c.msgs,'On-time Attendance confirmed.')) end)end)
+for i,c in ipairs(chars) do
+ if not (mixed and i==23) then
+  local shown,n={},0
+  for _,row in ipairs(c.Model.ActivityHistory(c.Data())) do local e=row.event
+   assert(not (e.id==attendance.id and row.kind=='attendance'),'unexpected attendance summary')
+   if e.attendance==attendance.id then assert(e.currency=='ep' and e.delta==10 and not shown[e.main]);shown[e.main]=true;n=n+1 end
+  end
+  assert(n==18 and c.Data().raids[rid].attendance,'18 awards and internal confirmation must survive')
+ end
+end
 for _,c in ipairs(chars) do for j=1,23 do local p=c.Data().players[main[j]];local expected=(j<20 and 10 or 0)+(faults and j==1 and c~=chars[23] and 1 or 0);assert((p and p.ep or 0)==expected,'attendance total '..j) end end
+if arg[1]=='ui96' then assert(loadfile('tests/ui96.lua'))()(a,rid);return end
 if faults then assert(not chars[23].Sync.store.entries[missing]);for _,v in pairs(blocked) do assert(v.hit) end end
 local assess={};for i=1,20 do assess[i]={character=names[i],bossKill=i~=20,topDamage=i==2} end
 a.BossChat.Confirm(d,'General Drakkisath',names[1],clock(),assess);a.Sync.Commit(d)
@@ -192,6 +203,27 @@ if wipe then
 
 end
 
+if arg[1]=='replay96' then
+ -- A WoW protected C call is non-yieldable. Enforce that rule on the simulator's
+ -- otherwise yieldable pcall and force replay to span many frame budgets.
+ local c=chars[23];local S,H,E=c.Sync,c.HistorySync,c.env
+ local before=c.FullHistory.ReadyRoot();local gp=c.Data().players[main[2]].gp
+ assert(before and gp>50)
+ local protected=E.pcall
+ E.pcall=function(f,...)
+  if f~=c.Journal.Project then return protected(f,...) end
+  local args=table.pack(...);local outcome
+  table.sort({1,2},function() outcome=table.pack(protected(f,table.unpack(args,1,args.n)));return false end)
+  return table.unpack(outcome,1,outcome.n)
+ end
+ local cpu=0;H.CPU=function()cpu=cpu+1;return cpu end
+ S.store.needsProjection=true;S.FullRebuild();assert(S.projectJob)
+ local frames=0
+ repeat S.StepProjection(cpu+3);frames=frames+1;assert(frames<100000) until not S.projectJob
+ assert(frames>1 and not S.projectError and not S.store.needsProjection)
+ assert(c.Data().players[main[2]].gp==gp and c.FullHistory.ReadyRoot()==before)
+ print('PASS: replay yields safely across '..frames..' slices; totals and fingerprint unchanged')
+end
 if arg[1]=='archives' or arg[1]=='login85' or arg[1]=='diverged' or arg[1]=='both' or arg[1]=='pullonly' or arg[1]=='repair85' or arg[1]=='archloss' then
  -- New session, one officer holding a complete closed raid and one returning
  -- guild observer. The latter is not in the raid and has no current roster.

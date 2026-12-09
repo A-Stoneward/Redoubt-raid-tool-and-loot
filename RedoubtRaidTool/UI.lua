@@ -1,18 +1,18 @@
 local _,A=...
-local U={view='Raid',offset=0,historyOffset=0,bossOffset=0,sort='prio',descending=true,pageSize=18}; A.UI=U
+local U={view='Raid',offset=0,historyOffset=0,bossOffset=0,sort='prio',descending=true,pageSize=15}; A.UI=U
 local viewNames={}
 for _,entry in ipairs(A.Skin.layout.navigation) do viewNames[entry.id]=entry.title end
 local S=A.Skin; local L=S.layout
 local WINDOW_HEIGHT=L.height
 local WINDOW_WIDTH=L.width
-local HISTORY_ROWS=19
-local HISTORY_ROW_HEIGHT=20
-local BOSS_PAGE_SIZE=13
-local BOSS_MATRIX_ROW_HEIGHT=20
-local BOSS_MATRIX_VISIBLE_ROWS=18
+local HISTORY_ROWS=18
+local HISTORY_ROW_HEIGHT=34
+local BOSS_PAGE_SIZE=10
+local BOSS_MATRIX_ROW_HEIGHT=28
+local BOSS_MATRIX_VISIBLE_ROWS=20
 local BOSS_MATRIX_VIEW_HEIGHT=BOSS_MATRIX_ROW_HEIGHT*BOSS_MATRIX_VISIBLE_ROWS
-local PAGE_WIDTH=WINDOW_WIDTH-L.contentX-8
-local commandLayout=L.commandBar or {inset=8,bottom=8,height=24}
+local PAGE_WIDTH=WINDOW_WIDTH-L.contentX-22
+local commandLayout=L.commandBar or {inset=18,bottom=20,height=36}
 local COMMAND_X,COMMAND_WIDTH=commandLayout.inset,WINDOW_WIDTH-commandLayout.inset*2
 local COMMAND_Y=WINDOW_HEIGHT-commandLayout.bottom-commandLayout.height
 local C={bg={.035,.039,.049,1},panel={.065,.071,.086,1},row={.08,.087,.102,1},line={.16,.17,.19,1},red={.60,.15,.17,1},gold={216/255,189/255,131/255,1},text={231/255,225/255,215/255,1},muted={206/255,198/255,186/255,1}}
@@ -21,9 +21,9 @@ local FONT_TITLE='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-SemiB
 local FONT_SECTION='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-Medium.ttf'
 local function typography(f,size,role)
     local face=(role=='title' and FONT_TITLE) or (role=='section' and FONT_SECTION) or FONT
-    local flags=role=='helper' and '' or 'OUTLINE'
+    local flags=role=='title' and 'THICKOUTLINE' or (role=='helper' and '' or 'OUTLINE')
     if not f:SetFont(face,size,flags) then f:SetFont(FONT,size,flags) end
-    f:SetShadowColor(0,0,0,.9); f:SetShadowOffset(1,-1)
+    f:SetShadowColor(0,0,0,.9); f:SetShadowOffset(role=='title' and 2 or 1,role=='title' and -2 or -1)
 end
 local function fill(parent,c)
     local t=parent:CreateTexture(nil,'BACKGROUND'); t:SetAllPoints()
@@ -33,22 +33,21 @@ local function box(parent,x,y,w,h,color)
     local f=CreateFrame('Frame',nil,parent); f:SetSize(w,h); f:SetPoint('TOPLEFT',x,-y); f.bg=fill(f,color or C.panel); if not color or color==C.panel then f.bg:SetAlpha(0); S.CreateContentPanel(f) end; return f
 end
 local function label(parent,text,x,y,w,size,color,role)
-    local f=parent:CreateFontString(nil,'OVERLAY'); size=size or 12
+    local f=parent:CreateFontString(nil,'OVERLAY'); size=size or 14
     typography(f,size,role or (color==C.muted and 'helper' or 'body'))
-    f:SetPoint('TOPLEFT',x,-y); f:SetWidth(w); f:SetHeight(size+6); f:SetJustifyH('LEFT'); f:SetWordWrap(false)
+    f:SetPoint('TOPLEFT',x,-y); f:SetWidth(w); f:SetHeight((size or 12)+8); f:SetJustifyH('LEFT'); f:SetWordWrap(false)
     f:SetTextColor(unpack(color or (role=='section' and C.gold or C.text))); f:SetText(text or ''); return f
 end
 local function button(parent,text,x,y,w,h,fn,accent,size)
-    h=h or 22
-    local b=CreateFrame('Button',nil,parent); b:SetSize(w,h); b:SetPoint('TOPLEFT',x,-y)
+    local b=CreateFrame('Button',nil,parent); b:SetSize(w,h or 30); b:SetPoint('TOPLEFT',x,-y)
     b.base=accent and C.red or C.row; b.bg=fill(b,b.base)
-    local inset=w<50 and 2 or 6
-    size=size or 12
-    b.caption=label(b,text,inset,(h-size-6)/2,w-inset*2,size,{240/255,233/255,223/255,1})
+    local inset=w<50 and 2 or 10
+    size=size or 16
+    b.caption=label(b,text,inset,((h or 30)-size-8)/2,w-inset*2,size,{240/255,233/255,223/255,1})
     b.caption:SetJustifyH('CENTER'); b:SetScript('OnClick',fn)
     b:SetScript('OnEnter',function(self) self.bg:SetVertexColor(.26,.18,.19,1) end)
     b:SetScript('OnLeave',function(self) self.bg:SetVertexColor(unpack(self.active and C.red or self.base)) end)
-    if h>=18 then S.CreateTab(b) end
+    if (h or 30)>=24 then S.CreateTab(b) end
     return b
 end
 -- Slice the supplied art: borders, icons and live text scale independently.
@@ -68,15 +67,15 @@ local actionEdges={
     [8]={4,110,1797,210},
     [9]={1707,217,1807,317},
 }
-local function imageButton(parent,asset,title,x,y,w,fn)
-    local b=CreateFrame('Button',nil,parent); b:SetSize(w,26); b:SetPoint('TOPLEFT',x,-y)
+local function imageButton(parent,asset,title,y,fn)
+    local b=CreateFrame('Button',nil,parent); b:SetSize(L.utilityWidth-28,50); b:SetPoint('TOPLEFT',14,-y)
     local source=actionArt[asset];local path='Interface\\AddOns\\RedoubtRaidTool\\Media\\ActionAtlas.tga'
     local function piece(r,layer)
         local t=b:CreateTexture(nil,layer or 'BORDER');t:SetTexture(path)
         t:SetTexCoord(r[1]/2048,r[3]/2048,r[2]/1024,r[4]/1024);t:SetVertexColor(1,1,1,1);return t
     end
     local borderTint=({StartRaid={.32,.85,.30,1},BreakTime={1,.68,.20,1},RaidMonitor={.22,.60,1,1},EndRaid={.82,.87,.94,1}})[asset]
-    local edge=4;local h=b:GetHeight()
+    local edge=8;local w,h=b:GetWidth(),b:GetHeight()
     b.art=piece(source.blank,'BACKGROUND');b.art:SetAllPoints()
     b.border={}
     local dx={0,edge,w-edge,w};local dy={0,edge,h-edge,h}
@@ -87,28 +86,25 @@ local function imageButton(parent,asset,title,x,y,w,fn)
         t:SetPoint('TOPLEFT',dx[col],-dy[row]);t:SetSize(dx[col+1]-dx[col],dy[row+1]-dy[row])
         b.border[#b.border+1]=t
     end end end
-    local r=source.icon;local iw,ih=r[3]-r[1],r[4]-r[2];local scale=16/math.max(iw,ih)
-    b.icon=piece(r,'ARTWORK');b.icon:SetSize(iw*scale,ih*scale);b.icon:SetPoint('CENTER',b,'LEFT',16,0)
+    local r=source.icon;local iw,ih=r[3]-r[1],r[4]-r[2];local scale=32/math.max(iw,ih)
+    b.icon=piece(r,'ARTWORK');b.icon:SetSize(iw*scale,ih*scale);b.icon:SetPoint('CENTER',b,'LEFT',34,0)
     if asset=='RaidMonitor' then b.icon:SetDesaturated(true);b.icon:SetVertexColor(.26,.68,1,1) end
-    b.caption=label(b,title,29,4,w-34,12,C.text);b.caption:SetJustifyH('LEFT');b.actionTitle=title
+    b.caption=label(b,title,62,11,w-80,20,C.text);b.caption:SetJustifyH('LEFT');b.actionTitle=title
     -- Fine inner bevel and restrained hover/press feedback, shared by all actions.
     b.innerLight=b:CreateTexture(nil,'ARTWORK');b.innerLight:SetTexture('Interface\\Buttons\\WHITE8X8')
-    b.innerLight:SetPoint('TOPLEFT',5,-4);b.innerLight:SetSize(w-10,1);b.innerLight:SetVertexColor(unpack(borderTint));b.innerLight:SetAlpha(.35)
+    b.innerLight:SetPoint('TOPLEFT',10,-9);b.innerLight:SetSize(w-20,1);b.innerLight:SetVertexColor(unpack(borderTint));b.innerLight:SetAlpha(.35)
     b.innerShadow=b:CreateTexture(nil,'ARTWORK');b.innerShadow:SetTexture('Interface\\Buttons\\WHITE8X8')
-    b.innerShadow:SetPoint('BOTTOMLEFT',5,4);b.innerShadow:SetSize(w-10,1);b.innerShadow:SetVertexColor(0,0,0,.55)
+    b.innerShadow:SetPoint('BOTTOMLEFT',10,9);b.innerShadow:SetSize(w-20,1);b.innerShadow:SetVertexColor(0,0,0,.55)
     b.highlight=b:CreateTexture(nil,'ARTWORK');b.highlight:SetTexture('Interface\\Buttons\\WHITE8X8')
-    b.highlight:SetPoint('TOPLEFT',4,-4);b.highlight:SetPoint('BOTTOMRIGHT',-4,4)
+    b.highlight:SetPoint('TOPLEFT',9,-10);b.highlight:SetPoint('BOTTOMRIGHT',-9,10)
     b.highlight:SetVertexColor(borderTint[1],borderTint[2],borderTint[3],.10);b.highlight:Hide()
     local function release(self)
         self.art:SetVertexColor(1,1,1,1)
-        self.caption:ClearAllPoints();self.caption:SetPoint('TOPLEFT',29,-4)
+        self.caption:ClearAllPoints();self.caption:SetPoint('TOPLEFT',62,-11)
     end
-    b:SetScript('OnEnter',function(self)
-        self.highlight:Show();self.caption:SetTextColor(1,.96,.86,1)
-        if self.tip then GameTooltip:SetOwner(self,'ANCHOR_TOP');GameTooltip:SetText(self.tip);GameTooltip:Show() end
-    end)
-    b:SetScript('OnLeave',function(self) self.highlight:Hide();self.caption:SetTextColor(unpack(C.text));release(self);if self.tip then GameTooltip:Hide() end end)
-    b:SetScript('OnMouseDown',function(self) self.art:SetVertexColor(.7,.7,.7,1);self.caption:ClearAllPoints();self.caption:SetPoint('TOPLEFT',30,-5) end)
+    b:SetScript('OnEnter',function(self) self.highlight:Show();self.caption:SetTextColor(1,.96,.86,1) end)
+    b:SetScript('OnLeave',function(self) self.highlight:Hide();self.caption:SetTextColor(unpack(C.text));release(self) end)
+    b:SetScript('OnMouseDown',function(self) self.art:SetVertexColor(.7,.7,.7,1);self.caption:ClearAllPoints();self.caption:SetPoint('TOPLEFT',63,-12) end)
     b:SetScript('OnMouseUp',release)
     b:SetScript('OnHide',function(self) self.highlight:Hide();self.caption:SetTextColor(unpack(C.text));release(self) end)
     b:SetScript('OnClick',fn)
@@ -118,19 +114,19 @@ local function enabled(b,on)
     if on then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(.35) end
 end
 local function input(parent,x,y,w,h,value,multi)
-    local p=box(parent,x,y,w,h or 22,{.035,.039,.05,1})
+    local p=box(parent,x,y,w,h or 30,{.035,.039,.05,1})
     S.CreateInset(p)
-    local e=CreateFrame('EditBox',nil,p); e:SetPoint('TOPLEFT',6,-2); e:SetPoint('BOTTOMRIGHT',-6,2)
-    typography(e,(h or 22)<20 and 11 or 12,'body'); e:SetAutoFocus(false); e:SetMaxLetters(200); e:SetMultiLine(multi or false)
+    local e=CreateFrame('EditBox',nil,p); e:SetPoint('TOPLEFT',8,-5); e:SetPoint('BOTTOMRIGHT',-8,5)
+    typography(e,14,'body'); e:SetAutoFocus(false); e:SetMaxLetters(200); e:SetMultiLine(multi or false)
     e:SetText(value or ''); e:SetScript('OnEscapePressed',function(self) self:ClearFocus() end)
     e:SetScript('OnEnterPressed',function(self) self:ClearFocus() end)
     return e,p
 end
 local function scrollText(parent,x,y,w,h)
     local p=box(parent,x,y,w,h,C.panel)
-    local s=CreateFrame('ScrollFrame',nil,p,'UIPanelScrollFrameTemplate'); s:SetPoint('TOPLEFT',8,-8); s:SetPoint('BOTTOMRIGHT',-28,8)
-    local e=CreateFrame('EditBox',nil,s); e:SetMultiLine(true); e:SetAutoFocus(false); typography(e,12,'body')
-    e:SetWidth(w-42); e:SetHeight(h-16); e:SetMaxLetters(0); e:SetScript('OnEscapePressed',function(self) self:ClearFocus() end)
+    local s=CreateFrame('ScrollFrame',nil,p,'UIPanelScrollFrameTemplate'); s:SetPoint('TOPLEFT',12,-12); s:SetPoint('BOTTOMRIGHT',-30,12)
+    local e=CreateFrame('EditBox',nil,s); e:SetMultiLine(true); e:SetAutoFocus(false); typography(e,14,'body')
+    e:SetWidth(w-50); e:SetHeight(h-24); e:SetMaxLetters(0); e:SetScript('OnEscapePressed',function(self) self:ClearFocus() end)
     e:SetScript('OnTextChanged',function(self) s:UpdateScrollChildRect() end)
     e:SetScript('OnCursorChanged',function(_,_,cy,_,ch)
         local top=s:GetVerticalScroll(); local pos=-cy
@@ -147,11 +143,6 @@ local function dateText(t) return date and date('%d.%m. %H:%M',t or 0) or tostri
 local function currentRaid() local d=A.Data(); if A.Group and A.Group.Detached and A.Group.Detached(d) then return end;return d.raids[d.activeRaid or d.lastRaid] end
 local function dataCall(fn)
     return A.Safe(function() fn(A.Data(),A.Compat.Actor(),A.Compat.Now()) end)
-end
--- Sizes and positions saved for the old 1664 x 1000 window do not fit the compact layout.
-local function compactLayout()
-    local ui=A.db.ui
-    if ui.layout~=2 then ui.layout=2;ui.scale=1;ui.position=nil;ui.monitorScale=nil end
 end
 function U.Status(s)
     A.Print(s)
@@ -170,10 +161,10 @@ local FLAT='Interface\\Buttons\\WHITE8X8'
 --   elvui:   flat bars with one-pixel borders on a translucent panel
 --   forever: the client's own art - skill-bar frame, unit-frame fill, power colour and fonts
 local monitorStyles={
-    redoubt={label='Redoubt',width=204,pad=2,header=18,row=16,spacing=0,section=8,bottom=10,
-        icon=12,nameWidth=72,barHeight=12,
-        titleFont=FONT_SECTION,titleSize=11,titleColor=C.gold,summaryColor=C.gold,
-        font=FONT,size=10,flags='OUTLINE',barTexture=MANA_ART,mana={1,1,1,1},ready={.35,.9,.48,1}},
+    redoubt={label='Redoubt',width=320,pad=4,header=26,row=22,spacing=0,section=14,bottom=14,
+        icon=18,nameWidth=120,barHeight=18,
+        titleFont=FONT_SECTION,titleSize=16,titleColor=C.gold,summaryColor=C.gold,
+        font=FONT,size=12,flags='OUTLINE',barTexture=MANA_ART,mana={1,1,1,1},ready={.35,.9,.48,1}},
     elvui={label='ElvUI',width=176,pad=4,header=16,row=16,spacing=1,section=5,bottom=12,inBar=true,
         border={0,0,0,1},barBg={.1,.1,.1,1},panel={.06,.06,.06,.8},panelBorder={0,0,0,1},
         titleSize=10,titleColor={.09,.52,.82,1},summaryColor={1,1,1,1},
@@ -369,7 +360,6 @@ function U.ResizeMonitorAtCursor()
     A.db.ui.monitorScale=scale;saveMonitorPosition()
 end
 function U.CreateMonitor()
-    compactLayout()
     local f=CreateFrame('Frame','RedoubtRaidToolMonitor',UIParent);U.monitorFrame=f
     f:SetSize(204,62);f:SetFrameStrata('BACKGROUND');f:SetFrameLevel(1);f:SetToplevel(false)
     f:SetClampedToScreen(true);f:EnableMouse(false);f:SetMovable(true)
@@ -458,8 +448,8 @@ function U.CreateMinimapButton()
     b:SetScript('OnLeave',function() GameTooltip:Hide() end)
 end
 local function fitScale(requested)
-    local fit=math.min((UIParent:GetWidth()-24)/WINDOW_WIDTH,(UIParent:GetHeight()-24)/WINDOW_HEIGHT,2)
-    return math.max(.6,math.min(requested,fit))
+    local fit=math.min((UIParent:GetWidth()-24)/WINDOW_WIDTH,(UIParent:GetHeight()-24)/WINDOW_HEIGHT,1.4)
+    return math.max(.4,math.min(requested,fit))
 end
 function U.StopResize()
     U.resizeState=nil
@@ -483,7 +473,7 @@ function U.BeginResize()
 end
 function U.CreateResizeGrip()
     local b=CreateFrame('Button',nil,U.frame);U.resizeGrip=b
-    b:SetSize(16,16);b:SetPoint('BOTTOMRIGHT',-3,3);b:SetFrameLevel(U.frame:GetFrameLevel()+5)
+    b:SetSize(24,24);b:SetPoint('BOTTOMRIGHT',-4,4);b:SetFrameLevel(U.frame:GetFrameLevel()+5)
     b.art=b:CreateTexture(nil,'ARTWORK');b.art:SetAllPoints()
     b.art:SetTexture('Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up')
     b:RegisterForDrag('LeftButton');b:SetScript('OnDragStart',U.BeginResize)
@@ -523,17 +513,17 @@ function U.ToggleCommandHistory()
         local overlay=CreateFrame('Button',nil,U.frame); U.commandPopup=overlay
         overlay:SetAllPoints(); overlay:SetFrameLevel(U.frame:GetFrameLevel()+45)
         overlay:SetScript('OnClick',function() overlay:Hide() end)
-        local p=box(overlay,COMMAND_X,COMMAND_Y-28,COMMAND_WIDTH,24,C.panel); overlay.panel=p; p:EnableMouse(true)
+        local p=box(overlay,COMMAND_X,COMMAND_Y-34,COMMAND_WIDTH,30,C.panel); overlay.panel=p; p:EnableMouse(true)
         overlay.rows={}
-        overlay.empty=label(p,'No recent commands.',8,4,COMMAND_WIDTH-16,10,C.muted)
+        overlay.empty=label(p,'No recent commands.',12,7,COMMAND_WIDTH-24,12,C.muted)
         for i=1,10 do
-            local b=button(p,'',4,4+(i-1)*20,COMMAND_WIDTH-8,18,function(self)
+            local b=button(p,'',6,6+(i-1)*28,COMMAND_WIDTH-12,26,function(self)
                 U.commandEdit:SetText(self.command); overlay:Hide(); U.commandEdit:SetFocus()
-            end,false,11)
+            end,false,12)
             b.caption:SetJustifyH('LEFT'); overlay.rows[i]=b
         end
     end
-    local p=U.commandPopup; local history=U.commandHistory or {}; local h=math.max(1,#history)*20+8
+    local p=U.commandPopup; local history=U.commandHistory or {}; local h=math.max(1,#history)*28+12
     p.panel:ClearAllPoints(); p.panel:SetPoint('TOPLEFT',COMMAND_X,-(COMMAND_Y-4-h)); p.panel:SetHeight(h)
     p.empty:SetShown(#history==0)
     for i,b in ipairs(p.rows) do b.command=history[i]; b.caption:SetText(history[i] or ''); b:SetShown(history[i]~=nil) end
@@ -541,18 +531,18 @@ function U.ToggleCommandHistory()
 end
 function U.BuildCommandBar(parent)
     local p=box(parent,COMMAND_X,COMMAND_Y,COMMAND_WIDTH,commandLayout.height,C.panel); U.bottom=p
-    local edit,inset=input(p,3,3,COMMAND_WIDTH-92,18,'')
+    local edit,inset=input(p,6,5,COMMAND_WIDTH-132,26,'')
     U.commandEdit=edit; edit:SetMaxLetters(500)
-    edit:ClearAllPoints(); edit:SetPoint('TOPLEFT',18,-2); edit:SetPoint('BOTTOMRIGHT',-6,2)
-    label(inset,'>',6,0,10,12,C.gold)
-    U.commandPlaceholder=label(inset,'/rr Main +10 ep reason  /  /rr Main -5 gp reason',18,1,COMMAND_WIDTH-124,10,C.muted)
+    edit:ClearAllPoints(); edit:SetPoint('TOPLEFT',24,-4); edit:SetPoint('BOTTOMRIGHT',-8,4)
+    label(inset,'>',8,4,14,14,C.gold)
+    U.commandPlaceholder=label(inset,'/rr Main +10 ep reason  /  /rr Main -5 gp reason',24,5,COMMAND_WIDTH-176,12,C.muted)
     local run=CreateFrame('Button',nil,p); U.commandRun=run
-    run:SetSize(56,18); run:SetPoint('TOPLEFT',COMMAND_WIDTH-85,-3); run.bg=fill(run,C.red)
-    S.CreateActionButton(run,'red'); run.caption=label(run,'Run',4,0,48,12,C.text); run.caption:SetJustifyH('CENTER')
+    run:SetSize(82,26); run:SetPoint('TOPLEFT',COMMAND_WIDTH-120,-5); run.bg=fill(run,C.red)
+    S.CreateActionButton(run,'red'); run.caption=label(run,'Run',8,2,66,14,C.text); run.caption:SetJustifyH('CENTER')
     run:SetScript('OnClick',U.RunCommand)
     run:SetScript('OnEnter',function(self) S.SetButtonState(self,false,true) end)
     run:SetScript('OnLeave',function(self) S.SetButtonState(self,false,false) end)
-    U.commandHistoryButton=button(p,'v',COMMAND_WIDTH-25,3,22,18,U.ToggleCommandHistory,false,10)
+    U.commandHistoryButton=button(p,'v',COMMAND_WIDTH-32,5,26,26,U.ToggleCommandHistory,false,12)
     edit:SetScript('OnEnterPressed',U.RunCommand)
     edit:SetScript('OnEscapePressed',function(self) self:ClearFocus(); if U.commandPopup then U.commandPopup:Hide() end end)
     edit:SetScript('OnTextChanged',function(self)
@@ -568,12 +558,12 @@ function U.Dialog(title,fields,callback,note,noteLines,actionLabel)
     if not overlay then
         overlay=CreateFrame('Frame',nil,U.frame);U.dialog=overlay;overlay:SetAllPoints()
         overlay:SetFrameLevel(U.frame:GetFrameLevel()+70);fill(overlay,{0,0,0,.75});overlay:EnableMouse(true)
-        local panel=box(overlay,0,0,440,116,C.panel);panel:ClearAllPoints();panel:SetPoint('CENTER')
+        local panel=box(overlay,0,0,500,180,C.panel);panel:ClearAllPoints();panel:SetPoint('CENTER')
         overlay.panel=panel;overlay.inputs={};overlay.labels={}
-        overlay.title=label(panel,'',14,10,412,13,C.gold,'section')
-        overlay.note=label(panel,'',14,50,412,11,C.muted);overlay.note:SetWordWrap(true)
-        overlay.cancel=button(panel,'Cancel',232,86,90,22,function() overlay:Hide() end)
-        overlay.confirm=button(panel,'Confirm',326,86,100,22,function()
+        overlay.title=label(panel,'',24,18,450,18,C.gold,'section')
+        overlay.note=label(panel,'',24,87,452,12,C.muted);overlay.note:SetWordWrap(true)
+        overlay.cancel=button(panel,'Cancel',246,142,108,28,function() overlay:Hide() end)
+        overlay.confirm=button(panel,'Confirm',364,142,112,28,function()
             local fn=overlay.callback;if not fn then return end
             local values={};for i=1,overlay.count do values[i]=overlay.inputs[i]:GetText() end
             if A.Safe(function() fn(values) end) then overlay:Hide() end
@@ -585,15 +575,15 @@ function U.Dialog(title,fields,callback,note,noteLines,actionLabel)
     end
     overlay:Hide();local panel=overlay.panel
     overlay.callback=callback;overlay.count=#fields
-    local extra=math.max(0,(noteLines or 2)-2)*14;local h=116+#fields*46+extra;panel:SetHeight(h)
-    overlay.title:SetText(title);overlay.note:SetText(note or '');overlay.note:SetHeight(30+extra)
+    local extra=math.max(0,(noteLines or 2)-2)*16;local h=180+#fields*62+extra;panel:SetHeight(h)
+    overlay.title:SetText(title);overlay.note:SetText(note or '');overlay.note:SetHeight(34+extra)
     local function position(obj,x,y)obj:ClearAllPoints();obj:SetPoint('TOPLEFT',x,-y) end
-    position(overlay.note,14,h-66-extra);position(overlay.cancel,232,h-30);position(overlay.confirm,326,h-30)
+    position(overlay.note,24,h-93-extra);position(overlay.cancel,246,h-38);position(overlay.confirm,364,h-38)
     overlay.confirm.caption:SetText(actionLabel or 'Confirm')
     for i,v in ipairs(fields) do
         if not overlay.inputs[i] then
-            overlay.labels[i]=label(panel,'',14,34+(i-1)*46,412,11,C.muted)
-            overlay.inputs[i]=input(panel,14,52+(i-1)*46,412,22,'')
+            overlay.labels[i]=label(panel,'',24,54+(i-1)*62,450,12,C.muted)
+            overlay.inputs[i]=input(panel,24,76+(i-1)*62,452,28,'')
         end
         overlay.labels[i]:SetText(v[1]);overlay.inputs[i]:SetText(v[2] or '')
     end
@@ -614,13 +604,13 @@ function U.ToggleInstancePicker()
         local dismiss=CreateFrame('Button','RedoubtRaidToolInstancePicker',U.frame);U.instancePicker=dismiss
         dismiss:SetAllPoints();dismiss:SetFrameLevel(U.frame:GetFrameLevel()+30)
         dismiss:SetScript('OnClick',function(self) self:Hide() end)
-        local panel=CreateFrame('Frame',nil,dismiss);panel:SetSize(150,8+#A.Instances*24)
-        panel:SetPoint('TOPRIGHT',U.instanceButton,'BOTTOMRIGHT',0,-2);panel:SetFrameLevel(dismiss:GetFrameLevel()+1)
+        local panel=CreateFrame('Frame',nil,dismiss);panel:SetSize(230,12+#A.Instances*34)
+        panel:SetPoint('TOPRIGHT',U.instanceButton,'BOTTOMRIGHT',0,-4);panel:SetFrameLevel(dismiss:GetFrameLevel()+1)
         panel:EnableMouse(true);fill(panel,C.bg);S.CreateContentPanel(panel)
         dismiss.choices={}
         for i,instance in ipairs(A.Instances) do
             local index=i
-            dismiss.choices[i]=button(panel,instance.name,4,4+(i-1)*24,142,22,function() U.ChooseInstance(index) end,false,12)
+            dismiss.choices[i]=button(panel,instance.name,6,6+(i-1)*34,218,32,function() U.ChooseInstance(index) end,false,15)
         end
         tinsert(UISpecialFrames,'RedoubtRaidToolInstancePicker')
     end
@@ -659,13 +649,13 @@ function U.Break()
         U.breakPicker=dismiss; dismiss:SetAllPoints(); dismiss:SetFrameLevel(U.frame:GetFrameLevel()+30)
         dismiss:SetScript('OnClick',function(self) self:Hide() end)
         local p=CreateFrame('Frame',nil,dismiss); U.breakGrid=p
-        p:SetSize(130,88); p:SetPoint('TOP',U.breakButton,'BOTTOM',0,-4)
+        p:SetSize(184,124); p:SetPoint('BOTTOM',U.breakButton,'TOP',0,6)
         p:SetFrameLevel(dismiss:GetFrameLevel()+1); p:EnableMouse(true); fill(p,C.line)
-        box(p,1,1,128,86,C.panel)
+        box(p,2,2,180,120,C.panel)
         U.breakChoices={}
         for i,v in ipairs(breakMinutes) do
             local minutes=v
-            U.breakChoices[i]=button(p,tostring(minutes),5+((i-1)%3)*41,5+math.floor((i-1)/3)*27,38,22,function() U.ChooseBreak(minutes) end)
+            U.breakChoices[i]=button(p,tostring(minutes),8+((i-1)%3)*58,8+math.floor((i-1)/3)*38,52,32,function() U.ChooseBreak(minutes) end)
         end
         tinsert(UISpecialFrames,'RedoubtRaidToolBreakPicker')
     end
@@ -685,11 +675,10 @@ local function availableBosses(d)
     return names,raid,false
 end
 local bossMatrixColumns={
-    {'Character Name',180}, {'Boss kill',88,'bossKill'}, {'Top damage',88,'topDamage'},
-    {'Death',88,'death'}, {'Major fuckup',88,'majorFuckup'},
-    {'+1',88,'specialAssignment1'}, {'+2',88,'specialAssignment2'}, {'+3',88,'specialAssignment3'},
+    {'Character Name',264}, {'Boss kill',116,'bossKill'}, {'Top damage',116,'topDamage'},
+    {'Death',116,'death'}, {'Major fuckup',116,'majorFuckup'},
+    {'+1',116,'specialAssignment1'}, {'+2',116,'specialAssignment2'}, {'+3',116,'specialAssignment3'},
 }
-local BOSS_MATRIX_WIDTH=796
 local function moveBossMatrix(p,delta)
     local rh=p.matrixRowHeight or BOSS_MATRIX_ROW_HEIGHT
     local view=p.matrixViewHeight or BOSS_MATRIX_VIEW_HEIGHT
@@ -702,7 +691,7 @@ function U.RefreshBossMatrix()
     local scale=math.max(.01,p.matrixScroll:GetEffectiveScale())
     local rh=math.max(1,math.floor(BOSS_MATRIX_ROW_HEIGHT*scale+.000001))/scale
     p.matrixRowHeight=rh;p.matrixViewHeight=rh*BOSS_MATRIX_VISIBLE_ROWS
-    p.matrix:SetHeight(36+p.matrixViewHeight);p.matrixScroll:SetHeight(p.matrixViewHeight)
+    p.matrix:SetHeight(48+p.matrixViewHeight);p.matrixScroll:SetHeight(p.matrixViewHeight)
     local members,seen={},{}
     for _,member in ipairs(A.currentRaidMembers or {}) do
         if not seen[member.character] then members[#members+1]=member;seen[member.character]=true end
@@ -723,8 +712,8 @@ function U.RefreshBossMatrix()
         if p.selectedBoss and draft[member.character] and draft[member.character].death then deaths=deaths+1 end
         local row=p.matrixRows[i]
         if not row then
-            row=box(p.matrixBody,0,(i-1)*BOSS_MATRIX_ROW_HEIGHT,BOSS_MATRIX_WIDTH,BOSS_MATRIX_ROW_HEIGHT,i%2==0 and {.043,.044,.048,1} or {.065,.067,.072,1})
-            row.name=label(row,'',8,1,166,12,C.text,'helper');row.checks={}
+            row=box(p.matrixBody,0,(i-1)*BOSS_MATRIX_ROW_HEIGHT,1076,BOSS_MATRIX_ROW_HEIGHT,i%2==0 and {.043,.044,.048,1} or {.065,.067,.072,1})
+            row.name=label(row,'',12,3,240,14,C.text,'helper');row.checks={}
             local x=0;local borders={}
             for _,col in ipairs(bossMatrixColumns) do
                 borders[#borders+1]={'',x,col[2]}
@@ -732,8 +721,8 @@ function U.RefreshBossMatrix()
                     local key=col[3]
                     local b=CreateFrame('Button',nil,row);b:SetSize(col[2],BOSS_MATRIX_ROW_HEIGHT);b:SetPoint('TOPLEFT',x,0)
                     b.box,b.check=S.CreateBossCheck(b)
-                    b.box:ClearAllPoints();b.box:SetPoint('CENTER');b.box:SetSize(14,14)
-                    b.check:ClearAllPoints();b.check:SetPoint('CENTER');b.check:SetSize(14,14)
+                    b.box:ClearAllPoints();b.box:SetPoint('CENTER');b.box:SetSize(18,18)
+                    b.check:ClearAllPoints();b.check:SetPoint('CENTER');b.check:SetSize(18,18)
                     b:SetScript('OnEnter',function(self)
                         local points=A.Rules.Get(A.Data()).bossEP[key]
                         GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(A.Model.BossLabels[key]..': '..(points>0 and '+' or '')..points..' EP');GameTooltip:Show()
@@ -753,7 +742,7 @@ function U.RefreshBossMatrix()
             S.CreateRosterRow(row,borders);p.matrixRows[i]=row
         end
         row:ClearAllPoints();row:SetPoint('TOPLEFT',0,-(i-1)*rh);row:SetHeight(rh)
-        row.name:ClearAllPoints();row.name:SetPoint('LEFT',8,0)
+        row.name:ClearAllPoints();row.name:SetPoint('LEFT',12,0)
         row.character=member.character;row.name:SetText(charLabel(member.character))
         row.name:SetTextColor(A.Compat.ClassColor(member.class));row:Show()
         for key,b in pairs(row.checks) do
@@ -768,25 +757,25 @@ function U.RefreshBossMatrix()
     p.matrixEmpty:SetShown(#members==0)
 end
 local function buildBossMatrix(p)
-    p.matrix=box(p.panel,12,62,BOSS_MATRIX_WIDTH,36+BOSS_MATRIX_VIEW_HEIGHT,C.bg)
+    p.matrix=box(p.panel,24,110,1076,48+BOSS_MATRIX_VIEW_HEIGHT,C.bg)
     local function heading(text,x,y,w,h,left)
         local head=CreateFrame('Frame',nil,p.matrix);head:SetSize(w,h);head:SetPoint('TOPLEFT',x,-y);S.CreateRosterHeading(head)
-        head.caption=label(head,text,0,0,w-8,11,C.text,'helper')
-        head.caption:ClearAllPoints();head.caption:SetPoint(left and 'LEFT' or 'CENTER',left and 8 or 0,0)
-        head.caption:SetHeight(16);head.caption:SetJustifyH(left and 'LEFT' or 'CENTER')
+        head.caption=label(head,text,0,0,w-16,12,C.text,'helper')
+        head.caption:ClearAllPoints();head.caption:SetPoint(left and 'LEFT' or 'CENTER',left and 12 or 0,0)
+        head.caption:SetHeight(20);head.caption:SetJustifyH(left and 'LEFT' or 'CENTER')
         return head
     end
     local x=0;p.matrixHeaders={}
     for i,col in ipairs(bossMatrixColumns) do
-        if i==6 then p.assignmentHeader=heading('Special assignments',x,0,col[2]*3,18,false) end
-        p.matrixHeaders[i]=heading(col[1],x,i>=6 and 18 or 0,col[2],i>=6 and 18 or 36,i==1)
+        if i==6 then p.assignmentHeader=heading('Special assignments',x,0,col[2]*3,24,false) end
+        p.matrixHeaders[i]=heading(col[1],x,i>=6 and 24 or 0,col[2],i>=6 and 24 or 48,i==1)
         x=x+col[2]
     end
-    p.matrixScroll=CreateFrame('ScrollFrame',nil,p.matrix);p.matrixScroll:SetPoint('TOPLEFT',0,-36);p.matrixScroll:SetSize(BOSS_MATRIX_WIDTH,BOSS_MATRIX_VIEW_HEIGHT)
-    p.matrixBody=CreateFrame('Frame',nil,p.matrixScroll);p.matrixBody:SetSize(BOSS_MATRIX_WIDTH,BOSS_MATRIX_VIEW_HEIGHT);p.matrixScroll:SetScrollChild(p.matrixBody)
+    p.matrixScroll=CreateFrame('ScrollFrame',nil,p.matrix);p.matrixScroll:SetPoint('TOPLEFT',0,-48);p.matrixScroll:SetSize(1076,BOSS_MATRIX_VIEW_HEIGHT)
+    p.matrixBody=CreateFrame('Frame',nil,p.matrixScroll);p.matrixBody:SetSize(1076,BOSS_MATRIX_VIEW_HEIGHT);p.matrixScroll:SetScrollChild(p.matrixBody)
     p.matrixScroll:EnableMouseWheel(true);p.matrixScroll:SetScript('OnMouseWheel',function(_,delta) moveBossMatrix(p,-delta*(p.matrixRowHeight or BOSS_MATRIX_ROW_HEIGHT)*3) end)
-    p.matrixEmpty=label(p.matrixBody,'No characters in the current raid.',12,40,BOSS_MATRIX_WIDTH-24,12,C.muted);p.matrixEmpty:SetJustifyH('CENTER')
-    p.matrixCount=label(p.panel,'',12,0,400,11,C.muted);p.matrixCount:ClearAllPoints();p.matrixCount:SetPoint('BOTTOMLEFT',12,10)
+    p.matrixEmpty=label(p.matrixBody,'No characters in the current raid.',20,60,1036,14,C.muted);p.matrixEmpty:SetJustifyH('CENTER')
+    p.matrixCount=label(p.panel,'',24,0,500,12,C.muted);p.matrixCount:ClearAllPoints();p.matrixCount:SetPoint('BOTTOMLEFT',24,50)
     p.matrixRows={}
 end
 function U.ChooseBoss(name)
@@ -829,10 +818,10 @@ function U.RefreshBossPicker()
     end
     p.selection:SetText(p.selectedBoss or 'Select a boss')
     enabled(p.confirm,selectedValid)
-    local listHeight=math.max(48,math.min(#names,14)*24)
+    local listHeight=math.max(68,math.min(#names,12)*34)
     p.scroll:SetHeight(listHeight);p.scroll:SetShown(p.expanded)
-    p.body:SetHeight(math.max(listHeight,#names*24)); p.listHeight=listHeight
-    p.scroll:SetVerticalScroll(math.min(p.scroll:GetVerticalScroll(),math.max(0,#names*24-listHeight)))
+    p.body:SetHeight(math.max(listHeight,#names*34)); p.listHeight=listHeight
+    p.scroll:SetVerticalScroll(math.min(p.scroll:GetVerticalScroll(),math.max(0,#names*34-listHeight)))
     p.title:SetText('Boss Kill - '..raid.name)
     p.count:SetText(#names..' remaining')
     p.empty:SetText(known and 'All bosses have been defeated.' or 'No boss list is available for this raid.')
@@ -840,7 +829,7 @@ function U.RefreshBossPicker()
     for i,name in ipairs(names) do
         local b=p.choices[i]
         if not b then
-            b=button(p.body,'',0,(i-1)*24,300,22,function(self) U.ChooseBoss(self.boss) end,false,12)
+            b=button(p.body,'',0,(i-1)*34,492,32,function(self) U.ChooseBoss(self.boss) end,false,14)
             b.caption:SetJustifyH('LEFT');p.choices[i]=b
         end
         b.boss=name;b.caption:SetText(name);b:Show();S.SetButtonState(b,name==p.selectedBoss,false)
@@ -858,26 +847,26 @@ function U.Boss(name)
         local p=CreateFrame('Button','RedoubtRaidToolBossPicker',U.frame);U.bossPicker=p
         p:SetAllPoints();p:SetFrameLevel(U.frame:GetFrameLevel()+40);fill(p,{0,0,0,.75})
         p:SetScript('OnClick',function(self) self:Hide() end)
-        p.panel=box(p,0,0,820,500,C.panel);p.panel:ClearAllPoints();p.panel:SetPoint('CENTER');p.panel:EnableMouse(true)
-        p.title=label(p.panel,'Boss Kill',12,8,796,13,C.gold,'section')
-        p.selectionPanel=box(p.panel,12,30,796,28,C.panel)
-        label(p.selectionPanel,'Boss:',8,5,36,12,C.muted)
-        p.selector=button(p.selectionPanel,'',46,3,300,22,function()
+        p.panel=box(p,0,0,1124,800,C.panel);p.panel:ClearAllPoints();p.panel:SetPoint('CENTER');p.panel:EnableMouse(true)
+        p.title=label(p.panel,'Boss Kill',22,18,1080,18,C.gold,'section')
+        p.selectionPanel=box(p.panel,18,48,1088,46,C.panel)
+        label(p.selectionPanel,'Boss:',12,12,48,14,C.muted)
+        p.selector=button(p.selectionPanel,'',62,7,428,32,function()
             p.expanded=not p.expanded;U.RefreshBossPicker()
-        end,false,12)
-        p.selection=p.selector.caption;p.selection:SetJustifyH('LEFT');p.selection:SetWidth(270)
-        label(p.selector,'v',282,3,12,10,C.gold)
+        end,false,14)
+        p.selection=p.selector.caption;p.selection:SetJustifyH('LEFT');p.selection:SetWidth(386)
+        label(p.selector,'v',404,7,14,12,C.gold)
         buildBossMatrix(p)
-        p.scroll=CreateFrame('ScrollFrame',nil,p.panel);p.scroll:SetPoint('TOPLEFT',58,-56);p.scroll:SetWidth(300)
+        p.scroll=CreateFrame('ScrollFrame',nil,p.panel);p.scroll:SetPoint('TOPLEFT',80,-90);p.scroll:SetWidth(492)
         p.scroll:SetFrameLevel(p.panel:GetFrameLevel()+10);fill(p.scroll,C.bg)
-        p.body=CreateFrame('Frame',nil,p.scroll);p.body:SetWidth(300);p.scroll:SetScrollChild(p.body)
+        p.body=CreateFrame('Frame',nil,p.scroll);p.body:SetWidth(492);p.scroll:SetScrollChild(p.body)
         p.scroll:EnableMouseWheel(true);p.scroll:SetScript('OnMouseWheel',function(self,delta)
-            self:SetVerticalScroll(math.max(0,math.min(math.max(0,p.body:GetHeight()-p.listHeight),self:GetVerticalScroll()-delta*24)))
+            self:SetVerticalScroll(math.max(0,math.min(math.max(0,p.body:GetHeight()-p.listHeight),self:GetVerticalScroll()-delta*34)))
         end)
-        p.empty=label(p.body,'',8,12,284,12,C.muted);p.empty:SetJustifyH('CENTER')
-        p.count=label(p.selectionPanel,'',360,6,420,11,C.muted)
-        p.close=button(p.panel,'Cancel',0,0,90,22,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-110,8)
-        p.confirm=button(p.panel,'Confirm',0,0,92,22,U.ConfirmBoss);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-12,8)
+        p.empty=label(p.body,'',10,17,472,14,C.muted);p.empty:SetJustifyH('CENTER')
+        p.count=label(p.selectionPanel,'',520,12,548,12,C.muted)
+        p.close=button(p.panel,'Cancel',0,0,112,28,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-142,14)
+        p.confirm=button(p.panel,'Confirm',0,0,112,28,U.ConfirmBoss);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-22,14)
         p.choices={};tinsert(UISpecialFrames,'RedoubtRaidToolBossPicker')
     end
     local p=U.bossPicker;p.database=A.Data();p.raidID=A.Data().activeRaid;p.selectedBoss=name;p.expanded=not name;p.drafts={}
@@ -885,11 +874,11 @@ function U.Boss(name)
 end
 local function attendanceStatus(parent,x,y,w,h)
     local f=box(parent,x,y,w,h,C.bg)
-    f.cross=label(f,'X',6,(h-22)/2,20,16,{1,.22,.18,1});f.cross:SetJustifyH('CENTER')
+    f.cross=label(f,'X',12,8,30,26,{1,.22,.18,1});f.cross:SetJustifyH('CENTER')
     local base,check=S.CreateBossCheck(f);base:Hide();f.check=check
-    check:ClearAllPoints();check:SetPoint('LEFT',7,0);check:SetSize(18,18)
-    f.title=label(f,'',30,h/2-17,w-36,12,C.text,'helper')
-    f.details=label(f,'',30,h/2,w-36,10,C.muted)
+    check:ClearAllPoints();check:SetPoint('TOPLEFT',12,-10);check:SetSize(28,28)
+    f.title=label(f,'',50,h<60 and 2 or 10,w-62,14,C.text,'helper')
+    f.details=label(f,'',50,h<60 and 26 or 38,w-62,12,C.muted);f.details:SetHeight(math.max(20,h-40));f.details:SetWordWrap(true)
     return f
 end
 local function updateAttendanceStatus(f,done)
@@ -910,7 +899,7 @@ function U.RefreshAttendance()
     table.sort(members,function(a,b) return a.character<b.character end)
     p.members=members;p.completed=done~=nil
     updateAttendanceStatus(p.status,done)
-    local scale=math.max(.01,p.body:GetEffectiveScale());local rh=math.max(1,math.floor(20*scale+.000001))/scale
+    local scale=math.max(.01,p.body:GetEffectiveScale());local rh=math.max(1,math.floor(28*scale+.000001))/scale
     p.rowHeight=rh;p.body:SetHeight(rh*20)
     local selected,pending=0,0;local reviewed={}
     for i,member in ipairs(members) do
@@ -920,19 +909,19 @@ function U.RefreshAttendance()
         reviewed[#reviewed+1]=member.character..'|'..tostring(member.pug and 'PUG' or main or false)
         local row=p.rows[i]
         if not row then
-            row=box(p.body,0,0,394,rh,i%2==0 and C.bg or C.row)
-            row.name=label(row,'',8,1,182,11,C.text,'helper')
-            row.main=label(row,'',200,1,126,11,C.muted,'helper')
-            local b=CreateFrame('Button',nil,row);row.checkbox=b;b:SetSize(64,rh);b:SetPoint('TOPLEFT',330,0)
+            row=box(p.body,0,0,530,rh,i%2==0 and C.bg or C.row)
+            row.name=label(row,'',10,3,250,13,C.text,'helper')
+            row.main=label(row,'',280,3,164,13,C.muted,'helper')
+            local b=CreateFrame('Button',nil,row);row.checkbox=b;b:SetSize(76,rh);b:SetPoint('TOPLEFT',454,0)
             b.box,b.check=S.CreateBossCheck(b)
-            for _,t in ipairs({b.box,b.check}) do t:ClearAllPoints();t:SetPoint('CENTER');t:SetSize(14,14) end
+            for _,t in ipairs({b.box,b.check}) do t:ClearAllPoints();t:SetPoint('CENTER');t:SetSize(18,18) end
             b:SetScript('OnClick',function()
                 if not p:IsShown() or p.database~=A.Data() or p.raidID~=A.Data().activeRaid or p.completed then return end
                 p.draft[row.character]=not p.draft[row.character];U.RefreshAttendance()
             end)
-            S.CreateRosterRow(row,{{'',0,194},{'',194,136},{'',330,64}});p.rows[i]=row
+            S.CreateRosterRow(row,{{'',0,270},{'',270,184},{'',454,76}});p.rows[i]=row
         end
-        row:ClearAllPoints();row:SetPoint('TOPLEFT',math.floor((i-1)/20)*402,-((i-1)%20)*rh);row:SetHeight(rh);row.checkbox:SetHeight(rh)
+        row:ClearAllPoints();row:SetPoint('TOPLEFT',math.floor((i-1)/20)*546,-((i-1)%20)*rh);row:SetHeight(rh);row.checkbox:SetHeight(rh)
         row.character=member.character;row.name:SetText(charLabel(member.character));row.main:SetText(member.pug and 'PUG' or main or 'No Main')
         row.name:SetTextColor(A.Compat.ClassColor(member.class or d.classes[member.character]));row:Show()
         row.checkbox.check:SetShown(p.draft[member.character]);enabled(row.checkbox,not done)
@@ -972,21 +961,22 @@ function U.Attendance()
         local p=CreateFrame('Button','RedoubtRaidToolAttendancePicker',U.frame);U.attendancePicker=p
         p:SetAllPoints();p:SetFrameLevel(U.frame:GetFrameLevel()+40);fill(p,{0,0,0,.75})
         p:SetScript('OnClick',function(self) self:Hide() end)
-        p.panel=box(p,0,0,820,512,C.panel);p.panel:ClearAllPoints();p.panel:SetPoint('CENTER');p.panel:EnableMouse(true)
-        label(p.panel,'On-time attendance',12,8,500,13,C.gold,'section')
-        p.summary=label(p.panel,'',12,28,540,11,C.muted)
-        p.status=attendanceStatus(p.panel,568,8,240,36)
+        p.panel=box(p,0,0,1124,800,C.panel);p.panel:ClearAllPoints();p.panel:SetPoint('CENTER');p.panel:EnableMouse(true)
+        label(p.panel,'On-time attendance',24,18,760,20,C.gold,'section')
+        p.summary=label(p.panel,'',24,54,760,14,C.muted)
+        p.status=attendanceStatus(p.panel,802,16,298,88)
+        label(p.panel,'Confirmed attendance awards 10 EP per Main.',24,87,740,14,C.gold)
         for block=0,1 do
-            local head=box(p.panel,12+block*402,50,394,20,C.bg);S.CreateRosterHeading(head)
-            label(head,'Character Name',8,1,180,11,C.text)
-            label(head,'Main',200,1,120,11,C.text)
-            local caption=label(head,'On time',330,1,64,11,C.text);caption:SetJustifyH('CENTER')
+            local head=box(p.panel,24+block*546,126,530,28,C.bg);S.CreateRosterHeading(head)
+            label(head,'Character Name',10,4,250,13,C.text)
+            label(head,'Main',280,4,164,13,C.text)
+            local caption=label(head,'On time',454,4,76,13,C.text);caption:SetJustifyH('CENTER')
         end
-        p.body=CreateFrame('Frame',nil,p.panel);p.body:SetPoint('TOPLEFT',12,-70);p.body:SetSize(796,400)
-        p.empty=label(p.body,'No characters in the current raid.',8,20,780,12,C.muted)
-        p.note=label(p.panel,'',12,485,620,11,C.gold)
-        p.close=button(p.panel,'Cancel',0,0,90,22,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-160,8)
-        p.confirm=button(p.panel,'Confirm attendance',0,0,140,22,U.ConfirmAttendance,false,12);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-12,8)
+        p.body=CreateFrame('Frame',nil,p.panel);p.body:SetPoint('TOPLEFT',24,-154);p.body:SetSize(1076,560)
+        p.empty=label(p.body,'No characters in the current raid.',12,30,1052,14,C.muted)
+        p.note=label(p.panel,'',24,723,966,12,C.gold)
+        p.close=button(p.panel,'Cancel',0,0,112,32,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-228,18)
+        p.confirm=button(p.panel,'Confirm attendance',0,0,196,32,U.ConfirmAttendance,false,14);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-24,18)
         p.rows={};p:Hide()
         tinsert(UISpecialFrames,'RedoubtRaidToolAttendancePicker')
     end
@@ -994,21 +984,20 @@ function U.Attendance()
     local p=U.attendancePicker;p:Hide();p.database=A.Data();p.raidID=A.Data().activeRaid;p.draft={}
     GameTooltip:Hide();p:Show();U.RefreshAttendance()
 end
-local ROSTER_ROWS=18
-local rosterWidth=L.contentWidth-12
-local columns={{'Character Name',0,180},{'Main',180,126},{'EP',306,62},{'GP',368,62},{'Prio',430,rosterWidth-430}}
+local rosterWidth=L.contentWidth-24
+local columns={{'Character Name',0,350},{'Main',350,230},{'EP',580,110},{'GP',690,110},{'Prio',800,rosterWidth-800}}
 local sortKeys={'character','player','ep','gp','prio'}
 function U.BuildTable(parent)
-    local p=box(parent,0,54,L.contentWidth,L.contentHeight-54,C.bg); S.CreateRosterPanel(p); U.tablePanel=p
-    U.rosterTitle=label(p,'',0,0,200,10,C.muted);U.rosterTitle:SetJustifyH('RIGHT')
+    local p=box(parent,0,86,L.contentWidth,704,C.bg); S.CreateRosterPanel(p); U.tablePanel=p
+    U.rosterTitle=label(p,'Current Raid Roster',20,12,L.contentWidth-50,20,C.gold,'section')
     U.columnHeaders={}
     for i,v in ipairs(columns) do
         local col=i
-        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',6+v[2],-6); b:SetSize(v[3],20)
+        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12+v[2],-48); b:SetSize(v[3],32)
         S.CreateRosterHeading(b)
-        b.caption=label(b,v[1],i==1 and 26 or 8,1,v[3]-(i==1 and 40 or 20),11,C.text,'helper')
+        b.caption=label(b,v[1],i==1 and 42 or 12,5,v[3]-(i==1 and 62 or 30),15,C.text,'helper')
         if i>=3 then b.caption:SetJustifyH('CENTER') end
-        b.arrow=label(b,'',v[3]-14,2,10,10,C.gold,'helper')
+        b.arrow=label(b,'',v[3]-18,6,12,12,C.gold,'helper')
         U.columnHeaders[i]=b
         b:SetScript('OnClick',function()
             if U.sort==sortKeys[col] then U.descending=not U.descending else U.sort=sortKeys[col]; U.descending=col>=3 end
@@ -1016,38 +1005,37 @@ function U.BuildTable(parent)
         end)
     end
     U.rows={}
-    for i=1,ROSTER_ROWS do
-        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',6,-(26+(i-1)*20)); b:SetSize(rosterWidth,20)
+    for i=1,15 do
+        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12,-(80+(i-1)*36)); b:SetSize(rosterWidth,38)
         b.bg=fill(b,{.055,.055,.06,1})
         S.CreateRosterRow(b,columns)
-        b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(16,16); b.icon:SetPoint('LEFT',5,0)
+        b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(30,30); b.icon:SetPoint('LEFT',5,0)
         b.cells={}
         for j,v in ipairs(columns) do
-            b.cells[j]=label(b,'',v[2]+(j==1 and 26 or 8),1,v[3]-(j==1 and 30 or 16),12)
+            b.cells[j]=label(b,'',v[2]+(j==1 and 42 or 12),8,v[3]-(j==1 and 48 or 24),16)
             if j>=3 then b.cells[j]:SetJustifyH('CENTER') end
         end
         b:SetScript('OnClick',function(self) U.selected=self.row.character; U.Refresh() end)
         U.rows[i]=b
     end
     p:EnableMouseWheel(true); p:SetScript('OnMouseWheel',function(_,delta) U.offset=math.max(0,math.min(math.max(0,(U.rowCount or 0)-U.pageSize),U.offset-delta*3)); U.Refresh() end)
-    U.empty=label(p,'',12,60,rosterWidth-12,11,C.muted); U.empty:SetHeight(40); U.empty:SetWordWrap(true); U.empty:SetJustifyH('CENTER')
-    U.rowFooter=label(p,'',8,388,300,10,C.muted)
+    U.empty=label(p,'',24,95,612,13,C.muted); U.empty:SetHeight(80); U.empty:SetWordWrap(true); U.empty:SetJustifyH('CENTER')
+    U.rowFooter=label(p,'',14,397,480,12,C.muted)
 end
 function U.LayoutTable()
     local raid=U.view=='Raid'
-    U.pageSize=ROSTER_ROWS
-    local y=28; local h=L.contentHeight-54
+    U.pageSize=15
+    local y=raid and 46 or 70; local h=raid and 704 or 680
     U.instanceButton:SetShown(raid)
     U.rosterTabs:SetShown(raid)
     local searchFrame=U.search:GetParent(); searchFrame:ClearAllPoints(); searchFrame:SetPoint('TOPLEFT',0,-y)
-    searchFrame:SetWidth(L.contentWidth-156)
-    U.tablePanel:ClearAllPoints(); U.tablePanel:SetPoint('TOPLEFT',0,-(y+26)); U.tablePanel:SetHeight(h)
+    searchFrame:SetWidth(raid and L.contentWidth-242 or L.contentWidth)
+    U.tablePanel:ClearAllPoints(); U.tablePanel:SetPoint('TOPLEFT',0,-(y+40)); U.tablePanel:SetHeight(h)
     for i,b in ipairs(U.rows) do
-        local rh=20
-        b:ClearAllPoints(); b:SetPoint('TOPLEFT',6,-(26+(i-1)*rh)); b:SetHeight(rh)
+        local rh=raid and 38 or 36
+        b:ClearAllPoints(); b:SetPoint('TOPLEFT',12,-(80+(i-1)*rh)); b:SetHeight(rh)
     end
-    U.rowFooter:ClearAllPoints(); U.rowFooter:SetPoint('TOPLEFT',8,-(h-19))
-    U.rosterTitle:ClearAllPoints(); U.rosterTitle:SetPoint('TOPRIGHT',-8,-(h-19))
+    U.rowFooter:ClearAllPoints(); U.rowFooter:SetPoint('TOPLEFT',20,-(h-30))
     local help=raid and U.buffShown
     local drop=raid and U.dropShown
     local loot=raid and U.lootTabShown
@@ -1060,15 +1048,15 @@ end
 function U.BuildPointSettings(parent,x,y,w,h)
     local p=box(parent,x,y,w,h,C.panel);U.pointSettings=p
     p.ep={};p.gp={};p.quality={};p.fields={}
-    local colWidth=math.floor((w-24)/2)
-    local y,rowHeight,rowStep=5,17,18
+    local colWidth=math.floor((w-54)/2);local right=36+colWidth
+    local y,rowHeight,rowStep=12,26,30
     local function heading(title)
-        label(p,title,8,y,w-16,12,C.gold,'section');y=y+18
+        label(p,title,18,y,w-36,18,C.gold,'section');y=y+30
     end
     local function field(caption,index)
-        local left=8+(index-1)%2*(colWidth+8);local top=y+math.floor((index-1)/2)*rowStep
-        label(p,caption,left,top,colWidth-56,11,C.text)
-        local edit=input(p,left+colWidth-52,top,52,rowHeight,'');edit:SetMaxLetters(12)
+        local left=18+(index-1)%2*(colWidth+18);local top=y+math.floor((index-1)/2)*rowStep
+        label(p,caption,left,top+3,colWidth-78,12,C.text)
+        local edit=input(p,left+colWidth-72,top,72,rowHeight,'');edit:SetMaxLetters(12)
         edit:SetScript('OnTextChanged',function()
             if not p.loading and p.editable then p.dirty=true;p.status:SetText('Unsaved changes / click Save settings') end
         end)
@@ -1078,16 +1066,20 @@ function U.BuildPointSettings(parent,x,y,w,h)
     local function afterFields(n,gap) y=y+math.ceil(n/2)*rowStep+gap end
     heading('EP values')
     for i,key in ipairs(A.Model.BossFlags) do p.ep[key]=field(A.Model.BossLabels[key],i) end
-    local epCount=#A.Model.BossFlags+1;p.wipe=field('Wipe penalty',epCount);afterFields(epCount,2)
-    heading('GP / loot')
-    p.reference=field('Reference item level',1);p.bidSeconds=field('Loot bidding (5-300 s)',2);afterFields(2,0)
+    local epCount=#A.Model.BossFlags+1;p.wipe=field('Wipe penalty',epCount);afterFields(epCount,8)
+    heading('GP / item factors')
+    p.reference=field('Reference item level',1)
+    label(p,'100 GP at this item level, before factors',right,y+3,colWidth,11,C.muted);afterFields(1,0)
     for i,q in ipairs(A.Rules.QualityGroups) do p.quality[q[1]]=field(q[2]..' multiplier',i) end
     afterFields(#A.Rules.QualityGroups,0)
-    label(p,'GP = round(100 x 1.03^(ilvl - reference) x slot x quality)',8,y-1,w-16,10,C.muted);y=y+14
+    label(p,'GP = round(100 x 1.03^(ilvl - reference) x slot x quality)',18,y,w-36,12,C.text);y=y+24
     for i,slot in ipairs(A.Rules.Slots) do p.gp[slot[1]]=field(slot[2],i) end
-    afterFields(#A.Rules.Slots,2)
-    p.status=label(p,'',8,h-44,w-16,10,C.muted)
-    p.save=button(p,'Save settings',w-118,h-28,110,22,function()
+    afterFields(#A.Rules.Slots,8)
+    p.bidSeconds=field('Loot bidding (seconds)',1)
+    label(p,'5-300 seconds / next item',right,y+3,colWidth,12,C.muted)
+    p.status=label(p,'',18,h-72,colWidth,12,C.muted)
+    label(p,'Changes apply to future loot sessions and awards.',right,h-72,colWidth,11,C.muted)
+    p.save=button(p,'Save settings',w-184,h-44,166,30,function()
         A.Safe(function()
             assert(p.database==A.Data(),'Databaze se zmenila; otevri Settings znovu.')
             assert(A.Access.CanEdit(p.database),'Guild settings are read-only for your rank.')
@@ -1100,11 +1092,11 @@ function U.BuildPointSettings(parent,x,y,w,h)
             A.Rules.Save(p.database,rules);p.dirty=false;U.RefreshPointSettings(true)
             U.Status('Guild settings saved.')
         end)
-    end,true,12)
-    p.reset=button(p,'Load defaults',8,h-28,110,22,function()
+    end,true,14)
+    p.reset=button(p,'Load defaults',18,h-44,160,30,function()
         if p.database~=A.Data() or not A.Access.CanEdit(p.database) then U.RefreshPointSettings(true);return end
         U.RefreshPointSettings(true,A.Rules.Defaults());p.dirty=true;p.status:SetText('Defaults loaded / click Save settings')
-    end,false,12)
+    end,false,14)
 end
 function U.RefreshPointSettings(force,defaults)
     local p=U.pointSettings;if not p then return end
@@ -1129,84 +1121,76 @@ function U.RefreshPointSettings(force,defaults)
     p.bidSeconds:SetText(tostring(rules.bidSeconds or A.Rules.DefaultBidSeconds))
     p.wipe:SetText(tostring(rules.wipeEP or A.Rules.DefaultWipeEP))
     p.reference:SetText(tostring(rules.referenceIlvl));p.loading=false
-    p.status:SetText(editable and 'Saved changes sync to the guild and apply to future awards' or 'Guild settings / read only for your guild rank')
+    p.status:SetText(editable and 'Guild settings / saved changes sync to the guild' or 'Guild settings / read only for your guild rank')
 end
-local lootColumns={{'Date / time',0,114},{'Character',114,140},{'Main',254,110},{'Item',364,PAGE_WIDTH-428},{'GP',PAGE_WIDTH-64,52}}
-function U.ShowTradeAssist()
-    if not U.tradeAssist then
-        local p=CreateFrame('Frame',nil,UIParent);U.tradeAssist=p;p:SetSize(200,32);p:SetFrameStrata('DIALOG')
-        p:SetPoint('CENTER',UIParent,'CENTER',0,-250);S.CreateContentPanel(p)
-        button(p,'Add awarded items',5,5,190,22,function() A.Safe(function() if A.Loot.trade then A.Loot.trade.autofill=true;for i=1,6 do A.Loot.FillTrade() end end end) end,false,12)
-    end
-    U.tradeAssist:Show()
-end
+local lootColumns={{'Date / time',0,170},{'Character Name',170,240},{'Main',410,190},{'Item',600,PAGE_WIDTH-736},{'GP',PAGE_WIDTH-136,100}}
 local function buildCompetition(p,width,height)
-    local inset=10
-    local itemY=30
-    local tableY=itemY+58
-    local rowY=tableY+20
-    local tableWidth=width-2*inset-16
-    local visibleRows=math.floor((height-56-rowY)/20)
+    local inset=20
+    local itemY=48
+    local tableY=itemY+86
+    local rowY=tableY+28
+    local tableWidth=width-2*inset-22
+    local visibleRows=math.floor((height-80-rowY)/24)
     local function rightEdge(w) return width-inset-w end
-    p.icon=p:CreateTexture(nil,'ARTWORK');p.icon:SetSize(28,28);p.icon:SetPoint('TOPLEFT',inset,-itemY)
-    p.item=label(p,'',inset+34,itemY-3,width-2*inset-34,13,C.gold);p.owner=label(p,'',inset+34,itemY+14,width-2*inset-34,10,C.muted)
-    local itemHover=CreateFrame('Frame',nil,p);itemHover:SetSize(width-2*inset,32);itemHover:SetPoint('TOPLEFT',inset,2-itemY);itemHover:EnableMouse(true)
+    p.icon=p:CreateTexture(nil,'ARTWORK');p.icon:SetSize(42,42);p.icon:SetPoint('TOPLEFT',inset,-itemY)
+    p.item=label(p,'',76,itemY+2,width-96,18,C.gold);p.owner=label(p,'',76,itemY+27,width-96,12,C.muted)
+    local itemHover=CreateFrame('Frame',nil,p);itemHover:SetSize(width-2*inset,50);itemHover:SetPoint('TOPLEFT',inset,4-itemY);itemHover:EnableMouse(true)
     itemHover:SetScript('OnEnter',function(self)if p.offer then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(p.offer.i);GameTooltip:Show()end end)
     itemHover:SetScript('OnLeave',function()GameTooltip:Hide()end)
-    p.status=label(p,'',inset,itemY+36,width-2*inset,11,C.gold)
+    p.status=label(p,'',inset,itemY+54,width-2*inset,14,C.gold)
     local columns={}
     local left=0
     for i,def in ipairs({{'Character',.34},{'Main',.28},{'Priority',.16},{'Rank',.22}}) do
         local w=i==4 and tableWidth-left or math.floor(tableWidth*def[2])
         columns[i]={def[1],left,w};left=left+w
     end
-    local header=box(p,inset,tableY,tableWidth,20,C.bg);S.CreateRosterHeading(header)
-    for _,c in ipairs(columns)do label(header,c[1],c[2]+6,1,c[3]-12,11,C.text)end
-    local badgeWidth=70
+    local header=box(p,inset,tableY,tableWidth,28,C.bg);S.CreateRosterHeading(header)
+    for _,c in ipairs(columns)do label(header,c[1],c[2]+8,3,c[3]-16,13,C.text)end
+    local badgeWidth=86
     p.rows={}
     for i=1,visibleRows do
-        local row=box(p,inset,rowY+(i-1)*20,tableWidth,20,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,columns);row.cells={}
-        for j,c in ipairs(columns)do row.cells[j]=label(row,'',c[2]+6,1,c[3]-12,11,C.text,'helper')end
-        row.winnerBadge=label(row,'|TInterface\\RaidFrame\\ReadyCheck-Ready:12:12|t Winner',tableWidth-badgeWidth,1,badgeWidth-6,11,{.48,.93,.52,1},'helper')
+        local row=box(p,inset,rowY+(i-1)*24,tableWidth,24,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,columns);row.cells={}
+        for j,c in ipairs(columns)do row.cells[j]=label(row,'',c[2]+8,1,c[3]-16,12,C.text,'helper')end
+        row.winnerBadge=label(row,'|TInterface\\RaidFrame\\ReadyCheck-Ready:16:16|t Winner',tableWidth-badgeWidth,1,badgeWidth-8,13,{.48,.93,.52,1},'helper')
         row.winnerBadge:SetJustifyH('RIGHT');row.winnerBadge:Hide()
-        row.rankWidth=columns[4][3]-12
+        row.rankWidth=columns[4][3]-16
         row.pick=CreateFrame('Button',nil,row);row.pick:SetAllPoints(row)
         row.pick:SetScript('OnClick',function()
             if row.character then A.Safe(function() A.Loot.Assign(assert(p.manageSession()),row.character) end) end
         end)
         p.rows[i]=row
     end
-    p.slider=CreateFrame('Slider',nil,p);p.slider:SetSize(12,visibleRows*20);p.slider:SetPoint('TOPRIGHT',-inset,-rowY);p.slider:SetOrientation('VERTICAL')
-    fill(p.slider,C.bg);S.CreateInset(p.slider);local thumb=p.slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(10,24);thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);p.slider:SetThumbTexture(thumb)
+    p.slider=CreateFrame('Slider',nil,p);p.slider:SetSize(14,visibleRows*24);p.slider:SetPoint('TOPRIGHT',-inset,-rowY);p.slider:SetOrientation('VERTICAL')
+    fill(p.slider,C.bg);S.CreateInset(p.slider);local thumb=p.slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(12,32);thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);p.slider:SetThumbTexture(thumb)
     p.slider:SetMinMaxValues(0,0);p.slider:SetValueStep(1);p.slider:SetObeyStepOnDrag(true)
     p.slider:SetScript('OnValueChanged',function(_,v)if not p.updating then p.offset=math.floor(v+.5);U.RefreshLootView(p,p.offer)end end)
     p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta)if not p.offer then return end;p.offset=math.max(0,(p.offset or 0)-delta*3);U.RefreshLootView(p,p.offer)end)
-    p.count=label(p,'',inset,height-50,width-2*inset,10,C.muted)
-    p.join=button(p,'+  Bid',rightEdge(110),height-30,110,22,function()A.Safe(function()A.Group.SendBid(p.offer)end)end,true,12)
-    p.confirm=button(p,'Confirm',rightEdge(110),height-30,110,22,function()
+    p.count=label(p,'',inset,height-71,tableWidth-224,12,C.muted)
+    p.join=button(p,'+  Bid',rightEdge(196),height-54,196,34,function()A.Safe(function()A.Group.SendBid(p.offer)end)end,true,16)
+    p.confirm=button(p,'Confirm',rightEdge(212),height-54,212,34,function()
         A.Safe(function()
             local session=not p.archive and A.Group.OwnSession(p.offer);assert(session,'This award is no longer pending.')
             A.Loot.Confirm(session)
         end)
-    end,true,12)
+    end,true,16)
     local function session()
         if not p.archive then return A.Group.ManagedSession(p.offer) end
     end
     p.manageSession=session
     local function disposition(label,outcome,fromRight)
-        return button(p,label,rightEdge(fromRight),height-30,92,22,function()
+        return button(p,label,rightEdge(fromRight),height-54,138,34,function()
             A.Safe(function() A.Loot.Dispose(assert(session(),'This session is no longer active.'),outcome) end)
-        end,false,11)
+        end,false,14)
     end
-    p.disenchant=disposition('Disenchant','disenchanted',302)
-    p.bank=disposition('Guild Bank','banked',206)
-    p.cancel=button(p,'Cancel',inset,height-30,64,22,function() A.Safe(function() A.Loot.Cancel(assert(session())) end) end,false,11)
-    p.reassign=button(p,'Other raider…',inset+68,height-30,96,22,function() A.Safe(function()
+    p.disenchant=disposition('Disenchant','disenchanted',504)
+    p.bank=disposition('Guild Bank','banked',358)
+    p.cancel=button(p,'Cancel',inset,height-54,110,34,function() A.Safe(function() A.Loot.Cancel(assert(session())) end) end,false,13)
+    p.reassign=button(p,'Other raider…',inset+118,height-54,155,34,function() A.Safe(function()
         local s=assert(session());U.Dialog('Select recipient',{{'Character Name',''}},function(v) A.Loot.Assign(s,v[1]) end,'Enter a raid character, including a non-bidder. Confirm the award separately in Active Loot Session.',2,'Select')
-    end) end,false,11)
-    p.undo=button(p,'Undo GP',inset,height-30,70,22,function() A.Safe(function()
+    end) end,false,13)
+    p.undo=button(p,'Undo GP',inset,height-54,110,34,function() A.Safe(function()
         local s=assert(session());U.Dialog('Undo loot GP',{{'Reason',''}},function(v) A.Loot.Undo(s,v[1]) end,'Reverses the GP charge, not the physical delivery.')
-    end) end,false,11)
+    end) end,false,13)
 end
 function U.RefreshLootView(p,offer)
     if not offer then return end
@@ -1278,18 +1262,18 @@ function U.RefreshLootView(p,offer)
     p.undo:SetShown(not not (editable and offer.s=='awarded'))
 end
 function U.BuildLootTab(parent)
-    local height=L.contentHeight-28
-    local p=box(parent,0,28,L.contentWidth,height,C.bg);U.lootTabPanel=p;S.CreateRosterPanel(p)
-    p.title=label(p,'Active Loot Session',10,6,L.contentWidth-160,13,C.gold,'section')
-    p.empty=label(p,'No loot competition has been announced yet.',10,40,L.contentWidth-20,12,C.muted)
+    local height=L.contentHeight-46
+    local p=box(parent,0,46,L.contentWidth,height,C.bg);U.lootTabPanel=p;S.CreateRosterPanel(p)
+    p.title=label(p,'Active Loot Session',20,16,L.contentWidth-40,20,C.gold,'section')
+    p.empty=label(p,'No loot competition has been announced yet.',20,82,L.contentWidth-40,16,C.muted)
     local card=CreateFrame('Frame',nil,p);p.card=card
     card:SetAllPoints(p);buildCompetition(card,L.contentWidth,height)
     local function navigate(step)
         local entry=p.list and p.list[(p.index or 1)+step]
         if entry then U.browseLoot=entry.id;U.RefreshLootTab() end
     end
-    p.older=button(p,'Older',L.contentWidth-142,5,66,20,function() navigate(1) end,false,11)
-    p.newer=button(p,'Newer',L.contentWidth-72,5,66,20,function() navigate(-1) end,false,11)
+    p.older=button(p,'Previous session',L.contentWidth-300,10,148,26,function() navigate(1) end,false,12)
+    p.newer=button(p,'More recent',L.contentWidth-144,10,124,26,function() navigate(-1) end,false,12)
     p:Hide()
 end
 function U.LiveOffer(id)
@@ -1324,10 +1308,10 @@ local function showArchive(p,s)
     if not p.detail then
         local overlay=box(p,4,4,PAGE_WIDTH-8,L.contentHeight-8,C.bg);p.detail=overlay
         overlay:SetFrameLevel(p:GetFrameLevel()+8);overlay:EnableMouse(true)
-        overlay.title=label(overlay,'',10,6,PAGE_WIDTH-180,13,C.gold,'section')
+        overlay.title=label(overlay,'',18,12,PAGE_WIDTH-280,18,C.gold,'section')
         local card=CreateFrame('Frame',nil,overlay);overlay.card=card;card.archive=true;card:SetAllPoints(overlay)
         buildCompetition(card,PAGE_WIDTH-8,L.contentHeight-8)
-        button(overlay,'Back to Award History',PAGE_WIDTH-164,5,146,20,function() overlay:Hide() end,false,11)
+        button(overlay,'Back to Award History',PAGE_WIDTH-220,9,190,28,function() overlay:Hide() end,false,13)
         overlay:SetScript('OnHide',function() card.offer=nil;overlay.session=nil;overlay.database=nil end)
     end
     local d=A.Data();local overlay=p.detail;local raid=d.raids[s.raid]
@@ -1335,28 +1319,27 @@ local function showArchive(p,s)
     overlay.title:SetText('Archived loot session'..(raid and '  /  '..raid.name or ''))
     overlay:Show();U.RefreshLootView(overlay.card,A.Group.Snapshot(d,s))
 end
-local LOOT_ROWS=18
 function U.BuildLoot(parent)
     local p=S.CreateSection(parent,'Award History',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label)
     U.pages.Loot=p;U.lootOffset=0
-    local sessionX=PAGE_WIDTH-6-130
-    local searchWidth=sessionX-6-4
-    U.lootSearch=input(p,6,30,searchWidth,22,'');U.lootSearch:SetMaxLetters(100)
-    U.lootSearchHint=label(U.lootSearch:GetParent(),'Search character / Main / item',8,3,searchWidth-16,10,C.muted)
+    local sessionX=PAGE_WIDTH-18-188
+    local searchWidth=sessionX-18-10
+    U.lootSearch=input(p,18,48,searchWidth,30,'');U.lootSearch:SetMaxLetters(100)
+    U.lootSearchHint=label(U.lootSearch:GetParent(),'Search character / Main / item',10,5,searchWidth-20,13,C.muted)
     U.lootSearch:SetScript('OnTextChanged',function() U.lootOffset=0;U.RefreshLoot() end)
-    button(p,'Active Loot Session',sessionX,30,130,22,function() U.Show('Raid');U.lootTabShown=true;U.Refresh() end,false,11)
-    local head=box(p,6,56,PAGE_WIDTH-12,20,C.bg);S.CreateRosterHeading(head)
-    for _,col in ipairs(lootColumns) do label(head,col[1],col[2]+6,1,col[3]-12,11,C.text) end
+    button(p,'Active Loot Session',sessionX,48,188,30,function() U.Show('Raid');U.lootTabShown=true;U.Refresh() end,false,14)
+    local head=box(p,18,94,PAGE_WIDTH-58,32,C.bg);S.CreateRosterHeading(head)
+    for _,col in ipairs(lootColumns) do label(head,col[1],col[2]+10,6,col[3]-20,14,C.text) end
     U.lootRows={}
-    for i=1,LOOT_ROWS do
-        local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-12,20);row:SetPoint('TOPLEFT',6,-(76+(i-1)*20))
+    for i=1,15 do
+        local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-58,40);row:SetPoint('TOPLEFT',18,-(126+(i-1)*40))
         fill(row,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,lootColumns)
         row.cells={}
         for j,col in ipairs(lootColumns) do
-            local inset=j==4 and 24 or 6
-            row.cells[j]=label(row,'',col[2]+inset,1,col[3]-inset-6,11,C.text,'helper')
+            local inset=j==4 and 44 or 10
+            row.cells[j]=label(row,'',col[2]+inset,9,col[3]-inset-10,13,C.text,'helper')
         end
-        row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(16,16);row.icon:SetPoint('TOPLEFT',lootColumns[4][2]+4,-2)
+        row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(28,28);row.icon:SetPoint('TOPLEFT',608,-6)
         row:SetScript('OnClick',function(self)
             if self.database~=A.Data() then return end
             local s=awardSession(self.database,self.entry)
@@ -1384,10 +1367,21 @@ function U.BuildLoot(parent)
         row:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.lootRows[i]=row
     end
-    U.lootEmpty=label(p,'',16,110,PAGE_WIDTH-32,12,C.muted);U.lootEmpty:SetJustifyH('CENTER')
-    U.lootCount=label(p,'',8,L.contentHeight-20,PAGE_WIDTH-16,10,C.muted)
+    U.lootEmpty=label(p,'',32,180,PAGE_WIDTH-64,15,C.muted);U.lootEmpty:SetJustifyH('CENTER')
+    U.lootCount=label(p,'',20,L.contentHeight-44,PAGE_WIDTH-160,13,C.muted)
     p:SetScript('OnHide',function() if p.detail then p.detail:Hide() end end)
-    p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta) if p.detail and p.detail:IsShown() then return end;U.lootOffset=math.max(0,math.min(math.max(0,(U.lootTotal or 0)-LOOT_ROWS),U.lootOffset-delta*3));U.RefreshLoot() end)
+    local slider=CreateFrame('Slider',nil,p);U.lootSlider=slider
+    slider:SetSize(18,15*40);slider:SetPoint('TOPRIGHT',-19,-126);slider:SetOrientation('VERTICAL')
+    fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
+    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
+    thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
+    slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
+    slider:SetScript('OnValueChanged',function(_,value)
+        if U.updatingLootSlider then return end
+        U.lootOffset=math.floor(value+.5);U.RefreshLoot()
+    end)
+    slider:EnableMouseWheel(true);slider:SetScript('OnMouseWheel',function(_,delta) slider:SetValue(U.lootOffset-delta*3) end)
+    p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta) if p.detail and p.detail:IsShown() then return end;U.lootOffset=math.max(0,math.min(math.max(0,(U.lootTotal or 0)-15),U.lootOffset-delta*3));U.RefreshLoot() end)
 end
 function U.RefreshLoot()
     if not U.lootSearch or not A.db then return end
@@ -1407,7 +1401,10 @@ function U.RefreshLoot()
         local haystack=table.concat({charLabel(entry.character) or '',entry.character or '',entry.main or '',entry.item or '',name,when,entry.raidName or '',entry.source or '',entry.state or ''},' '):lower()
         if query=='' or haystack:find(query,1,true) then list[#list+1]={entry=entry,name=name,link=link,quality=quality,icon=icon,when=when} end
     end
-    U.lootTotal=#list;U.lootOffset=math.max(0,math.min(U.lootOffset or 0,math.max(0,#list-LOOT_ROWS)))
+    U.lootTotal=#list;U.lootOffset=math.max(0,math.min(U.lootOffset or 0,math.max(0,#list-15)))
+    U.updatingLootSlider=true
+    U.lootSlider:SetMinMaxValues(0,math.max(0,#list-15));U.lootSlider:SetValue(U.lootOffset)
+    U.lootSlider:EnableMouse(#list>15);U.lootSlider:SetAlpha(#list>15 and 1 or .35);U.updatingLootSlider=nil
     for i,row in ipairs(U.lootRows) do
         local data=list[U.lootOffset+i]
         if data then
@@ -1420,31 +1417,32 @@ function U.RefreshLoot()
         else row.entry=nil;row:Hide() end
     end
     U.lootEmpty:SetText(#list==0 and (query~='' and 'No matching loot records.' or 'No loot recorded yet.') or '')
-    U.lootCount:SetText(string.format('%d-%d / %d loot records  /  newest first',#list>0 and U.lootOffset+1 or 0,math.min(U.lootOffset+LOOT_ROWS,#list),#list))
+    U.lootCount:SetText(string.format('%d-%d / %d loot records  /  newest first',#list>0 and U.lootOffset+1 or 0,math.min(U.lootOffset+15,#list),#list))
     U.lootSearchHint:SetShown(query=='')
 end
 local bossIcons={
     ['Onyxia']='INV_Misc_Head_Dragon_01',
     ['Nythus the Dreambound']='INV_Misc_Head_Dragon_Green',
 }
-local DROP_ROWS=18
+local DROP_ROWS=20
 local dropColors={[3]={0,.44,.87,1},[4]={.64,.21,.93,1},[5]={1,.5,0,1}}
 function U.BuildDrop(parent)
-    local p=box(parent,0,28,L.contentWidth,L.contentHeight-28,C.bg);S.CreateRosterPanel(p);U.dropPanel=p;U.dropOffset=0
-    U.dropSummary=label(p,'',8,4,L.contentWidth-16,11,C.muted)
-    local w=L.contentWidth-26
-    local columns={{'Time',0,46},{'',46,20},{'Source',66,100},{'',166,20},{'Item',186,w-326},{'Awarded to',w-140,100},{'Given',w-40,40}}
-    local header=box(p,6,24,w,20,C.bg);S.CreateRosterHeading(header)
-    for _,col in ipairs(columns)do label(header,col[1],col[2]+5,1,col[3]-10,11,C.text)end
+    local p=box(parent,0,86,L.contentWidth,704,C.bg);S.CreateRosterPanel(p);U.dropPanel=p;U.dropOffset=0
+    label(p,'Drop',20,10,160,20,C.gold,'section')
+    U.dropSummary=label(p,'',190,14,L.contentWidth-220,13,C.muted);U.dropSummary:SetJustifyH('RIGHT')
+    local w=L.contentWidth-52
+    local columns={{'Drop time',0,86},{'',86,30},{'Source',116,180},{'',296,30},{'Item',326,w-560},{'Awarded to:',w-234,164},{'Given?',w-70,70}}
+    local header=box(p,12,50,w,32,C.bg);S.CreateRosterHeading(header)
+    for _,col in ipairs(columns)do label(header,col[1],col[2]+8,6,col[3]-16,13,C.text)end
     U.dropRows={}
     for i=1,DROP_ROWS do
-        local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',6,-(44+(i-1)*20));row:SetSize(w,20)
+        local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',12,-(82+(i-1)*28));row:SetSize(w,28)
         fill(row,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,columns);row.cells={}
-        for j,col in ipairs(columns)do row.cells[j]=label(row,'',col[2]+5,1,col[3]-10,11,C.text,'helper')end
-        row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(16,16);row.icon:SetPoint('TOPLEFT',168,-2)
-        row.bossIcon=row:CreateTexture(nil,'ARTWORK');row.bossIcon:SetSize(16,16);row.bossIcon:SetPoint('TOPLEFT',48,-2)
-        row.givenMark=row:CreateTexture(nil,'ARTWORK');row.givenMark:SetSize(14,14);row.givenMark:SetPoint('TOPLEFT',w-27,-3)
-        row.startLoot=button(row,'Start bidding',w-138,1,96,18,function()A.Safe(function()A.Loot.StartDrop(row.entry)end)end,false,10)
+        for j,col in ipairs(columns)do row.cells[j]=label(row,'',col[2]+8,3,col[3]-16,12,C.text,'helper')end
+        row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(22,22);row.icon:SetPoint('TOPLEFT',300,-3)
+        row.bossIcon=row:CreateTexture(nil,'ARTWORK');row.bossIcon:SetSize(22,22);row.bossIcon:SetPoint('TOPLEFT',90,-3)
+        row.givenMark=row:CreateTexture(nil,'ARTWORK');row.givenMark:SetSize(20,20);row.givenMark:SetPoint('TOPLEFT',w-45,-4)
+        row.startLoot=button(row,'Start bidding',w-230,2,156,24,function()A.Safe(function()A.Loot.StartDrop(row.entry)end)end,false,12)
         row:SetScript('OnEnter',function(self)
             if not self.entry then return end
             GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
@@ -1457,11 +1455,11 @@ function U.BuildDrop(parent)
         end)
         row:SetScript('OnLeave',function()GameTooltip:Hide()end);U.dropRows[i]=row
     end
-    U.dropEmpty=label(p,'',16,90,L.contentWidth-32,12,C.muted);U.dropEmpty:SetJustifyH('CENTER')
-    U.dropCount=label(p,'',8,410,L.contentWidth-16,10,C.muted)
-    local slider=CreateFrame('Slider',nil,p);U.dropSlider=slider;slider:SetSize(12,DROP_ROWS*20);slider:SetPoint('TOPRIGHT',-6,-44);slider:SetOrientation('VERTICAL')
+    U.dropEmpty=label(p,'',30,140,L.contentWidth-60,14,C.muted);U.dropEmpty:SetJustifyH('CENTER')
+    U.dropCount=label(p,'',20,662,L.contentWidth-40,12,C.muted)
+    local slider=CreateFrame('Slider',nil,p);U.dropSlider=slider;slider:SetSize(16,DROP_ROWS*28);slider:SetPoint('TOPRIGHT',-14,-82);slider:SetOrientation('VERTICAL')
     fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(10,28);thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
+    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(14,36);thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)if not U.updatingDropSlider then U.dropOffset=math.floor(value+.5);U.RefreshDrop()end end)
     local function scroll(_,delta)U.dropOffset=math.max(0,math.min(math.max(0,(U.dropTotal or 0)-DROP_ROWS),U.dropOffset-delta*3));U.RefreshDrop()end
@@ -1486,7 +1484,7 @@ function U.RefreshDrop()
             row.startLoot:SetShown(e.awardedTo=='')
             row.startLoot.caption:SetText(e.competition=='bidding' and 'Bidding…' or (e.competition=='pending' or e.competition=='review') and 'Awaiting ML' or (e.competition=='undone' and 'Award reversed') or ((e.readOnly or not canBid) and 'Not announced' or 'Start bidding'))
             enabled(row.startLoot,canBid and not e.readOnly and not e.competition)
-            local values={date('%H:%M',e.time),'',boss,'',name,charLabel(e.awardedTo),e.destination and '—' or ''}
+            local values={date('%H:%M:%S',e.time),'',boss,'',name,charLabel(e.awardedTo),e.destination and '—' or ''}
             for j,value in ipairs(values)do row.cells[j]:SetText(value);row.cells[j]:SetTextColor(unpack(j==5 and dropColors[e.quality] or C.text))end
         end
     end
@@ -1497,9 +1495,7 @@ function U.RefreshDrop()
     U.updatingDropSlider=true;U.dropSlider:SetMinMaxValues(0,math.max(0,#list-DROP_ROWS));U.dropSlider:SetValue(U.dropOffset);U.dropSlider:EnableMouse(#list>DROP_ROWS);U.dropSlider:SetAlpha(#list>DROP_ROWS and 1 or .35);U.updatingDropSlider=false
 end
 
-local BUFF_ROWS=17
--- Column captions that fit a 32 px cell; the full title is in the header tooltip.
-local buffShort={mightWisdom='M / W',int='Int',fort='Stam',shadow='Shad',weapon='Wpn',special='Spec'}
+local BUFF_ROWS=20
 local function buffTooltip(self)
     GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(self.tipTitle or '')
     if self.tipDetail then GameTooltip:AddLine(self.tipDetail,.85,.85,.8,true) end
@@ -1517,12 +1513,12 @@ local function preparationRaid()
     return raid and raid.name or A.Instances[U.instance or 1].name
 end
 local function buildSupplyCheck(parent,selection)
-    local f=CreateFrame('Frame',nil,parent);f:SetSize(150,22);f:SetPoint('TOPLEFT',296,-30)
+    local f=CreateFrame('Frame',nil,parent);f:SetSize(216,34);f:SetPoint('TOPLEFT',486,-73)
     f:EnableMouse(true);fill(f,C.row);S.CreateInset(f)
     local title='Readiness status'
-    label(f,title,8,2,116,11,C.text,'helper')
-    local mark=f:CreateTexture(nil,'ARTWORK');mark:SetPoint('CENTER',f,'RIGHT',-13,0)
-    local unknown=label(f,'?',128,2,16,12,C.muted,'helper');unknown:SetJustifyH('CENTER');unknown:Hide()
+    label(f,title,12,5,170,15,C.text,'helper')
+    local mark=f:CreateTexture(nil,'ARTWORK');mark:SetPoint('CENTER',f,'RIGHT',-18,0)
+    local unknown=label(f,'?',184,4,22,18,C.muted,'helper');unknown:SetJustifyH('CENTER');unknown:Hide()
     local rows,zone
     local function tooltip()
         GameTooltip:SetOwner(f,'ANCHOR_RIGHT');GameTooltip:SetText(title)
@@ -1565,9 +1561,9 @@ local function buildSupplyCheck(parent,selection)
         state,rows=A.Consumables.BagReadiness(sp,zone,staff,A.Compat.BagCount)
         local st=supplyStyles[state]
         unknown:SetShown(state=='unknown');mark:SetShown(state~='unknown')
-        if st[5] then mark:SetTexture(st[5]);mark:SetSize(14,14);mark:SetVertexColor(1,1,1,1)
+        if st[5] then mark:SetTexture(st[5]);mark:SetSize(20,20);mark:SetVertexColor(1,1,1,1)
         elseif state=='partial' then
-            mark:SetTexture('Interface\\Buttons\\WHITE8X8');mark:SetSize(10,2);mark:SetVertexColor(st[2],st[3],st[4],1)
+            mark:SetTexture('Interface\\Buttons\\WHITE8X8');mark:SetSize(14,3);mark:SetVertexColor(st[2],st[3],st[4],1)
         end
         if GameTooltip:IsOwned(f) then tooltip() end
     end
@@ -1591,27 +1587,28 @@ function U.BuildConsumables(parent)
     local _,token=UnitClass('player')
     for i,c in ipairs(D.classes) do if c[1]:upper()==A.Compat.Text(token) then ci=i;break end end
     
-    local function picker(x,w,max,onPick)
-        local menu=CreateFrame('Frame',nil,p);menu:SetSize(w,max*22+6)
-        menu:SetPoint('TOPLEFT',x,-53);menu:SetFrameLevel(p:GetFrameLevel()+35)
+    local function picker(caption,x,max,onPick)
+        label(p,caption,x,49,216,14,C.muted)
+        local menu=CreateFrame('Frame',nil,p);menu:SetSize(216,max*31+8)
+        menu:SetPoint('TOPLEFT',x,-110);menu:SetFrameLevel(p:GetFrameLevel()+35)
         menu:EnableMouse(true);fill(menu,C.bg);S.CreateContentPanel(menu)
-        local btn=button(p,'',x,30,w,22,function()
+        local btn=button(p,'',x,73,216,34,function()
             local was=menu:IsShown();for _,m in ipairs(p.menus) do m:Hide() end
             if not was then menu:Show() end
-        end,false,12)
+        end,false,15)
         local options={}
-        for i=1,max do local n=i;options[i]=button(menu,'',3,3+(i-1)*22,w-6,21,function()menu:Hide();onPick(n)end,false,11) end
+        for i=1,max do local n=i;options[i]=button(menu,'',4,4+(i-1)*31,208,30,function()menu:Hide();onPick(n)end,false,14) end
         menu:Hide();table.insert(p.menus,menu);return btn,options,menu
     end
     local refresh;p.menus={}
-    local classBtn,classes=picker(6,130,#D.classes,function(n)ci=n;si=2;refresh()end)
-    local specBtn,specs,specMenu=picker(140,150,4,function(n)si=n+1;refresh()end)
+    local classBtn,classes=picker('Class',22,#D.classes,function(n)ci=n;si=2;refresh()end)
+    local specBtn,specs,specMenu=picker('Specialization',254,4,function(n)si=n+1;refresh()end)
     local stock=buildSupplyCheck(p,function() local c=D.classes[ci];return c,c[si] end);p.stock=stock
     local toggle=CreateFrame('CheckButton',nil,p)
-    toggle:SetSize(120,22);toggle:SetPoint('LEFT',stock,'RIGHT',10,0)
-    local square,tick=S.CreateBossCheck(toggle);square:SetSize(14,14);tick:SetSize(14,14);toggle:SetCheckedTexture(tick)
-    local captionSize=11
-    label(toggle,'Show missing',22,(toggle:GetHeight()-captionSize-6)/2,96,captionSize,C.text,'helper')
+    toggle:SetSize(225,51);toggle:SetPoint('LEFT',stock,'RIGHT',18,0)
+    local square,tick=S.CreateBossCheck(toggle);square:SetSize(24,24);tick:SetSize(24,24);toggle:SetCheckedTexture(tick)
+    local captionSize=19.125
+    label(toggle,'Show missing',34.5,(toggle:GetHeight()-captionSize-8)/2,188,captionSize,C.text,'helper')
     local function syncToggle() toggle:SetChecked(A.BuffAlert.IsEnabled()) end
     toggle:SetScript('OnShow',syncToggle);syncToggle()
     toggle:SetScript('OnClick',function(self) A.BuffAlert.SetEnabled(self:GetChecked()) end)
@@ -1627,8 +1624,8 @@ function U.BuildConsumables(parent)
         [71]='Ability_Warrior_SavageBlow',[72]='Ability_Warrior_InnerRage',[73]='INV_Shield_06'}
     local function choice(b,name,class,sp)
         if not b.choiceIcon then
-            b.choiceIcon=b:CreateTexture(nil,'ARTWORK');b.choiceIcon:SetSize(14,14);b.choiceIcon:SetPoint('LEFT',5,0)
-            b.caption:ClearAllPoints();b.caption:SetPoint('LEFT',24,0);b.caption:SetWidth(b:GetWidth()-30);b.caption:SetJustifyH('LEFT')
+            b.choiceIcon=b:CreateTexture(nil,'ARTWORK');b.choiceIcon:SetSize(21,21);b.choiceIcon:SetPoint('LEFT',9,0)
+            b.caption:ClearAllPoints();b.caption:SetPoint('LEFT',37,0);b.caption:SetWidth(b:GetWidth()-45);b.caption:SetJustifyH('LEFT')
         end
         if class then A.Compat.ApplyClassIcon(b.choiceIcon,class:upper())
         else b.choiceIcon:SetTexture('Interface\\Icons\\'..(sp[3]=='Tank' and sp[2]==103 and 'Ability_Racial_BearForm' or treeIcons[sp[2]])) end
@@ -1644,7 +1641,7 @@ function U.BuildConsumables(parent)
             local b=pool[used]
             if not b then
                 b=CreateFrame('Button',nil,slot.body);pool[used]=b
-                b.caption=label(b,'',0,0,width,11,C.text)
+                b.caption=label(b,'',0,0,width,15,C.text)
                 b:SetScript('OnEnter',function(self)
                     if self.link then
                         GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
@@ -1656,14 +1653,14 @@ function U.BuildConsumables(parent)
             end
             -- A pooled token can change from an effect label to an item after selecting a spec.
             if b.kind~=kind then
-                typography(b.caption,11,kind=='effect' and 'helper' or 'body')
+                typography(b.caption,15,kind=='effect' and 'helper' or 'body')
                 b.caption:SetTextColor(unpack(kind=='effect' and effectGold or kind=='link' and C.text or C.muted))
                 b.kind=kind
             end
             b.link=link;b.caption:SetWidth(0);b.caption:SetText(text)
             local length=math.min(width,math.ceil(b.caption:GetStringWidth())+2)
-            if x>0 and x+length>width then x=0;y=y+16 end
-            b.caption:SetWidth(length);b:SetSize(length,16)
+            if x>0 and x+length>width then x=0;y=y+22 end
+            b.caption:SetWidth(length);b:SetSize(length,22)
             b:ClearAllPoints();b:SetPoint('TOPLEFT',x,-y);b:EnableMouse(link~=nil);b:Show()
             if link and link:sub(1,5)=='item:' then A.Compat.RequestItem(link) end
             return x+length
@@ -1674,7 +1671,7 @@ function U.BuildConsumables(parent)
                 if n>1 then x=token('/',nil,x+3,'separator')+3 end
                 x=token(v.name,v.link,x,'link')
             end
-            y=y+(row.note and 17 or 19)
+            y=y+(row.note and 23 or 27)
         end
         for i=used+1,#pool do pool[i]:Hide() end
         slot.body:SetHeight(math.max(y,slot.height))
@@ -1686,76 +1683,76 @@ function U.BuildConsumables(parent)
         end
     end
     local slots={}
-    local w=(PAGE_WIDTH-18)/2
-    local left,right=6,PAGE_WIDTH/2+3
-    local panels={{left,58,146},{left,210,246},{right,58,166},{right,230,92},{right,328,128}}
+    local w=PAGE_WIDTH/2-36
+    local left,right=22,PAGE_WIDTH/2+12
+    local panels={{left,130,234},{left,378,384},{right,130,264},{right,408,146},{right,568,194}}
     for i,area in ipairs(panels) do
         local panel=box(p,area[1],area[2],w,area[3],C.bg)
-        local heading=label(panel,'',8,4,w-16,12,C.gold,'section')
-        local sub=label(panel,'',8,5,w-16,11,C.text)
-        local height=area[3]-30
+        local heading=label(panel,'',15,10,w-30,18,C.gold,'section')
+        local sub=label(panel,'',15,12,w-30,15,C.text)
+        local height=area[3]-54
         local scroll=CreateFrame('ScrollFrame',nil,panel)
-        scroll:SetSize(w-16,height);scroll:SetPoint('TOPLEFT',8,-26)
-        local body=CreateFrame('Frame',nil,scroll);body:SetSize(w-16,height);scroll:SetScrollChild(body)
+        scroll:SetSize(w-30,height);scroll:SetPoint('TOPLEFT',15,-46)
+        local body=CreateFrame('Frame',nil,scroll);body:SetSize(w-30,height);scroll:SetScrollChild(body)
         local thumb=panel:CreateTexture(nil,'OVERLAY');thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.69,.58,.38,.8);thumb:SetWidth(3)
         local slot={heading=heading,sub=sub,scroll=scroll,body=body,height=height,tokens={},thumb=thumb,range=0}
         slot.move=function(pos)
             pos=math.max(0,math.min(slot.range,pos));scroll:SetVerticalScroll(pos)
-            thumb:ClearAllPoints();thumb:SetPoint('TOPRIGHT',-3,-26-(slot.range>0 and pos/slot.range*(height-slot.thumbHeight) or 0))
+            thumb:ClearAllPoints();thumb:SetPoint('TOPRIGHT',-5,-46-(slot.range>0 and pos/slot.range*(height-slot.thumbHeight) or 0))
         end
-        scroll:EnableMouseWheel(true);scroll:SetScript('OnMouseWheel',function(_,d) slot.move(scroll:GetVerticalScroll()-d*32) end)
+        scroll:EnableMouseWheel(true);scroll:SetScript('OnMouseWheel',function(_,d) slot.move(scroll:GetVerticalScroll()-d*44) end)
         slots[i]=slot
     end
     refresh=function()
         local c=D.classes[ci];local sp=c[si]
         choice(classBtn,c[1],c[1]);choice(specBtn,sp[1],nil,sp)
-        specMenu:SetHeight((#c-1)*22+6)
+        specMenu:SetHeight((#c-1)*31+8)
         for i,b in ipairs(specs) do local entry=c[i+1];b:SetShown(entry~=nil);if entry then choice(b,entry[1],nil,entry) end end
         if stock:IsVisible() then stock:refresh() end
         for i,section in ipairs(D.Guide(c,sp)) do
             local slot=slots[i];local heading,sub=slot.heading,slot.sub
             heading:SetText(section[1])
-            local offset=8+math.ceil(heading:GetStringWidth())+5
-            sub:ClearAllPoints();sub:SetPoint('TOPLEFT',offset,-5);sub:SetWidth(w-offset-8)
+            local offset=15+math.ceil(heading:GetStringWidth())+6
+            sub:ClearAllPoints();sub:SetPoint('TOPLEFT',offset,-12);sub:SetWidth(w-offset-15)
             sub:SetText('|cffc5ab78- '..section[2]..'|r')
-            drawGuide(slot,section[3],w-16)
+            drawGuide(slot,section[3],w-30)
         end
     end
     p:SetScript('OnHide',function()for _,m in ipairs(p.menus) do m:Hide() end end)
     refresh();return p
 end
 function U.BuildBuffCheck(parent)
-    local p=box(parent,0,28,L.contentWidth,L.contentHeight-28,C.bg);S.CreateRosterPanel(p);U.buffPanel=p
+    local p=box(parent,0,86,L.contentWidth,704,C.bg);S.CreateRosterPanel(p);U.buffPanel=p
     U.buffOffset=0;U.buffRows={};U.buffHeaders={}
-    label(p,'Announce:',8,5,60,11,C.muted)
+    label(p,'Buff Check',20,10,210,20,C.gold,'section')
     U.buffAnnouncements={
-        button(p,'Raid buffs',68,4,82,20,function() A.Buffs.Announce('raid') end,false,11),
-        button(p,'Consumes',154,4,82,20,function() A.Buffs.Announce('consumes') end,false,11),
-        button(p,'All missing',240,4,82,20,function() A.Buffs.Announce() end,false,11),
+        button(p,'Announce raid buffs',L.contentWidth-544,5,170,28,function() A.Buffs.Announce('raid') end,false,13),
+        button(p,'Announce consumes',L.contentWidth-368,5,170,28,function() A.Buffs.Announce('consumes') end,false,13),
+        button(p,'Announce missing',L.contentWidth-192,5,170,28,function() A.Buffs.Announce() end,false,13),
     }
-    U.buffCount=label(p,'',L.contentWidth-168,5,160,10,C.muted);U.buffCount:SetJustifyH('RIGHT')
-    local startX,cellWidth=128,(L.contentWidth-134)/#A.Buffs.columns
+    U.buffCount=label(p,'',174,13,L.contentWidth-734,13,C.muted);U.buffCount:SetJustifyH('RIGHT')
+    local startX,cellWidth=244,(L.contentWidth-256)/#A.Buffs.columns
     local groups={{'Raid buffs',1,7},{'Consumables',8,12}}
     for _,group in ipairs(groups) do
-        local t=label(p,group[1],startX+(group[2]-1)*cellWidth,26,(group[3]-group[2]+1)*cellWidth,10,C.gold)
+        local t=label(p,group[1],startX+(group[2]-1)*cellWidth,39,(group[3]-group[2]+1)*cellWidth,12,C.gold)
         t:SetJustifyH('CENTER')
     end
-    label(p,'Character Name',8,72,112,11,C.text)
+    label(p,'Character Name',22,78,214,14,C.text)
     for i,col in ipairs(A.Buffs.columns) do
-        local b=CreateFrame('Button',nil,p);b:SetSize(cellWidth,48);b:SetPoint('TOPLEFT',startX+(i-1)*cellWidth,-44)
-        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(16,16);b.icon:SetPoint('TOP',0,0);b.icon:SetTexture(col.icon)
-        local t=label(b,buffShort[col.key] or col.short,0,16,cellWidth,10,C.text);t:SetJustifyH('CENTER')
-        b.activeCount=label(b,'',0,31,cellWidth,10,C.gold);b.activeCount:SetJustifyH('CENTER')
+        local b=CreateFrame('Button',nil,p);b:SetSize(cellWidth,64);b:SetPoint('TOPLEFT',startX+(i-1)*cellWidth,-60)
+        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(20,20);b.icon:SetPoint('TOP',0,0);b.icon:SetTexture(col.icon)
+        local t=label(b,col.short,0,21,cellWidth,10,C.text);t:SetHeight(26);t:SetJustifyH('CENTER')
+        b.activeCount=label(b,'',0,48,cellWidth,11,C.gold);b.activeCount:SetJustifyH('CENTER')
         b.tipTitle=col.title;b:SetScript('OnEnter',buffTooltip);b:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.buffHeaders[i]=b
     end
     for i=1,BUFF_ROWS do
-        local row=box(p,6,94+(i-1)*18,L.contentWidth-12,18,i%2==0 and {.08,.11,.15,1} or C.bg)
-        row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(14,14);row.icon:SetPoint('LEFT',3,0)
-        row.name=label(row,'',21,0,startX-30,11,C.text);row.cells={}
+        local row=box(p,12,126+(i-1)*26,L.contentWidth-24,26,i%2==0 and {.08,.11,.15,1} or C.bg)
+        row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(20,20);row.icon:SetPoint('LEFT',4,0)
+        row.name=label(row,'',30,3,startX-48,13,C.text);row.cells={}
         for j,col in ipairs(A.Buffs.columns) do
-            local cell=CreateFrame('Frame',nil,row);cell:SetSize(cellWidth,18);cell:SetPoint('TOPLEFT',startX-6+(j-1)*cellWidth,0)
-            cell.mark=label(cell,'',0,0,cellWidth,12,C.text);cell.mark:SetJustifyH('CENTER')
+            local cell=CreateFrame('Frame',nil,row);cell:SetSize(cellWidth,26);cell:SetPoint('TOPLEFT',startX-12+(j-1)*cellWidth,0)
+            cell.mark=label(cell,'',0,1,cellWidth,17,C.text);cell.mark:SetJustifyH('CENTER')
             if col.key=='elixir' or col.key=='weapon' or col.key=='special' then
                 cell.hasDetail=true;cell:EnableMouse(false)
                 cell:SetScript('OnEnter',buffTooltip)
@@ -1766,8 +1763,8 @@ function U.BuildBuffCheck(parent)
         end
         U.buffRows[i]=row
     end
-    label(p,'Green = active, red = missing, — = not needed, yellow — = offline / out of range.',8,402,L.contentWidth-16,10,C.muted)
-    label(p,'Scroll for more raiders. Special = poisons, class imbues and mage familiars.',8,416,L.contentWidth-16,10,C.muted)
+    label(p,'Active / applicable: green = complete, red = missing. —: not needed; yellow —: offline / outside / unknown location.',20,660,L.contentWidth-40,11,C.muted)
+    label(p,'Scroll for more raiders. Consumables are checked against the approved spec list. Poisons, class imbues and mage familiars appear under Special.',20,680,L.contentWidth-40,11,C.muted)
     p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta)
         U.buffOffset=math.max(0,math.min(math.max(0,(U.buffTotal or 0)-BUFF_ROWS),U.buffOffset-delta*3));U.RefreshBuffs()
     end)
@@ -1800,7 +1797,7 @@ function U.RefreshBuffs()
             A.Compat.ApplyClassIcon(row.icon,entry.class)
             for j,col in ipairs(A.Buffs.columns) do
                 local status=entry.states[col.key];local cell=row.cells[j]
-                local code=entry.excluded and 'X' or status.code;cell.mark:SetText(code=='X' and '—' or code=='Y' and '|TInterface\\RaidFrame\\ReadyCheck-Ready:13|t' or code=='N' and '|TInterface\\RaidFrame\\ReadyCheck-NotReady:13|t' or code=='A' and '—' or '?')
+                local code=entry.excluded and 'X' or status.code;cell.mark:SetText(code=='X' and '—' or code=='Y' and '|TInterface\\RaidFrame\\ReadyCheck-Ready:17|t' or code=='N' and '|TInterface\\RaidFrame\\ReadyCheck-NotReady:17|t' or code=='A' and '—' or '?')
                 cell.mark:SetTextColor(unpack(code=='X' and {1,.82,.15,1} or code=='U' and C.gold or C.muted));cell.status=code
                 if cell.hasDetail then
                     local detail=code=='N' and A.Buffs.MissingDetail(entry,col.key) or nil
@@ -1815,9 +1812,9 @@ function U.RefreshBuffs()
         else row:Hide() end
     end
 end
-local GUILD_PAGE_SIZE=19
-local guildWidth=PAGE_WIDTH-28
-local guildColumns={{'Class',0,44},{'Main',44,150},{'Rank',194,110},{'Alts',304,guildWidth-526},{'EP',guildWidth-222,54},{'GP',guildWidth-168,54},{'Prio',guildWidth-114,58},{'Addon',guildWidth-56,56}}
+local GUILD_PAGE_SIZE=17
+local guildWidth=PAGE_WIDTH-64
+local guildColumns={{'Class',0,64},{'Main',64,280},{'Rank',344,200},{'Alts',544,guildWidth-874},{'EP',guildWidth-330,80},{'GP',guildWidth-250,80},{'Prio',guildWidth-170,84},{'Addon',guildWidth-86,86}}
 local guildSortKeys={'class','main','rank','alts','ep','gp','pr','addon'}
 local rosterRowColors={{.065,.067,.072,1},{.043,.044,.048,1}}
 local function guildSortValue(row,key)
@@ -1839,11 +1836,11 @@ end
 function U.BuildGuild(parent)
     local p=box(parent,L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,C.panel);U.pages.Guild=p
     U.guildOffset=0;U.guildRows={};U.guildHeaders={};U.guildSort='rank';U.guildDescending=false
-    local head=box(p,6,6,guildWidth,22,C.bg);S.CreateRosterHeading(head)
+    local head=box(p,18,12,guildWidth,36,C.bg);S.CreateRosterHeading(head)
     for i,col in ipairs(guildColumns) do
         local key=guildSortKeys[i]
-        local b=CreateFrame('Button',nil,head);b:SetPoint('TOPLEFT',col[2],0);b:SetSize(col[3],22)
-        local caption=label(b,col[1],6,2,col[3]-12,11,C.text);b.caption=caption
+        local b=CreateFrame('Button',nil,head);b:SetPoint('TOPLEFT',col[2],0);b:SetSize(col[3],36)
+        local caption=label(b,col[1],10,7,col[3]-20,15,C.text);b.caption=caption
         if i==1 or i>=5 then caption:SetJustifyH('CENTER') end
         b:SetScript('OnClick',function()
             if U.guildSort==key then U.guildDescending=not U.guildDescending
@@ -1853,17 +1850,17 @@ function U.BuildGuild(parent)
         U.guildHeaders[i]=b
     end
     for i=1,GUILD_PAGE_SIZE do
-        local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',6,-(28+(i-1)*21));row:SetSize(guildWidth,21)
+        local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',18,-(48+(i-1)*42));row:SetSize(guildWidth,42)
         row.bg=fill(row,rosterRowColors[(i-1)%2+1]);S.CreateRosterRow(row,guildColumns)
         row.cells={};row.altIcons={}
         for _,j in ipairs({2,3,5,6,7,8}) do
-            local col=guildColumns[j];row.cells[j]=label(row,'',col[2]+6,1,col[3]-12,12,C.text,'helper')
+            local col=guildColumns[j];row.cells[j]=label(row,'',col[2]+10,10,col[3]-20,15,C.text,'helper')
             if j>=5 then row.cells[j]:SetJustifyH('CENTER') end
         end
-        row.primary=CreateFrame('Button',nil,row);row.primary:SetSize(16,16);row.primary:SetPoint('LEFT',14,0)
+        row.primary=CreateFrame('Button',nil,row);row.primary:SetSize(32,32);row.primary:SetPoint('LEFT',16,0)
         row.primary.icon=row.primary:CreateTexture(nil,'ARTWORK');row.primary.icon:SetAllPoints()
         row.primary:SetScript('OnEnter',guildCharacterTooltip);row.primary:SetScript('OnLeave',function() GameTooltip:Hide() end)
-        row.more=label(row,'',guildColumns[4][2]+guildColumns[4][3]-26,2,22,10,C.muted)
+        row.more=label(row,'',guildColumns[4][2]+guildColumns[4][3]-30,11,26,13,C.muted)
         row:SetScript('OnEnter',function(self)
             if not self.data then return end
             GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(self.data.main)
@@ -1877,12 +1874,12 @@ function U.BuildGuild(parent)
         row:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.guildRows[i]=row
     end
-    U.guildEmpty=label(p,'',16,70,PAGE_WIDTH-32,12,C.muted);U.guildEmpty:SetJustifyH('CENTER')
-    U.guildCount=label(p,'',8,L.contentHeight-29,PAGE_WIDTH-16,10,C.muted)
+    U.guildEmpty=label(p,'',32,90,PAGE_WIDTH-64,15,C.muted);U.guildEmpty:SetJustifyH('CENTER')
+    U.guildCount=label(p,'',20,L.contentHeight-30,PAGE_WIDTH-160,13,C.muted)
     local slider=CreateFrame('Slider',nil,p);U.guildSlider=slider
-    slider:SetSize(12,GUILD_PAGE_SIZE*21);slider:SetPoint('TOPRIGHT',-6,-28);slider:SetOrientation('VERTICAL')
+    slider:SetSize(18,GUILD_PAGE_SIZE*42);slider:SetPoint('TOPRIGHT',-20,-48);slider:SetOrientation('VERTICAL')
     fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(10,28)
+    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
     thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
@@ -1909,14 +1906,14 @@ function U.RefreshGuild()
         if data then
             row:Show();row.cells[2]:SetText(data.main);row.cells[3]:SetText(data.rank)
             row.cells[5]:SetText(fmt(data.ep));row.cells[6]:SetText(fmt(data.gp));row.cells[7]:SetText(fmt(data.pr))
-            row.cells[8]:SetText(data.addon==1 and '|TInterface\\RaidFrame\\ReadyCheck-Ready:13|t' or data.addon==-1 and '|TInterface\\RaidFrame\\ReadyCheck-NotReady:13|t' or '—')
+            row.cells[8]:SetText(data.addon==1 and '|TInterface\\RaidFrame\\ReadyCheck-Ready:18|t' or data.addon==-1 and '|TInterface\\RaidFrame\\ReadyCheck-NotReady:18|t' or '—')
             row.primary.character=data.mainCharacter;A.Compat.ApplyClassIcon(row.primary.icon,data.mainCharacter and data.mainCharacter.class)
             row.cells[2]:SetTextColor(A.Compat.ClassColor(data.primary.class))
-            local maxAlts=math.floor((guildColumns[4][3]-30)/20)
+            local maxAlts=math.floor((guildColumns[4][3]-44)/36)
             for j=1,math.min(maxAlts,#data.alts) do
                 local b=row.altIcons[j]
                 if not b then
-                    b=CreateFrame('Button',nil,row);b:SetSize(16,16);b:SetPoint('TOPLEFT',guildColumns[4][2]+6+(j-1)*20,-2.5)
+                    b=CreateFrame('Button',nil,row);b:SetSize(32,32);b:SetPoint('TOPLEFT',guildColumns[4][2]+10+(j-1)*36,-5)
                     b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetAllPoints()
                     b:SetScript('OnEnter',guildCharacterTooltip);b:SetScript('OnLeave',function() GameTooltip:Hide() end)
                     row.altIcons[j]=b
@@ -1938,19 +1935,22 @@ function U.RefreshGuild()
 end
 function U.Create()
     if U.frame then return end
-    compactLayout()
+    -- Only discard anchors from the compact shell, once; preserve other preferences.
+    local ui=A.db.ui
+    if ui.layout==2 then ui.scale=1;ui.position=nil end
+    ui.layout=3
     local f=CreateFrame('Frame','RedoubtRaidToolFrame',UIParent); U.frame=f
     f:SetSize(WINDOW_WIDTH,WINDOW_HEIGHT); f:SetFrameStrata('DIALOG'); f:SetClampedToScreen(true); f:EnableMouse(true)
     S.CreateNineSlicePanel(f)
-    local header=box(f,0,0,WINDOW_WIDTH,34,{.06,.06,.07,1}); U.header=header; header.bg:SetAlpha(0); S.CreateHeader(header); header:EnableMouse(true); f:SetMovable(true); header:RegisterForDrag('LeftButton')
+    local header=box(f,0,0,WINDOW_WIDTH,110,{.06,.06,.07,1}); U.header=header; header.bg:SetAlpha(0); S.CreateHeader(header); header:EnableMouse(true); f:SetMovable(true); header:RegisterForDrag('LeftButton')
     header:SetScript('OnDragStart',function() f:StartMoving() end)
     header:SetScript('OnDragStop',function()
         f:StopMovingOrSizing(); local point,_,relative,x,y=f:GetPoint(); A.db.ui.position={point,relative,x,y}
     end)
-    U.logo=header:CreateTexture(nil,'ARTWORK'); U.logo:SetSize(28,28); U.logo:SetPoint('TOPLEFT',8,-3)
+    U.logo=header:CreateTexture(nil,'ARTWORK'); U.logo:SetSize(136,136); U.logo:SetPoint('TOPLEFT',18,20)
     U.logo:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\RedoubtEmblem.tga'); U.logo:SetTexCoord((128-64/(.95*.90))/256,(128+64/(.95*.90))/256,(155-71/(.95*.90))/256,(155+71/(.95*.90))/256)
     U.logo:SetVertexColor(1,1,1,1); U.logo:SetAlpha(1)
-    U.logoShield=header:CreateTexture(nil,'OVERLAY'); U.logoShield:SetSize(30.5,30.5); U.logoShield:SetPoint('TOPLEFT',6.75,-1.75)
+    U.logoShield=header:CreateTexture(nil,'OVERLAY'); U.logoShield:SetSize(148,148); U.logoShield:SetPoint('TOPLEFT',12,26)
     U.logoShield:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\ShieldFrame.tga')
     if header.CreateMaskTexture and U.logo.AddMaskTexture then
         U.logoMask=header:CreateMaskTexture(nil,'ARTWORK')
@@ -1958,37 +1958,35 @@ function U.Create()
         U.logoMask:SetAllPoints(U.logo)
         U.logo:AddMaskTexture(U.logoMask)
     end
-    U.heading=label(header,'Redoubt Raid Tool',44,6,0,15,{228/255,192/255,120/255,1},'title')
-    U.headerSubtitle=label(header,'Raid management',0,0,260,11,C.muted,'helper')
-    U.headerSubtitle:ClearAllPoints();U.headerSubtitle:SetPoint('BOTTOMLEFT',U.heading,'BOTTOMRIGHT',10,0)
-    S.CreateHeaderDivider(header,L.utilityX-8,8)
-    U.activeRaidLabel=label(header,'Active raid:',L.utilityX,8,70,11,C.muted,'helper')
-    U.activeRaidName=label(header,'None',L.utilityX+70,8,WINDOW_WIDTH-L.utilityX-102,11,{1,.65,.12,1},'body')
+    U.heading=label(header,'Redoubt Raid Tool',180,18,760,34,{228/255,192/255,120/255,1},'title')
+    U.headerSubtitle=label(header,'Raid management',181,59,570,22,C.text,'helper')
+    S.CreateHeaderDivider(header,L.utilityX-172,39)
+    U.activeRaidLabel=label(header,'Active raid:',L.utilityX-145,44,100,16,C.text,'helper')
+    U.activeRaidName=label(header,'None',L.utilityX-35,44,WINDOW_WIDTH-L.utilityX-22,16,{1,.65,.12,1},'body')
     U.headerClose=S.CreateHeaderClose(header,function() f:Hide() end)
-    local sidebar=box(f,0,34,L.sidebarWidth,WINDOW_HEIGHT-70,C.bg)
+    local sidebar=box(f,0,110,L.sidebarWidth,814,C.bg)
     U.nav=S.CreateSidebar(sidebar,L.navigation,button,function(view) U.Show(view) end)
-    local credits=WINDOW_HEIGHT-70
-    label(sidebar,'Made by Stoneward',8,credits-76,L.sidebarWidth-14,10,C.text,'helper')
-    label(sidebar,'Guild Artificial\nIntelligence',8,credits-62,L.sidebarWidth-14,10,C.muted,'helper'):SetHeight(28)
-    label(sidebar,'EU Horde-PvP',8,credits-34,L.sidebarWidth-14,10,C.muted,'helper')
-    label(sidebar,(A.version:gsub('-alpha','')),8,credits-20,L.sidebarWidth-14,10,C.muted)
+    label(sidebar,'Made by Stoneward',18,712,L.sidebarWidth-36,14,C.text,'helper')
+    label(sidebar,'Guild Artificial Intelligence',18,734,L.sidebarWidth-36,13,C.muted,'helper')
+    label(sidebar,'EU Horde-PvP',18,755,L.sidebarWidth-36,13,C.muted,'helper')
+    label(sidebar,(A.version:gsub('-alpha','')),18,788,190,12,C.muted)
     U.title=label(f,'Raid management',L.contentX,122,780,18,C.gold,'section'); U.subtitle=label(f,'',L.contentX+1,151,960,12,C.muted); U.title:Hide(); U.subtitle:Hide()
-    box(f,L.sidebarWidth,34,1,WINDOW_HEIGHT-70,C.line)
+    box(f,L.sidebarWidth,110,1,814,C.line)
     U.pages={}
     -- Raid roster is independent from the loot history page.
     local shared=box(f,L.contentX,L.contentY,L.contentWidth,L.contentHeight,C.bg); U.shared=shared
-    U.search=input(shared,0,28,360,22,''); U.search:SetMaxLetters(100)
+    U.search=input(shared,0,70,418,30,''); U.search:SetMaxLetters(100)
     U.search:SetScript('OnTextChanged',function() U.offset=0; U.Refresh() end)
-    U.searchHint=label(U.search:GetParent(),'Search character / Main',8,3,300,10,C.muted)
-    U.rosterTabs=box(shared,0,0,L.contentWidth,24,C.bg)
-    U.standingsTab=button(U.rosterTabs,'Standings',0,0,92,24,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end)
-    U.buffTab=button(U.rosterTabs,'Buff Check',96,0,92,24,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end)
-    U.dropTab=button(U.rosterTabs,'Drop',192,0,70,24,function() U.buffShown=false;U.dropShown=true;U.lootTabShown=false;U.Refresh() end)
-    U.lootTab=button(U.rosterTabs,'Active Loot Session',266,0,150,24,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=true;U.Refresh() end)
+    U.searchHint=label(U.search:GetParent(),'Search character / Main',12,6,380,12,C.muted)
+    U.rosterTabs=box(shared,0,0,L.contentWidth,38,C.bg)
+    U.standingsTab=button(U.rosterTabs,'Standings',0,0,150,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end)
+    U.buffTab=button(U.rosterTabs,'Buff Check',154,0,150,38,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end)
+    U.dropTab=button(U.rosterTabs,'Drop',308,0,150,38,function() U.buffShown=false;U.dropShown=true;U.lootTabShown=false;U.Refresh() end)
+    U.lootTab=button(U.rosterTabs,'Active Loot Session',462,0,226,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=true;U.Refresh() end)
     for _,tab in ipairs({U.standingsTab,U.buffTab,U.dropTab,U.lootTab}) do
         tab.bg:SetAlpha(0);tab.quietSkin:Hide();tab.quietSkin=nil
         for _,t in ipairs(tab.insetSkin) do t:Hide() end;tab.insetSkin=nil
-        tab.skinNormal=S.CreateStrip(tab,'tab',7);tab.skinActive=S.CreateStrip(tab,'activeTab',7)
+        tab.skinNormal=S.CreateStrip(tab,'tab',10);tab.skinActive=S.CreateStrip(tab,'activeTab',10)
     end
     U.BuildLootTab(shared)
     U.BuildDrop(shared)
@@ -1997,17 +1995,14 @@ function U.Create()
     U.pages.Raid=box(f,L.utilityX,L.contentY,L.utilityWidth,L.contentHeight,C.bg)
     local raid=U.pages.Raid
     U.instance=1
-    U.instanceButton=button(shared,A.Instances[1].name,L.contentWidth-150,28,150,22,U.ToggleInstancePicker)
+    U.instanceButton=button(shared,A.Instances[1].name,L.contentWidth-230,46,230,30,U.ToggleInstancePicker)
     U.utilitySections=S.StackSections(raid,L.sections,{
       control=function(parent,y,h)
         local control=S.CreateSection(parent,'Raid Control',0,y,L.utilityWidth,h,label,'control')
-        local bw=(L.utilityWidth-16)/2
-        U.startButton=imageButton(control,'StartRaid','Start Raid',6,29,bw,U.Start)
-        U.breakButton=imageButton(control,'BreakTime','Break',6,58,bw,U.Break)
-        U.breakButton.tip='Break Time: pick the minutes and send a raid warning'
-        U.monitorButton=imageButton(control,'RaidMonitor','Monitor',10+bw,58,bw,function() if A.Access.RaidInProgress(A.Data()) then U.ToggleMonitor() end end)
-        U.monitorButton.tip='Raid Monitor: healer mana and druid Rebirth (/rr rm)'
-        U.endButton=imageButton(control,'EndRaid','End Raid',10+bw,29,bw,function()
+        U.startButton=imageButton(control,'StartRaid','Start Raid',42,U.Start)
+        U.breakButton=imageButton(control,'BreakTime','Break Time',100,U.Break)
+        U.monitorButton=imageButton(control,'RaidMonitor','Raid Monitor',158,function() if A.Access.RaidInProgress(A.Data()) then U.ToggleMonitor() end end)
+        U.endButton=imageButton(control,'EndRaid','End Raid',216,function()
             local d=A.Data();local id=d.activeRaid
             if not id or not A.Access.CanControlRaid(d) then return end
             U.Dialog('End Raid',{},function()
@@ -2022,13 +2017,13 @@ function U.Create()
         local bp=S.CreateSection(parent,'Boss Progress',0,y,L.utilityWidth,h,label,'bosses'); U.bossPanel=bp
     U.bossRows={}
     for i=1,BOSS_PAGE_SIZE do
-        local b=CreateFrame('Button',nil,bp);b:SetPoint('TOPLEFT',6,-(28+(i-1)*19));b:SetSize(L.utilityWidth-12,19)
+        local b=CreateFrame('Button',nil,bp);b:SetPoint('TOPLEFT',14,-(42+(i-1)*29));b:SetSize(L.utilityWidth-28,29)
         b.bg=fill(b,i%2==0 and {.047,.049,.053,1} or {.06,.062,.066,1})
-        S.CreateRosterRow(b,{{'',0,L.utilityWidth-12}})
+        S.CreateRosterRow(b,{{'',0,L.utilityWidth-28}})
         b.checkbox,b.check=S.CreateBossCheck(b)
-        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(14,14);b.icon:SetPoint('LEFT',19,0)
-        b.caption=label(b,'',37,1,L.utilityWidth-89,11,C.text,'helper')
-        b.time=label(b,'',L.utilityWidth-52,1,36,10,C.gold,'helper');b.time:SetJustifyH('RIGHT')
+        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(20,20);b.icon:SetPoint('LEFT',23,0)
+        b.caption=label(b,'',49,4,L.utilityWidth-133,15,C.text,'helper')
+        b.time=label(b,'',L.utilityWidth-69,5,38,12,C.gold,'helper');b.time:SetJustifyH('RIGHT')
         b:SetScript('OnClick',function(self) if self.boss then U.Boss(self.boss) end end)
         b:SetScript('OnEnter',function(self)
             GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText(self.boss or '')
@@ -2037,17 +2032,16 @@ function U.Create()
         b:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.bossRows[i]=b
     end
-    U.bossCount=label(bp,'',8,h-17,180,10,C.muted)
+    U.bossCount=label(bp,'',14,h-27,180,11,C.muted)
     bp:EnableMouseWheel(true); bp:SetScript('OnMouseWheel',function(_,delta) U.bossOffset=math.max(0,math.min(math.max(0,(U.bossTotal or 0)-BOSS_PAGE_SIZE),U.bossOffset-delta)); U.Refresh() end)
         return bp
       end,
       attendance=function(parent,y,h)
-        local ap=S.CreateSection(parent,'Attendance',0,y,L.utilityWidth,h,label,'attendance')
+        local ap=S.CreateSection(parent,'Attendance Snapshot',0,y,L.utilityWidth,h,label,'attendance')
     U.attendancePanel=ap
     ap:EnableMouse(true);ap:SetScript('OnMouseUp',function(_,which) if which=='LeftButton' then U.Attendance() end end)
-    U.attendanceStatus=attendanceStatus(ap,6,28,L.utilityWidth-12,36)
-    U.snapshotButton=button(ap,'Open',L.utilityWidth-58,6,52,18,U.Attendance,false,10)
-    U.snapshotButton:SetFrameLevel(ap.header:GetFrameLevel()+1)
+    U.attendanceStatus=attendanceStatus(ap,8,38,L.utilityWidth-16,48)
+    U.snapshotButton=button(ap,'Attendance',L.utilityWidth-154,88,136,24,U.Attendance,false,13)
         return ap
       end,
     })
@@ -2056,24 +2050,24 @@ function U.Create()
     U.BuildLoot(f)
     -- History page: the same dark frame and alternating rows as Standings.
     local hist=S.CreateSection(f,'Activity History',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.History=hist
-    U.historySearch=input(hist,6,30,PAGE_WIDTH-146,22,''); U.historySearch:SetScript('OnTextChanged',function() U.historyOffset=0; U.historySearchCollapsed={}; U.RefreshHistory() end)
-    button(hist,'Full history sync',PAGE_WIDTH-136,30,130,22,function() A.Print(A.Sync.RefreshHistory()) end,false,11)
+    U.historySearch=input(hist,18,50,PAGE_WIDTH-244,32,''); U.historySearch:SetScript('OnTextChanged',function() U.historyOffset=0; U.historySearchCollapsed={}; U.RefreshHistory() end)
+    button(hist,'Full history sync',PAGE_WIDTH-206,50,182,32,function() A.Print(A.Sync.RefreshHistory()) end)
     U.historyRows={};U.historyBands={}
     for i=1,HISTORY_ROWS do
-        local row=CreateFrame('Button',nil,hist);row:SetPoint('TOPLEFT',6,-(58+(i-1)*HISTORY_ROW_HEIGHT));row:SetSize(PAGE_WIDTH-28,HISTORY_ROW_HEIGHT);row.bg=fill(row,C.bg);U.historyBands[i]=row
+        local row=CreateFrame('Button',nil,hist);row:SetPoint('TOPLEFT',18,-(98+(i-1)*HISTORY_ROW_HEIGHT));row:SetSize(PAGE_WIDTH-64,HISTORY_ROW_HEIGHT);row.bg=fill(row,C.bg);U.historyBands[i]=row
         row:SetScript('OnClick',function(self) if self.folderID then U.ToggleHistoryGroup(self.folderID) end end)
         row:SetScript('OnEnter',function(self)
             if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.item);GameTooltip:Show() end
         end)
         row:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
-        row.open=label(row,'+',PAGE_WIDTH-56,1,22,12,C.gold);row.open:SetJustifyH('RIGHT')
-        S.CreateRosterRow(row,{{'',0,PAGE_WIDTH-28}})
-        U.historyRows[i]=label(row,'',8,2,PAGE_WIDTH-92,11,C.text,'helper')
+        row.open=label(row,'+',PAGE_WIDTH-116,4,36,18,C.gold);row.open:SetJustifyH('RIGHT')
+        S.CreateRosterRow(row,{{'',0,PAGE_WIDTH-64}})
+        U.historyRows[i]=label(row,'',12,10,PAGE_WIDTH-156,12,C.text,'helper')
     end
     local slider=CreateFrame('Slider',nil,hist);U.historySlider=slider
-    slider:SetSize(12,HISTORY_ROWS*HISTORY_ROW_HEIGHT);slider:SetPoint('TOPRIGHT',-6,-58);slider:SetOrientation('VERTICAL')
+    slider:SetSize(18,HISTORY_ROWS*HISTORY_ROW_HEIGHT);slider:SetPoint('TOPRIGHT',-20,-98);slider:SetOrientation('VERTICAL')
     fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(10,28)
+    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
     thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
@@ -2081,17 +2075,17 @@ function U.Create()
         U.historyOffset=math.floor(value+.5);U.RefreshHistory()
     end)
     slider:EnableMouseWheel(true);slider:SetScript('OnMouseWheel',function(_,delta) U.ScrollHistory(-delta*3) end)
-    U.historyCount=label(hist,'',8,L.contentHeight-20,PAGE_WIDTH-16,10,C.muted)
+    U.historyCount=label(hist,'',20,L.contentHeight-34,PAGE_WIDTH-220,12,C.muted)
     hist:EnableMouseWheel(true); hist:SetScript('OnMouseWheel',function(_,delta) U.ScrollHistory(-delta*3) end)
     U.pages.Consumables=U.BuildConsumables(f)
     -- Import and Export remain separate editors so refresh never erases drafts.
     local exp=S.CreateSection(f,'Guild Backup / Export',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Export=exp
-    label(exp,'Full guild snapshot, Main / alt links, EP / GP, all raids, attendance, bosses and loot history.',8,28,PAGE_WIDTH-16,11,C.text)
-    label(exp,'1. Generate backup   2. Select text + Ctrl+C   3. Open the included BackupTool.html, paste and Save TXT.',8,44,PAGE_WIDTH-16,10,C.muted)
-    U.exportSummary=label(exp,'Generate a snapshot of the current profile. WoW uses copy / paste for file transfer.',8,60,PAGE_WIDTH-16,10,C.gold)
-    U.exportEdit=scrollText(exp,6,80,PAGE_WIDTH-12,L.contentHeight-114)
+    label(exp,'Full guild snapshot, Main / alt links, EP / GP, all raids, attendance, bosses and loot history.',20,48,PAGE_WIDTH-40,14,C.text)
+    label(exp,'1. Generate backup   2. Select text + Ctrl+C   3. Open the included BackupTool.html, paste and Save TXT.',20,76,PAGE_WIDTH-40,13,C.muted)
+    U.exportSummary=label(exp,'Generate a snapshot of the current profile. WoW uses copy / paste for file transfer.',20,108,PAGE_WIDTH-40,13,C.gold)
+    U.exportEdit=scrollText(exp,18,140,PAGE_WIDTH-36,L.contentHeight-208)
     U.exportEdit:SetMaxLetters(A.Backup.MAX_BYTES)
-    button(exp,'Review copy',6,L.contentHeight-28,90,22,function()
+    button(exp,'Review copy',20,L.contentHeight-52,140,32,function()
         A.Safe(function()
             local db=A.Data();local copies=db.guildSync and db.guildSync.reviewCopies
             assert(copies and #copies>0,'No local history was set aside for review.')
@@ -2102,11 +2096,11 @@ function U.Create()
             U.reviewCopyIndex=i>1 and i-1 or #copies
         end)
     end)
-    button(exp,'Discord report',100,L.contentHeight-28,104,22,function() U.ShowDiscord() end,false,11)
-    button(exp,'Next message',208,L.contentHeight-28,100,22,function() U.DiscordNext() end,false,11)
-    button(exp,'Mark as posted',312,L.contentHeight-28,106,22,function() U.DiscordDone() end,false,11)
-    button(exp,'Select text',PAGE_WIDTH-236,L.contentHeight-28,96,22,function() U.exportEdit:SetFocus();U.exportEdit:HighlightText() end)
-    U.generateBackupButton=button(exp,'Generate backup',PAGE_WIDTH-136,L.contentHeight-28,130,22,function()
+    button(exp,'Discord report',172,L.contentHeight-52,152,32,function() U.ShowDiscord() end)
+    button(exp,'Next message',332,L.contentHeight-52,152,32,U.DiscordNext)
+    button(exp,'Mark as posted',492,L.contentHeight-52,166,32,U.DiscordDone)
+    button(exp,'Select text',PAGE_WIDTH-406,L.contentHeight-52,160,32,function() U.exportEdit:SetFocus();U.exportEdit:HighlightText() end)
+    U.generateBackupButton=button(exp,'Generate backup',PAGE_WIDTH-238,L.contentHeight-52,220,32,function()
         A.Safe(function()
             local raw,summary=A.Backup.Create(A.Data(),A.GuildMembers(),A.db.profile,A.Compat.Now())
             U.exportEdit:SetText(raw);U.exportEdit:SetFocus();U.exportEdit:HighlightText()
@@ -2114,11 +2108,11 @@ function U.Create()
         end)
     end,true)
     local imp=S.CreateSection(f,'Guild Backup / Import',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Import=imp
-    label(imp,'Restore the entire guild state and history from a Redoubt backup TXT file.',8,28,PAGE_WIDTH-16,11,C.text)
-    label(imp,'1. Open TXT in BackupTool.html   2. Copy its text here   3. Review backup and confirm restoration.',8,44,PAGE_WIDTH-16,10,C.muted)
-    label(imp,'Replaces the current profile after confirmation. GP below 50 is raised to 50 and recorded in history.',8,60,PAGE_WIDTH-16,10,C.gold)
-    U.importEdit=scrollText(imp,6,80,PAGE_WIDTH-12,L.contentHeight-114);U.importEdit:SetMaxLetters(A.Backup.MAX_BYTES)
-    U.reviewBackupButton=button(imp,'Review backup',PAGE_WIDTH-136,L.contentHeight-28,130,22,function()
+    label(imp,'Restore the entire guild state and history from a Redoubt backup TXT file.',20,48,PAGE_WIDTH-40,14,C.text)
+    label(imp,'1. Open TXT in BackupTool.html   2. Copy its text here   3. Review backup and confirm restoration.',20,76,PAGE_WIDTH-40,13,C.muted)
+    label(imp,'Replaces the current profile after confirmation. GP below 50 is raised to 50 and recorded in history.',20,108,PAGE_WIDTH-40,13,C.gold)
+    U.importEdit=scrollText(imp,18,140,PAGE_WIDTH-36,L.contentHeight-208);U.importEdit:SetMaxLetters(A.Backup.MAX_BYTES)
+    U.reviewBackupButton=button(imp,'Review backup',PAGE_WIDTH-238,L.contentHeight-52,220,32,function()
         A.Safe(function()
             local bundle,summary=A.Backup.Read(U.importEdit:GetText());local d=A.Data();local state=A.Backup.ProfileToken(d);local committed=false
             U.Dialog('Restore guild backup',{},function()
@@ -2131,40 +2125,40 @@ function U.Create()
     local page=S.CreateSection(f,'Display & Tools',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Settings=page
     local debugWidth=math.floor(PAGE_WIDTH*.44)
     local settings=CreateFrame('Frame',nil,page);settings:SetSize(debugWidth,L.contentHeight);settings:SetPoint('TOPLEFT');U.debugPanel=settings
-    local toolWidth=math.floor((debugWidth-16)/2)
-    button(settings,'Reset position',6,30,toolWidth,22,function() A.db.ui.scale=1; A.db.ui.position=nil; U.Reset() end,false,11)
-    button(settings,'Client info',10+toolWidth,30,toolWidth,22,function()
+    local toolWidth=math.floor((debugWidth-46)/2)
+    button(settings,'Reset position',18,48,toolWidth,32,function() A.db.ui.scale=1; A.db.ui.position=nil; U.Reset() end)
+    button(settings,'Client info',28+toolWidth,48,toolWidth,32,function()
         A.Print(A.Compat.Build()..' | player: '..A.Compat.Actor()..' | '..A.version)
         if A.Sync then A.Print(A.Sync.MainStatus());A.Print(A.Sync.HistoryStatus());A.Print(A.Gossip.Status()) end
-    end,false,11)
-    U.measureButton=button(settings,'Measure sync: off',6,56,toolWidth,22,function()
+    end)
+    U.measureButton=button(settings,'Measure sync: off',18,96,toolWidth,30,function()
         A.HistorySync.Toggle();U.measureButton.caption:SetText(A.HistorySync.Enabled() and 'Measure sync: on' or 'Measure sync: off')
-    end,false,11)
-    button(settings,'Sync measurements',10+toolWidth,56,toolWidth,22,function()
+    end)
+    button(settings,'Sync measurements',28+toolWidth,96,toolWidth,30,function()
         local h=A.HistorySync
         local txt=h.Text();if txt=='' then txt='No completed measurements yet. Enable measurement, then use Full history sync in History.' end
         U.helpEdit:SetText(txt);U.helpEdit:SetFocus();U.helpEdit:HighlightText()
-    end,false,11)
-    U.syncDebug=button(settings,'Sync debug: off',6,82,toolWidth,22,function()
+    end)
+    U.syncDebug=button(settings,'Sync debug: off',18,134,toolWidth,30,function()
         A.SyncDebug.Toggle();U.syncDebug.caption:SetText(A.SyncDebug.Enabled() and 'Sync debug: on' or 'Sync debug: off')
-    end,false,11)
-    button(settings,'Copy debug report',10+toolWidth,82,toolWidth,22,function()
+    end)
+    button(settings,'Copy debug report',28+toolWidth,134,toolWidth,30,function()
         U.helpEdit:SetText(A.SyncDebug.Text());U.helpEdit:SetFocus();U.helpEdit:HighlightText()
-    end,false,11)
-    button(settings,'Verify local history',10+toolWidth,108,toolWidth,22,function()
+    end)
+    button(settings,'Verify local history',28+toolWidth,171,toolWidth,28,function()
         A.Safe(A.HistoryFingerprint.Audit)
-    end,false,11)
-    button(settings,'Clear local history',6,108,toolWidth,22,function()
+    end)
+    button(settings,'Clear local history',18,171,toolWidth,28,function()
         local d=A.Data()
         U.Dialog('Clear local history',{{'Type DELETE to confirm',''}},function(values)
             A.LocalHistory.Request(d,values[1])
         end,'Clears EP/GP history and balances, raids, loot and the history journal for this local profile. Last known Main names stay available for display. Other guild members keep their copies. The UI will reload. A later sync can restore records that another guild member has.',5,'Clear & reload')
-    end,false,11)
-    U.monitorStyleButton=button(settings,'Raid Monitor style',6,134,toolWidth*2+4,22,function() U.CycleMonitorStyle() end,false,11)
+    end)
+    U.monitorStyleButton=button(settings,'Raid Monitor style',18,208,2*toolWidth+10,30,U.CycleMonitorStyle)
     local _,monitorKey=monitorStyle();U.SetMonitorStyle(monitorKey)
-    label(settings,'Report / Help',8,162,debugWidth-16,12,C.gold,'section')
-    U.helpEdit=scrollText(settings,6,182,debugWidth-8,L.contentHeight-188);U.helpEdit:SetText(A.Help)
-    U.BuildPointSettings(page,debugWidth+4,28,PAGE_WIDTH-debugWidth-10,L.contentHeight-32)
+    label(settings,'Report / Help',20,248,debugWidth-36,16,C.gold,'section')
+    U.helpEdit=scrollText(settings,18,278,debugWidth-36,L.contentHeight-298);U.helpEdit:SetText(A.Help)
+    U.BuildPointSettings(page,debugWidth+12,36,PAGE_WIDTH-debugWidth-22,L.contentHeight-44)
     -- Additional pages can be supplied by navigation entries without editing the shell.
     for _,item in ipairs(L.navigation) do if item.build and not U.pages[item.id] then U.pages[item.id]=item.build(f,L,U) end end
     U.CreateResizeGrip()
@@ -2214,7 +2208,7 @@ function U.RefreshTable()
         local key=A.Compat.NameKey(member.character); if key then classes[key]=member.class end
     end
     local rows=A.Model.RaidRows(d,A.currentRaidMembers)
-    U.rosterTitle:SetText('Raid roster '..#rows..' / 40')
+    U.rosterTitle:SetText('Current Raid Roster ('..#rows..'/40)')
     for i,b in ipairs(U.columnHeaders) do b.arrow:SetText(U.sort==sortKeys[i] and (U.descending and 'v' or '^') or '') end
     local filtered={}; local query=(U.search:GetText() or ''):lower()
     for _,r in ipairs(rows) do
@@ -2321,7 +2315,7 @@ local function historyEventText(row,authors,db,items)
                 end
                 local red,green,blue=A.Compat.ItemQualityColor(quality or (e.pricing and e.pricing.quality))
                 local color=string.format('%02x%02x%02x',math.floor(red*255+.5),math.floor(green*255+.5),math.floor(blue*255+.5))
-                cached={name=name,link=ref:find('|Hitem:',1,true) and ref or itemLink,art='|T'..icon..':12:12|t |cff'..color..name..'|r'};items[ref]=cached
+                cached={name=name,link=ref:find('|Hitem:',1,true) and ref or itemLink,art='|T'..icon..':15:15|t |cff'..color..name..'|r'};items[ref]=cached
             end
             reason='Loot award: '..cached.art;link=cached.link;search=cached.name..' '..e.item
         end
@@ -2380,10 +2374,10 @@ function U.RefreshHistory()
         band.open:SetText(entry and entry.expanded and '−' or '+')
         band.decay=entry and entry.decay or false
         local topLevel=band.folderID or band.decay
-        row:ClearAllPoints();row:SetPoint('TOPLEFT',topLevel and 8 or 20,-2)
-        row:SetWidth(PAGE_WIDTH-(topLevel and 92 or 62))
-        typography(row,11,'helper')
-        if band.decay then row:SetFont(FONT_TITLE,11,'OUTLINE') end
+        row:ClearAllPoints();row:SetPoint('TOPLEFT',topLevel and 12 or 32,-5)
+        row:SetWidth(PAGE_WIDTH-(topLevel and 156 or 140))
+        typography(row,12,'helper')
+        if band.decay then row:SetFont(FONT_TITLE,12,'OUTLINE') end
         row:SetTextColor(unpack(band.decay and {1,.22,.22,1} or (band.folderID and C.gold or C.text)))
         band.bg:SetVertexColor(unpack(band.folderID and {.10,.125,.16,1} or (index%2==0 and {.13,.17,.22,1} or {.04,.05,.065,1})))
     end

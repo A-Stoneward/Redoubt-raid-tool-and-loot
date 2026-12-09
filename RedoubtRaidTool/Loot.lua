@@ -480,7 +480,6 @@ function L.TradeShow()
             L.trade.manual=manual
         end
     end
-    if A.UI then A.UI.ShowTradeAssist() end
     L.FillTrade()
 end
 function L.FillTrade()
@@ -545,7 +544,7 @@ function L.TradeChanged(slot)
         local v=t.slots[slot];local link=call(GetTradePlayerItemLink,slot)
         if payload(link)~=payload(v.link) then t.slots[slot]=nil;t.autofill=false end
     end
-    -- Filling only on open or explicit button prevents an intentionally removed
+    -- Filling only on open or subsequent confirmed slot updates prevents an intentionally removed
     -- item being silently put back into the trade.
 end
 function L.TradeAccept(player,target)
@@ -559,7 +558,6 @@ function L.TradeClosed()
     local t=L.trade
     if t and t.accepted then t.closedAt=now();L.closed=t end
     L.trade=nil
-    if A.UI and A.UI.tradeAssist then A.UI.tradeAssist:Hide() end
 end
 function L.TradeSuccess()
     local t=L.trade or L.closed
@@ -674,10 +672,10 @@ function L.Init()
             elseif event=='TRADE_TARGET_ITEM_CHANGED' then L.TradeChanged()
             elseif event=='TRADE_ACCEPT_UPDATE' then L.TradeAccept(args[1],args[2])
             elseif event=='TRADE_CLOSED' then L.TradeClosed()
-            elseif event=='TRADE_REQUEST_CANCEL' then L.tradeRequest=nil;L.trade=nil;L.closed=nil;if A.UI and A.UI.tradeAssist then A.UI.tradeAssist:Hide() end
+            elseif event=='TRADE_REQUEST_CANCEL' then L.tradeRequest=nil;L.trade=nil;L.closed=nil
             elseif event=='UI_INFO_MESSAGE' then
                 local result=L.TradeResult(unpack(args))
-                if result=='complete' then L.TradeSuccess() elseif result=='cancelled' then L.tradeRequest=nil;L.trade=nil;L.closed=nil;if A.UI and A.UI.tradeAssist then A.UI.tradeAssist:Hide() end end
+                if result=='complete' then L.TradeSuccess() elseif result=='cancelled' then L.tradeRequest=nil;L.trade=nil;L.closed=nil end
             elseif event=='BAG_UPDATE_DELAYED' then L.CheckDelivery();if A.UI and A.UI.dropShown then A.UI.RefreshDrop() end end
         end);if not ok then A.Print(err) end
     end)

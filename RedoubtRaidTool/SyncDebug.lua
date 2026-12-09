@@ -183,6 +183,8 @@ function D.End(r,p,ok,reason)
         p and label(p) or '(discovery)',x.remote or '?',reason or (ok and 'complete' or 'partial'),delta(r,at))}
     if x.last then lines[#lines+1]='Last confirmed: '..x.last..' at '..delta(r,x.lastAt) end
     if x.reply then lines[#lines+1]='Last peer reply: '..x.reply..' at '..delta(r,x.replyAt) end
+    local failure=A.Sync.projectError
+    if not ok and failure and failure.epoch==A.FullHistory.epoch then lines[#lines+1]='Local history replay failed: '..failure.reason end
     if not ok and x.wait then lines[#lines+1]='Waiting for: '..x.wait end
     if x.remoteState then lines[#lines+1]='Peer last reported: '..x.remoteState end
     if p then lines[#lines+1]=('Records: sent %s; peer received %s; peer wrote %s; locally received %s; locally wrote %s'):format(qty(x.sent),qty(x.peerIn),qty(x.peerPut),qty(x.localIn),qty(x.localPut)) end
@@ -232,6 +234,8 @@ function D.Text()
         end
     end
     if #traces>0 then a[#a+1]='Fingerprint diagnostics:\n'..table.concat(traces,'\n') end
+    local failure=A.Sync.projectError
+    if failure and failure.epoch==A.FullHistory.epoch then a[#a+1]='Local history replay failed: '..failure.reason end
     if #inbound>0 then table.sort(inbound);table.insert(a,1,'Serving incoming sync:\n'..table.concat(inbound,'\n')) end
     if A.HistorySync.run then table.insert(a,1,'Current sync:\n'..D.Live(A.HistorySync.run)) end
     if D.Enabled() then
