@@ -37,6 +37,15 @@ end
 function V.Compact(name)
     local p=V.Peer(name);return p and not newer('0.8.3',p.version)
 end
+function V.Events84(name)
+    local p=V.Peer(name);return p and not newer('0.8.4',p.version)
+end
+-- Use the legacy broadcast in a mixed guild. A subsequently discovered older
+-- client can still request these same v3 records using its regular history sync.
+function V.Live84()
+    for _,p in pairs(V.peers or {}) do if newer('0.8.4',p.version) then return false end end
+    return true
+end
 V.Deep=V.Allows
 V.Fingerprint=V.Allows
 function V.Discovery(peer,run)

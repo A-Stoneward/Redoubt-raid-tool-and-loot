@@ -343,6 +343,7 @@ local function bossReason(name,reasons)
     -- Keep all reasons; only shorten the redundant boss name to fit a ledger reason.
     return (#name+#suffix+2<=200 and name or name:sub(1,math.max(0,195-#suffix))..'...')..': '..suffix
 end
+M.BossReason=bossReason
 function M.Boss(d,name,actor,stamp,assessments,notify)
     if A.Access then A.Access.RequireRaidControl(d) end
     -- Close a prior local action before signing the kill and its EP rows as one unit.

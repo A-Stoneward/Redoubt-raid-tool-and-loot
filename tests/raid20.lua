@@ -64,7 +64,7 @@ local function step()
  end
  local q=queue;queue={}
  for _,p in ipairs(q) do
- local from,pre,m,ch,to=table.unpack(p);local tag=m:match('^J2|([^|]+)|');local part=tonumber(m:match('^J2|[^|]+|(%d+)|'))
+ local from,pre,m,ch,to=table.unpack(p);local tag=m:match('^J2|([^|]+)|');local part=tonumber(m:match('^J2|[^|]+|(%d+)|'));if m:sub(1,3)=='K4|' then tag=m;part=1 end
  for j,c in ipairs(chars) do if j~=from and (ch=='GUILD' or ch=='WHISPER' and c.Compat.RosterNameKey(to)==c.Compat.RosterNameKey(names[j]) or ch=='RAID' and j<=20 and from<=20) then
  local skip=false;local b=tag and blocked[tag]
  if b and j==b.who and (b.all or b.n==part) then skip=true;b.hit=true end
@@ -84,7 +84,7 @@ local function all(f) for i,c in ipairs(chars) do if not f(c,i) then return fals
 local function some(s,pat) for _,v in ipairs(s) do if v:find(pat,1,true) then return true end end end
 local function ticks(n)for _=1,math.ceil(n/frame) do step() end end
 local function history(c,id) local n=0;for _,g in ipairs(c.Model.HistoryFolders(c.Data())) do for _,row in ipairs(g.rows) do if row.event.id==id then n=n+1 end end end;return n end
-local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then return assert(c.Sync.jobs['E:*:'..eid]).id,eid end end end end
+local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then local j=assert(c.Sync.jobs['E:*:'..eid]);return j.direct or j.id,eid end end end end
 for i=1,#names do chars[i]=make(i) end
 local a=chars[1];local d=a.Data();local rd=a.Roster();assert(#rd==20 and #chars==23)
 -- Drive normal directory discovery; roster sync is explicitly invoked by the simulated roster event.

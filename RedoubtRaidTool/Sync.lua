@@ -328,7 +328,7 @@ function S.Bind()
             -- Keep migration defaults only until a shared rule set supersedes them.
             d.rules=M.Copy(visible.rules)
         end
-        S.dirty=true;S.routes={};S.outPending=false;S.queue={};S.jobs={};S.rx={};S.rxBytes=0;S.liveSent={};S.liveFinished={};S.repairRate={};S.repairAt=nil;S.staged={};S.pending={};S.remote={};S.asked={};S.manifests={};S.timers={}
+        S.dirty=true;S.needBoss84={};S.bossReply84={};S.bossReplyID84={};S.routes={};S.outPending=false;S.queue={};S.jobs={};S.rx={};S.rxBytes=0;S.liveSent={};S.liveFinished={};S.repairRate={};S.repairAt=nil;S.staged={};S.pending={};S.remote={};S.asked={};S.manifests={};S.timers={}
         S.notesScanned=nil;S.scanAt=nil;S.lastHello=nil;S.members=nil;S.own=nil;S.busy=nil
         S.noteRefresh=nil;S.firstRoster=nil;S.manualAt=nil
         S.historyRun=nil;S.historyAt=nil;S.historyIdle=nil;S.historyLast=nil;S.historyNext=1;S.historyManual=nil
@@ -368,18 +368,24 @@ end
 -- Paced chunk jobs. Live awards take precedence over a historical download.
 local function packet(obj,target,priority,tag,encoded)
     local history=obj.t=='fa' or obj.t=='entry' or obj.t=='award1' or obj.t=='hq' or obj.t=='hr' or obj.t=='hm' or obj.t=='hd' or obj.t=='hx'
-    if history and target and not A.Versions.Allows(target) then return end
+    if history and target and not A.Versions.Allows(target) and not (tag and tag:sub(1,9)=='K4repair:') then return end
     if tag and S.jobs[tag] then
         local job=S.jobs[tag];job.priority=math.min(job.priority,priority or 2);return job
     end
     obj.season=A.season
     local compact=target and A.Versions.Compact(target) and (obj.t=='fa' or obj.t=='entry')
-    local s=encoded or A.Wire.Encode(obj,nil,compact)
+    local packed
+    if not encoded and not target and obj.t=='entry' and A.Versions.Live84() then
+        local ok,result=pcall(A.Compact84.Live,obj.e,obj.trace);if ok then packed=result end
+    end
+    local direct=packed and #packed+3<=255 and ('K4|'..packed)
+    -- Multipart compact entries use the existing fragment repair protocol.
+    local s=packed and (direct and packed or ('~4'..A.Deflate:EncodeForPrint(A.Deflate:DecodeForWoWAddonChannel(packed)))) or encoded or A.Wire.Encode(obj,nil,compact)
     assert(#s<=12*1024*1024,'Journal packet too large.')
     S.serial=S.serial+1
     local scoped=obj.t=='fa' and target and A.Versions.Scoped(target)
     local width=compact and (scoped and math.min(220,255-#('H9|'..obj.run..'|'..obj.side..'|'..S.serial)-14) or 205) or 178
-    local job={width=width,serial=S.serial,s=s,i=1,n=math.ceil(#s/width),id=S.nonce..'-'..S.serial,target=target,tag=tag,priority=priority or 2,history=history,groupHistory=history and not target,entryID=(obj.t=='entry' or (obj.t=='fa' and obj.k=='data' and obj.side=='i')) and obj.e.id or nil,transferRun=obj.t=='fa' and obj.run or nil}
+    local job={direct=direct or nil,width=width,serial=S.serial,s=s,i=1,n=direct and 1 or math.ceil(#s/width),id=S.nonce..'-'..S.serial,target=target,tag=tag,priority=priority or 2,history=history,groupHistory=history and not target,entryID=(obj.t=='entry' or (obj.t=='fa' and obj.k=='data' and obj.side=='i')) and obj.e.id or nil,transferRun=obj.t=='fa' and obj.run or nil}
     job.run=obj.run;job.syncSide=obj.side;job.scopedHistory=obj.t=='fa' and target and A.Versions.Scoped(target);S.jobs[tag or job]=job;S.outPending=true;return job
 end
 -- A non-officer may broadcast physical loot only. The receiver checks the ML
@@ -459,7 +465,11 @@ local function finishWrite(t)
     for _,w in pairs(H.watch) do w.dirty=now()+.35 end
 end
 local function emit(op)
-    local start=now();S.eventIndex=nil;local env=prepare(op)
+    local start=now();S.eventIndex=nil
+    if op.events and op.events[1] and op.events[1].kind=='boss' and J.BossBatch(op.events) and A.Versions.Live84() then
+        local o={};for k,v in pairs(op)do o[k]=v end;o.events=A.Compact84.Shaped(op.events);op=o
+    end
+    local env=prepare(op)
     local appliedOnly=false
     for _,e in ipairs(op.events or {}) do if e.kind=='boss' or J.ManualEvent(e) then appliedOnly=true;break end end
     local trace=(op.events or op.loot or op.drops) and H.TraceStart(env.id,start,appliedOnly)
@@ -913,7 +923,11 @@ local function handle(obj,peer,row,ch,first)
         -- Live: the server supplies the sender; never accept an authored change
         -- from a member. Historical relays use the negotiated FullHistory path.
         if ch=='GUILD' and (not officer(row) or C.RosterNameKey(e.body.by)~=C.RosterNameKey(row.name)) then return end
-        if ch=='WHISPER' and not (H.run and H.run.selected[peer]) then return end
+        if ch=='WHISPER' and not (H.run and H.run.selected[peer]) then
+            local req=S.needBoss84 and S.needBoss84[e.id]
+            if not (req and req.peer==peer and req.expires>=now() and officer(row) and C.RosterNameKey(e.body.by)==peer and e.body.op and e.body.op.events and e.body.op.events[1].kind=='boss') then return end
+            S.needBoss84[e.id]=nil;ch='GUILD'
+        end
         if type(e.id)=='string' and S.store.damaged and S.store.damaged[e.id] then
             local old=S.store.entries[e.id]
             if old and X.ValidHex(e.id,64) then
@@ -947,6 +961,12 @@ local function handle(obj,peer,row,ch,first)
         stage(obj.e,peer)
     end
 end
+function S.RequestBoss84(id,peer,address,send)
+    if S.store.entries[id] then return end
+    S.needBoss84=S.needBoss84 or {};local count=0
+    for k,r in pairs(S.needBoss84)do if r.expires<now() then S.needBoss84[k]=nil else count=count+1 end end
+    if not S.needBoss84[id] and count<64 then S.needBoss84[id]={peer=peer,expires=now()+180};send('K4?|'..id,address) end
+end
 function S.Receive(prefix,message,ch,peer)
     if prefix~=S.prefix or (ch~='GUILD' and ch~='WHISPER') or not S.Bind() then return end
     message=C.Text(message);peer=C.Text(peer);if not message or #message>255 or not peer then return end
@@ -966,6 +986,23 @@ function S.Receive(prefix,message,ch,peer)
     seenRoute(peer,address,op=='FV?' or op=='FV!' or op=='RV?' or op=='RV!')
     if ch=='WHISPER' then H.IO(peer,#message) end
     S.diag.rx=S.diag.rx+1;S.diag.peer=row.name
+    if op=='K4|' then
+        if ch~='GUILD' or not officer(row) then return end
+        local obj,missing=A.Compact84.Read(assert(A.Deflate:DecodeForWoWAddonChannel(message:sub(4))),channel())
+        if obj then handle(obj,peer,row,ch,now())
+        elseif missing then S.RequestBoss84(missing,peer,address,raw) end
+        return
+    elseif message:sub(1,4)=='K4?|' then
+        local id=message:sub(5)
+        if ch=='WHISPER' and X.ValidHex(id,64) and (not S.bossReply84[peer] or now()-S.bossReply84[peer]>0.25 or S.bossReplyID84[peer]~=id) then
+            local e=S.store.entries[id]
+            if e and e.body.by==actor() and e.body.op and e.body.op.events and e.body.op.events[1].kind=='boss' then
+                local job=packet({t='entry',e=e,season=A.season},address,0,'K4repair:'..peer..':'..id)
+                if job then S.bossReply84[peer]=now();S.bossReplyID84[peer]=id end
+            end
+        end
+        return
+    end
     local awardHeader=message:match('^(AF2?|)')
     if ch=='GUILD' and awardHeader then
         if A.Versions.Allows(peer) and officer(row) and A.AwardDisplay then
@@ -1030,7 +1067,11 @@ function S.Receive(prefix,message,ch,peer)
     if t.bytes>12*1024*1024 then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil;return end
     if t.c==total then
         S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil
-        local obj=A.Wire.Decode(table.concat(t.p))
+        local payload=table.concat(t.p);local obj
+        if liveJournal and payload:sub(1,2)=='~4' then
+            local missing;obj,missing=A.Compact84.Read(assert(A.Deflate:DecodeForPrint(payload:sub(3))),channel())
+            if not obj then S.RequestBoss84(missing,peer,address,raw);return end
+        else obj=A.Wire.Decode(payload) end
         if type(obj)~='table' or obj.season~=A.season then return end
         if historyRun and (obj.t~='fa' or obj.run~=historyRun or obj.side~=historySide) then return end
         if mainChunk~=(obj.t=='m9') or mainRun and mainRun~=obj.run then return end
@@ -1049,7 +1090,7 @@ local function transmit()
         if (not item or v.priority<threshold) and (not job or v.priority<job.priority or (v.priority==job.priority and v.serial<job.serial)) then job=v end
     end
     if job then
-        if job.history and job.target and not A.Versions.Allows(job.target) then S.jobs[job.tag or job]=nil;return end
+        if job.history and job.target and not A.Versions.Allows(job.target) and not (job.tag and job.tag:sub(1,9)=='K4repair:') then S.jobs[job.tag or job]=nil;return end
         local hdr=not job.direct and (job.main9 and ('M9D|'..job.mainRun..'|'..job.serial) or job.scopedHistory and ('H9|'..job.run..'|'..job.syncSide..'|'..job.serial) or (job.groupHistory and 'J2|' or 'D|')..job.id)
         item={m=job.direct or (hdr..'|'..job.i..'|'..job.n..'|'..job.s:sub((job.i-1)*(job.width or 178)+1,job.i*(job.width or 178))),target=job.target}
     end

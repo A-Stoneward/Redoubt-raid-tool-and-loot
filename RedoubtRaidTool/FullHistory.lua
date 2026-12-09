@@ -387,6 +387,15 @@ local function fill(c,tx)
     if #ids==0 then return end
     local function split(a,keys)
         local token=(c.batchSeq or 0)+1
+        if A.Versions.Events84(c.peer) then
+            local packed,len=A.Compact84.Batch(a,slice)
+            if packed then
+                c.batchSeq=token
+                tx.ready[#tx.ready+1]={packet={b84=packed,len=len,token=token},ids=keys,token=token}
+                if c.stats then local m=c.stats;m.raw=(m.raw or 0)+len;m.packed=(m.packed or 0)+#packed;m.batches=(m.batches or 0)+1 end
+                return
+            end
+        end
         local raw=A.Wire.EncodeRecords(a,slice,A.Versions.Compact(c.peer))
         local z=#raw<=Z.rawMax and Z.Pack(raw,slice)
         if not z or #z>Z.packedMax then
@@ -454,7 +463,7 @@ local function receivedBatch(c,o)
     local function receipt() send(c,'batchAck',{token=o.token,a=c.add,b=c.repair},'ack:'..o.token,1) end
     if c.batchDone[o.token] then receipt();return end
     if c.batchRx[o.token] then return end
-    local rows=o.single and {o.single} or A.Wire.DecodeRecords(Z.Unpack(o.z,o.len,slice),slice)
+    local rows=o.b84 and A.Compact84.Unbatch(o.b84,o.len,slice) or (o.single and {o.single} or A.Wire.DecodeRecords(Z.Unpack(o.z,o.len,slice),slice))
     local ids,seen={},{}
     for _,e in ipairs(rows) do
         if type(e)~='table' or not hex(e.id,64) or type(e.body)~='table' or not hex(e.body.pk,64) or not num(e.body.seq,10000000) or seen[e.id] then fail(c,'rows');return end
