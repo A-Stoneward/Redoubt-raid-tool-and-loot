@@ -89,7 +89,7 @@ function L.CurrentSessions(d) return d.activeRaid and working(d).current or empt
 function L.Active(d)
     for id,s in pairs(working(d).open) do
         if s.status~='bidding' then index.open[id]=nil
-        elseif same(s.owner,C.Actor()) then return s end
+        elseif s.raid==d.activeRaid and same(s.owner,C.Actor()) then return s end
     end
 end
 function L.Require(s)
@@ -291,7 +291,7 @@ function L.Bid(message,sender,guid)
     message=message:match('^%s*(.-)%s*$');if message~='+' and message~='-' and message~='−' then return end
     local d=A.Data();local s=L.Active(d);if not s or now()>=s.endsAt then return end
     local offered=A.Group and A.Group.ActiveOffer();if offered and not same(offered.owner,C.Actor()) then return end
-    if not A.Access.CanEdit(d) or d.activeRaid~=s.raid then return end
+    if not A.Access.CanEdit(d) or not L.IsML() or d.activeRaid~=s.raid then return end
     L.SyncRoster(d)
     if #sender>200 or sender:find('[%c|]') then return end
     guid=C.Text(guid)
@@ -360,16 +360,42 @@ function L.Dispose(s,outcome)
     if A.Group then A.Group.Publish(s,true) end
     return true
 end
+function L.Claim(id)
+    local d=A.Data();A.Access.Require(d)
+    local rid=A.Group.BoundRaid(d)
+    if not id and rid then
+        for sid,x in pairs(L.CurrentSessions(d)) do if not x.eventID and (x.status=='bidding' or x.status=='pending' or x.status=='review') then
+            assert(not id,'Multiple unfinished sessions; use /rr lootclaim ID.');id=sid end end
+    end
+    local s=id and L.Sessions(d)[id]
+    assert(rid and s and s.raid==rid and not s.eventID and (s.status=='bidding' or s.status=='pending' or s.status=='review'),'No open session in your group with that ID.')
+    assert(L.MasterUnit() and L.IsML() and not same(C.Actor(),s.owner),'Only the new designated master looter can take over.')
+    if s.status=='bidding' then
+        for _,offer in ipairs(A.Group.TabSessions()) do
+            if offer.sid==s.id and same(offer.owner,s.owner) and offer.s=='bidding' then
+                -- The previous ML publishes bids to the group before closing.
+                -- Revalidate every candidate locally. Displayed PR never authorizes GP.
+                if offer.r then s.bids={};for _,r in ipairs(offer.r) do if type(r[1])=='string' then s.bids[r[1]]=true end end end
+                for _,name in ipairs(offer.waiting or {}) do remember(s,name) end
+                L.ResolveBids(s);s.bidSnapshot=L.BidRows(s);break
+            end
+        end
+    end
+    s.originalOwner=s.originalOwner or s.owner;s.previousOwner=s.owner;s.owner=C.Actor();s.handoff=(s.handoff or 0)+1
+    A.Sync.TouchLoot(d,id);A.Sync.Commit(d);A.Group.Publish(s,true)
+    A.Print(('Loot session %.0f transferred; bids and original item retained.'):format(id))
+end
 function L.Cancel(s)
     L.Require(s);assert(not L.trade,'Close the trade first.')
     assert(s.status=='pending' or s.status=='review' or s.status=='bidding','This session is already finalized.')
+    assert(s.raid==A.Group.BoundRaid(A.Data()) and L.IsML(),'Only the current Master Looter of this raid may cancel.')
     if s.status=='bidding' then s.finalBids=L.BidRows(s) end
     L.Announce(s.link..': loot session cancelled.');s.status='cancelled';s.choice=nil;notify(s)
 end
 function L.Confirm(s)
     local d=L.Require(s)
     if s.eventID then return false end
-    assert(L.CanConfirm(s),'Only the Master Looter who opened this session may confirm its winner.')
+    assert(L.CanConfirm(s),'Only the Master Looter responsible for this session may confirm its winner.')
     local winner,main,quote=L.Selection(s)
     L.SyncRoster(d)
     local guid=s.choice and s.choice.guid

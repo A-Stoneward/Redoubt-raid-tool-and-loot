@@ -298,7 +298,7 @@ end
 -- Wire envelopes duplicate the materialized history. A portable TXT contains
 -- all business data and frozen authors; local trust/transport caches stay local.
 function B.Profile(database)
-    local result={};for k,v in pairs(database)do if k~='guildSync' and k~='pendingSetup' then result[k]=v end end
+    local result={};for k,v in pairs(database)do if k~='guildSync' and k~='pendingSetup' and k~='activeRaid' then result[k]=v end end
     return result
 end
 function B.ProfileToken(database)return B.Encode(B.Profile(database))end

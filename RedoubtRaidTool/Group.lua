@@ -1,6 +1,6 @@
 local _,A=...
 -- Ephemeral group notices and loot offers. Never writes received data to EP/GP.
-local G={prefix='RRT_G3S'..A.season,queue={},incoming={},seen={},offers={},published=setmetatable({},{__mode='k'}),serial=0,clock=0};A.Group=G
+local G={prefix='RRT_G4S'..A.season,queue={},incoming={},seen={},offers={},published=setmetatable({},{__mode='k'}),serial=0,clock=0};A.Group=G
 local C,B=A.Compat,A.Backup
 local function now()return C.Now()end
 local function key(n)return C.NameKey(n)end
@@ -79,8 +79,10 @@ function G.RunMemory(k,r,id)
     return m and m.scope==k and m or nil
 end
 function G.Started(d,id,r)
-    if not A.db or d~=A.Data() or not G.HasParty() then return end
-    local m=G.RunMemory(raidScope(d,id),r,id);if m then m.grouped=true;m.controller=true;m.category=category() end
+    if not A.db or d~=A.Data() then return end
+    local m=G.RunMemory(raidScope(d,id),r,id)
+    if m then m.grouped=G.HasParty() or false;m.controller=true;m.category=category();m.left=nil;m.detaching=nil;m.groupGUID=G.groupGUID end
+    G.binding=id;G.bindingDB=d;G.uncertain=nil;G.departure=nil
 end
 local function lastRun() local t,k=memory();return t and t[k] end
 function G.Detached(d)
@@ -103,26 +105,45 @@ function G.Replica(offline,preferred)
     end end
     return best
 end
+local function leaderIs(n)
+    local who=C.FullNameKey(n)
+    for _,u in ipairs(A.Monitor.Units()) do if safe(UnitIsGroupLeader,u) and C.FullNameKey(C.Identity(u))==who then return true end end
+    return false
+end
+function G.RefreshBinding(d)
+    if not d then return end
+    local m=lastRun();local id=m and m.id;local r=id and d.raids[id]
+    if G.bindingDB~=d then G.binding=nil;G.bindingDB=d end
+    local good=m and not m.left and not m.detaching and (not G.groupGUID or not m.groupGUID or m.groupGUID==G.groupGUID) and
+        not G.closedRaids[m.scope] and (not r or (not r.finish and not r.pendingStart and raidScope(d,id)==m.scope))
+    if good and not G.binding then
+        if not m.grouped and not G.Channel() and key(m.owner)==key(C.Actor()) then G.binding=id
+        elseif m.grouped and G.Channel() and (m.groupGUID and m.groupGUID==G.groupGUID or
+            leaderIs(m.owner) and (key(m.owner)~=key(C.Actor()) or (r and G.Continuity(d,id)))) then G.binding=id end
+    end
+    if not good or G.binding~=id or m.grouped and not G.Channel() then G.binding=nil end
+    d.activeRaid=G.binding and r and id or nil
+    return d.activeRaid
+end
+function G.Continuity(d,id)
+    local r=d.raids[id];if not r then return end
+    local me=key(C.Actor());local shared,total=0,0
+    for _,v in ipairs(r.latestSnapshot or {}) do if key(v.character)~=me then total=total+1;if G.Member(v.character) then shared=shared+1 end end end
+    return shared>0 and shared*2>total
+end
+function G.BoundRaid(d) return G.RefreshBinding(d) end
 function G.CurrentScope()
-    local d=A.Data();local id=d.activeRaid;local r=id and d.raids[id]
-    local localScope=r and not r.finish and raidScope(d,id)
-    local owner=localScope and (r.owner or A.Drops.Owner(d,id))
-    local own=owner and C.FullNameKey(owner)==C.FullNameKey(C.Actor())
-    local localGroup=localScope and not G.Detached(d) and not G.closedRaids[localScope] and (own or G.Member(owner))
-    local peer=G.remoteRaid
-    if not peer then
-        local m=lastRun()
-        if m and m.grouped and not m.left and not G.closedRaids[m.scope] and G.Member(m.owner) then
-            peer={db=d,scope=m.scope,id=m.id,start=m.start,owner=m.owner,name=m.name,seen=now()};G.remoteRaid=peer
-        end
-    end
-    if peer and peer.db==d and (now()-peer.seen<=35 or G.Offline(peer.owner)) and G.Member(peer.owner) and not G.closedRaids[peer.scope] then
-        local known=d.raids[peer.id]
-        local newer=localGroup and (peer.start>r.start or (peer.start==r.start and peer.id>id and C.FullNameKey(peer.owner)==C.FullNameKey(owner)))
-        if not (known and known.finish and raidScope(d,peer.id)==peer.scope) and
-            (not localGroup or peer.scope==localScope or (not own and newer)) then return peer.scope end
-    end
-    if localGroup then return localScope end
+    local d=A.Data();G.RefreshBinding(d);local m=lastRun()
+    return G.binding and m and m.scope or nil
+end
+function G.Ambiguous(d)
+    if G.CurrentScope() then return false end
+    local m=lastRun()
+    if m and m.grouped and not m.left and d.raids[m.id] and not d.raids[m.id].finish and G.Channel() and
+       (not G.groupGUID or m.groupGUID==G.groupGUID) then return true end
+    for id,r in pairs(d.raids) do if not r.finish and not r.pendingStart and G.Channel() and
+       (not m or not m.left or m.id~=id) and (leaderIs(r.owner) and key(r.owner)~=key(C.Actor()) or G.Continuity(d,id)) then return true end end
+    return false
 end
 G.closedRaids={}
 local function closeScope(k)
@@ -130,6 +151,7 @@ local function closeScope(k)
     G.closedRaids[k]=true
     local m=G.RunMemory(k);if m then m.left=true;m.grouped=nil;m.capture=nil;m.feed=nil;m.offers=nil end
     if G.remoteRaid and G.remoteRaid.scope==k then G.remoteRaid=nil end
+    if m and G.binding==m.id then G.binding=nil;A.Data().activeRaid=nil end
     for id,o in pairs(G.offers) do if o.scope==k then G.offers[id]=nil end end
     if G.current and not G.offers[G.current] then G.current=nil end
 end
@@ -147,7 +169,10 @@ function G.Ready()
     local rows=roster();if G.peers and G.readyVersion==rosterVersion then return true end
     local peers={};local shared=not G.peers;local me=key(C.Actor())
     for _,r in ipairs(rows) do local k=key(r.name);if k and k~=me and A.Sync.GuildPeer(r.name) then peers[k]=true;if G.peers and G.peers[k] then shared=true end end end
-    if completeRows and not shared and (next(peers) or (G.peers and next(G.peers))) then G.Reset() end
+    if completeRows and not shared and next(peers) and G.peers and next(G.peers) then
+        local m=lastRun();if m and m.grouped then m.left='local';m.detaching=nil end
+        G.binding=nil;d.activeRaid=nil;G.Reset()
+    end
     G.readyVersion=rosterVersion;if completeRows or not G.peers then G.peers=peers end;G.database=d;return true
 end
 local function enqueue(payload,topic)
@@ -169,7 +194,7 @@ end
 -- Drop packets share the throttled, chunked raid/party transport. They are
 -- presentation data; receiving one must never create a guild transaction.
 function G.SendDropPacket(packet,topic) packet.dv=2;enqueue(packet,topic) end
-function G.SayNotice(text,awardID) enqueue({t='N',text=text,awardID=awardID}) end
+function G.SayNotice(text,awardID) enqueue({t='N',scope=G.CurrentScope(),text=text,awardID=awardID}) end
 function G.OnRecord(d,e)
     if not A.db or d~=A.Data() or key(e.actor)~=key(C.Actor()) or not G.Ready() then return end
     if e.kind=='raidStart' then
@@ -193,12 +218,13 @@ function G.ActiveOffer()
     local k=G.CurrentScope();if not k then return end
     local best
     for _,o in pairs(G.offers) do
-        if o.scope==k and o.s=='bidding' and o.e>now() and G.Member(o.owner) and
+        local durable=o.sid and (A.Data().lootSessions or {})[o.sid]
+        if o.scope==k and o.s=='bidding' and o.e>now() and (not durable or (durable.status=='bidding' and key(durable.owner)==key(o.owner))) and G.Member(o.owner) and
             (not best or o.e<best.e or (o.e==best.e and key(o.owner)<key(best.owner))) then best=o end
     end
     return best
 end
-local function offerID(s) return key(s.owner)..':loot-'..string.format('%.0f',s.id)..'-'..s.startedAt end
+local function offerID(s) return key(s.originalOwner or s.owner)..':loot-'..string.format('%.0f',s.id)..'-'..s.startedAt end
 function G.Snapshot(d,s)
     local rows=s.finalBids
     if not rows and s.bidSnapshot then rows=s.bidSnapshot end
@@ -226,15 +252,17 @@ function G.TabSessions()
             end
         end
     end
-    local list={}
+    local list,seen={},{}
     for id,sid in pairs(ix.ids) do
-        local s=ix.src[sid];local o=G.offers[id]
+        seen[sid]=true
+        local s=ix.src[sid];local currentID=key(s.owner)..':loot-'..string.format('%.0f',s.id)..'-'..s.startedAt
+        local o=G.offers[currentID]
         local useWire=o and o.scope==k and o.i==s.item and
             ((progress[o.s]>progress[s.status]) or (o.s==s.status and (not s.eventID or o.given and not s.deliveredAt)))
         if useWire and key(s.owner)==key(C.Actor()) and o.s~=s.status then useWire=false end
         list[#list+1]=useWire and o or G.Snapshot(d,s)
     end
-    for id,o in pairs(G.offers) do if o.scope==k and not ix.ids[id] then list[#list+1]=o end end
+    for id,o in pairs(G.offers) do if o.scope==k and not seen[o.sid] then seen[o.sid]=true;list[#list+1]=o end end
     table.sort(list,function(a,b)
         if a.e~=b.e then return a.e>b.e end
         if a.sid~=b.sid then return a.sid>b.sid end
@@ -245,7 +273,7 @@ end
 function G.ManagedSession(o)
     if not o or not o.sid or not o.scope or o.scope~=G.CurrentScope() or C.FullNameKey(o.owner)~=C.FullNameKey(C.Actor()) then return end
     local d=A.Data();local s=A.Loot.Sessions(d)[o.sid]
-    if s and s.raid==d.activeRaid and raidScope(d,s.raid)==o.scope and offerID(s)==o.id and s.item==o.i and s.endsAt==o.e then return s end
+    if s and s.raid==d.activeRaid and raidScope(d,s.raid)==o.scope and (offerID(s)==o.id or s.handoff and key(o.owner)==key(s.owner)) and s.item==o.i and s.endsAt==o.e then return s end
 end
 function G.OwnSession(o)
     local s=G.ManagedSession(o)
@@ -510,7 +538,7 @@ function G.Accept(p,sender)
                 local rid=type(p.rid)=='number' and p.rid>=1 and p.rid<=9007199254740991 and p.rid%1==0 and p.rid or nil
                 A.Chat.RaidNotice(A.Data(),p.id,p.kind,p.by,rid)
             end
-        elseif type(p.rid)=='number' and p.rid>=1 and p.rid<=9007199254740991 and p.rid%1==0 and number(p.started)
+        elseif (A.Group.binding==p.rid and G.CurrentScope()) and type(p.rid)=='number' and p.rid>=1 and p.rid<=9007199254740991 and p.rid%1==0 and number(p.started)
             and p.started>=A.Chat.since and math.abs(p.at-p.started)<=120 and number(p.minutes) and p.minutes%1==0 and p.minutes>=1 and p.minutes<=60 then
             A.Chat.Break(A.Data(),p.id,p.rid,p.started,p.minutes,true,sender)
         end
@@ -529,7 +557,7 @@ function G.Accept(p,sender)
         if not k or not G.Member(sender) then return end
         if C.FullNameKey(p.host)~=C.FullNameKey(sender) then
             if p.open then
-                if not p.relay or not G.Offline(p.host) or C.FullNameKey(G.Replica(p.host,A.Drops.Master()))~=C.FullNameKey(sender) then return end
+                if not leaderIs(sender) and (not p.relay or not G.Offline(p.host) or C.FullNameKey(G.Replica(p.host,A.Drops.Master()))~=C.FullNameKey(sender)) then return end
             else
             local member=C.MatchMember(sender,C.GuildMembers())
             local rank=member and C.Text(member.rank)
@@ -538,15 +566,17 @@ function G.Accept(p,sender)
             end
         end
         if not p.open then if A.Chat then A.Chat.EndBreak(p.rid) end;closeScope(k);refresh();return end
+        if not leaderIs(sender) and not (p.relay and G.Offline(p.host) and G.remoteRaid and G.remoteRaid.scope==k) then return end
         local known=d.raids[p.rid]
         local previous=G.RunMemory(k)
         if previous and previous.left==true then return end
         if previous and previous.left=='local' and G.Channel() then previous.left=nil;G.closedRaids[k]=nil end
         if G.closedRaids[k] or (known and known.finish and raidScope(d,p.rid)==k) then return end
         local old=G.remoteRaid
-        if old and old.scope~=k and (old.start>p.start or (old.start==p.start and old.id>=p.rid)) then return end
+        if old and old.scope~=k and G.CurrentScope()==old.scope then return end
         G.remoteRaid={db=d,scope=k,id=p.rid,start=p.start,owner=p.host,name=plain(p.name) and p.name or nil,seen=now()}
-        local m=G.RunMemory(k,G.remoteRaid,p.rid);if m then m.grouped=true end
+        local m=G.RunMemory(k,G.remoteRaid,p.rid);if m then m.grouped=true;m.detaching=nil;m.groupGUID=G.groupGUID end
+        G.bindingDB=d;G.binding=p.rid;G.RefreshBinding(d)
         local waiting=G.waitingOffers;G.waitingOffers=nil
         for _,w in pairs(waiting or {}) do
             if w.packet.scope==k and G.Member(w.sender) then G.Accept(w.packet,w.sender) end
@@ -566,10 +596,11 @@ function G.Accept(p,sender)
             if s.raid==id and key(s.owner)==key(C.Actor()) then G.Publish(s,true) end
         end
         local owner=r.owner or A.Drops.Owner(d,id)
-        if C.FullNameKey(owner)==C.FullNameKey(C.Actor()) then enqueue({t='R',rid=id,start=r.start,host=owner,name=r.name,open=true},'raid-open') end
+        if leaderIs(C.Actor()) then enqueue({t='R',rid=id,start=r.start,host=owner,name=r.name,open=true},'raid-open') end
         return
     end
     if p.t=='N' then
+        if not p.scope or p.scope~=G.CurrentScope() then return end
         if p.awardID and A.Sync and A.Sync.registered and A.Sync.Bind() and C.ChatMember(sender,A.Compat.GuildMembers()) then return end
         if p.text=='On-time Attendance confirmed.' and A.Versions.Peer(sender) then return end
         if plain(p.text,750) and (not A.Chat or p.at>=A.Chat.since) then A.Print(p.text) end;return
@@ -683,44 +714,80 @@ local function legacyGrouped(r,me)
     end
     return false
 end
+function G.ListRuns()
+    local d=A.Data();local ids={}
+    for id,r in pairs(d.raids) do if not r.finish and not r.pendingStart then ids[#ids+1]=id end end
+    table.sort(ids)
+    if #ids==0 then A.Print('No open guild raids.');return end
+    for _,id in ipairs(ids) do local r=d.raids[id]
+        A.Print(('%s / %s / %s / ID %.0f%s'):format(r.name,C.CharacterLabel(r.owner or '?'),date and date('%H:%M',r.start) or r.start,id,G.BoundRaid(d)==id and ' (your group)' or ''))
+    end
+end
+function G.ManageRun(id,closing)
+    local d=A.Data();A.Access.Require(d);local r=id and d.raids[id]
+    assert(r and not r.finish and not r.pendingStart,'Use /rr raids to list valid open raid IDs.')
+    local m=lastRun();local own=key(r.owner)==key(C.Actor());local k=raidScope(d,id)
+    if closing then
+        if G.BoundRaid(d)==id then return A.Model.EndRaid(d,C.Actor(),now()) end
+        assert(own and not G.Channel() and m and m.id==id and m.left,'Only its former controller can close an abandoned raid while ungrouped.')
+        return A.Model.CloseOrphan(d,id,C.Actor(),now())
+    end
+    assert(G.Channel() and leaderIs(C.Actor()) and (own or (m and m.scope==k and G.Continuity(d,id))),'Only the current group leader with a link to this raid can resume it.')
+    assert(not G.CurrentScope() or G.binding==id,'Already bound to a different raid.')
+    m=G.RunMemory(k,r,id);m.left=nil;m.detaching=nil;m.grouped=true;m.groupGUID=G.groupGUID;m.controller=true
+    G.closedRaids[k]=nil;G.bindingDB=d;G.binding=id;G.RefreshBinding(d);G.lastRunNotice=nil
+    A.Print('Resumed '..r.name..' for this group.')
+end
 function G.Lifecycle(event,cat,guid)
+    if event=='CHAT_MSG_SYSTEM' then
+        if (ERR_GROUP_DISBANDED and cat==ERR_GROUP_DISBANDED) or (ERR_RAID_DISBANDED and cat==ERR_RAID_DISBANDED) then
+            local m=lastRun();if m and m.grouped and not m.left then G.disbanding=m.scope end
+        end
+        return
+    end
     if event then cachedRows=nil end
     if not A.db then return end
     if event=='PLAYER_LOGOUT' or event=='PLAYER_LEAVING_WORLD' then G.world=false;G.leaveAt=nil;G.lostStamp=nil;G.departure=nil;return end
     if event=='PLAYER_ENTERING_WORLD' then G.world=true;G.settle=G.clock+8;G.leaveAt=nil;G.lostStamp=nil end
     if G.world==nil and safe(IsLoggedIn) then G.world=true;G.settle=G.clock+8 end
     if not G.world then return end
+    if event=='GROUP_JOINED' then
+        local nextGUID=C.Text(guid);local m=lastRun()
+        if m and ((m.groupGUID and nextGUID and nextGUID~=m.groupGUID) or (m.detaching and not (G.departure and G.departure.guid and G.departure.guid==nextGUID))) then
+            m.left='local';m.detaching=nil;G.binding=nil;G.remoteRaid=nil;G.asked=nil;G.departure=nil;G.disbanding=nil
+        end
+        G.groupGUID=nextGUID
+    elseif event=='GROUP_LEFT' then G.groupGUID=nil end
     local d=A.Data();local m=lastRun();local me=C.FullNameKey(C.Actor())
     local id=d.activeRaid;local r=id and d.raids[id];local k=r and raidScope(d,id)
-    local owner=r and C.FullNameKey(r.owner or A.Drops.Owner(d,id))==me
-    if owner and k and not r.finish and (not m or m.scope~=k or m.left=='local') and
-        (G.HasParty() or event=='GROUP_LEFT' or legacyGrouped(r,me)) then
-        m=G.RunMemory(k,r,id);m.left=nil;m.grouped=true;m.controller=true
-    end
+    G.RefreshBinding(d)
     if event=='GROUP_LEFT' and m and m.grouped and not m.left and (not cat or not m.category or cat==m.category) then
+        m.detaching=true;G.binding=nil;G.remoteRaid=nil;d.activeRaid=nil
         if not G.departure or G.departure.scope~=m.scope then G.departure={scope=m.scope,stamp=now(),at=G.clock,guid=C.Text(guid)};G.leaveAt=G.clock end
     elseif event=='GROUP_JOINED' and m and m.grouped and G.departure and G.departure.guid and G.departure.guid==C.Text(guid) then
-        G.departure=nil;G.leaveAt=nil -- same party converted to a raid
+        m.detaching=nil;G.departure=nil;G.leaveAt=nil;G.RefreshBinding(d) -- same party converted to a raid
     end
     local leaving=G.departure and m and G.departure.scope==m.scope
+    if event=='PARTY_LEADER_CHANGED' and m and not m.left then m.controller=leaderIs(C.Actor()) and A.Access.CanEdit(d) or false;G.lastRunNotice=nil end
     if G.HasParty(m and m.grouped and m.category or nil) and not leaving then
         G.leaveAt=nil;G.lostStamp=nil
         local current=G.CurrentScope()
         if not current then return end
         local rid,_,raid,peer=A.Drops.View(d);m=G.RunMemory(current,raid or peer,rid)
         if m then
-            m.grouped=true;m.left=nil;m.category=m.category or category()
-            if A.Access.CanControlRaid(d) or C.FullNameKey(m.owner)==me then m.controller=true
-            elseif G.clock>=(G.settle or 0) then m.controller=false end
+            m.grouped=true;m.left=nil;m.groupSize=safe(GetNumGroupMembers) or m.groupSize;m.category=m.category or category()
+            m.controller=A.Access.CanControlRaid(d) and true or false
         end
         return
     end
     if not m or not m.grouped or m.left then return end
-    if not leaving and G.clock<(G.settle or 0) then return end
+    if not leaving then return end -- absence during load, zoning or logout is not a disband
     if not G.leaveAt then G.leaveAt=G.clock;G.lostStamp=now() end
     if G.clock-G.leaveAt<3 then return end
+    -- A departing leader cannot distinguish leaving a surviving raid from a disband.
+    -- Close only on disband evidence; explicit End Raid remains available.
     local watched=d.raids[m.id]
-    if (m.controller or C.FullNameKey(m.owner)==me) and watched and raidScope(d,m.id)==m.scope and not watched.finish then
+    if m.controller and (G.disbanding==m.scope or (m.groupSize or 0)<=2 and (m.groupSize or 0)>0) and watched and raidScope(d,m.id)==m.scope and not watched.finish then
         m.controller=true
         if not A.Access.CanEdit(d) then return end -- retry after guild roster loads
         A.Model.EndDepartedRaid(d,m,leaving and G.departure.stamp or G.lostStamp or now())
@@ -751,11 +818,11 @@ function G.Tick(dt)
             if raidScope(A.Data(),a.session.raid)==G.CurrentScope() and (a.phase~='open' or a.session.status=='bidding') then A.Loot.Announce(a.text) end
         end
     end
-    if (not G.asked or (G.clock-G.asked>=60 and not G.CurrentScope())) and G.registered then G.asked=G.clock;enqueue({t='Q'},'raid-query') end
+    if not G.asked and G.registered then G.asked=G.clock;enqueue({t='Q'},'raid-query') end
     for token,t in pairs(G.incoming)do if G.clock-t.created>30 then G.incoming[token]=nil end end
     for token,t in pairs(G.seen)do if G.clock-t>180 then G.seen[token]=nil end end
     local db=A.Data();local rid=db.activeRaid;local raid=rid and db.raids[rid]
-    if raid and not raid.finish and not G.Detached(db) and G.registered and C.FullNameKey(raid.owner)==C.FullNameKey(C.Actor()) and
+    if raid and not raid.finish and not G.Detached(db) and G.registered and leaderIs(C.Actor()) and
         (not G.lastRunNotice or G.clock-G.lastRunNotice>=12) then
         G.lastRunNotice=G.clock;enqueue({t='R',rid=rid,start=raid.start,host=raid.owner,name=raid.name,open=true},'raid-open')
     end
@@ -812,8 +879,14 @@ function G.Init()
     local register=(C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
     if register then local ok,r=pcall(register,G.prefix);G.registered=ok and not (issecretvalue and issecretvalue(r)) and (r==nil or r==true or r==0) end
     if A.db.ui then A.db.ui.lastLoot=nil end -- Unscoped 0.5.17 spectator cache, never an award record.
-    G.database=A.Data();local f=CreateFrame('Frame');G.frame=f;f:RegisterEvent('CHAT_MSG_ADDON')
-    for _,event in ipairs({'GROUP_LEFT','GROUP_JOINED','GROUP_ROSTER_UPDATE','UNIT_CONNECTION','PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','PLAYER_LOGOUT'}) do pcall(f.RegisterEvent,f,event) end
+    G.database=A.Data();G.RefreshBinding(G.database)
+    if hooksecurefunc then
+        local function disband() G.disbanding=G.CurrentScope() end
+        if C_PartyInfo and type(C_PartyInfo.DisbandParty)=='function' then hooksecurefunc(C_PartyInfo,'DisbandParty',disband)
+        elseif type(DisbandGroup)=='function' then hooksecurefunc('DisbandGroup',disband) end
+    end
+    local f=CreateFrame('Frame');G.frame=f;f:RegisterEvent('CHAT_MSG_ADDON')
+    for _,event in ipairs({'CHAT_MSG_SYSTEM','PARTY_LEADER_CHANGED','GROUP_LEFT','GROUP_JOINED','GROUP_ROSTER_UPDATE','UNIT_CONNECTION','PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','PLAYER_LOGOUT'}) do pcall(f.RegisterEvent,f,event) end
     f:SetScript('OnEvent',function(_,event,...)
         local ok,err
         if event=='CHAT_MSG_ADDON' then ok,err=pcall(G.Receive,...) else ok,err=pcall(G.Lifecycle,event,...) end

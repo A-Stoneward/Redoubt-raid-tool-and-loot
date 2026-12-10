@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='0.9.6'
+A.version='0.9.7'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -14,6 +14,9 @@ A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD
 /rr                 open / close
 /rr rm              toggle the independent Raid Monitor
 /rr mains           compare Mains with one online guild member
+/rr baseline status / confirm    Season 1 officer cutover, once between raids
+/rr raids            list open guild raids; /rr raidresume ID or /rr raidclose ID
+/rr lootclaim ID     take over an open auction as the current ML
 /rr historysync     full history sync with online addon users
 /rr historysync status / cancel     show progress / stop your full sync
 /rr discord         prepare a report for Discord: changes since the last report and standings
@@ -150,7 +153,8 @@ function A.StartRaid(name)
     local names=A.Names() -- Resolve before mutating the model.
     local d=A.Data(); local actor,now=A.Compat.Actor(),A.Compat.Now()
     local seen={}; for _,n in ipairs(names) do assert(not seen[n],'Duplicitni identita.'); seen[n]=true end
-    A.Model.StartRaid(d,name,actor,now)
+    local rid=A.Model.StartRaid(d,name,actor,now)
+    assert(d.activeRaid==rid,'Raid group changed during start.')
     A.SyncRaid(false)
     if #names>0 then A.Model.Checkpoint(d,'Start',names,actor,now) end
 end
@@ -181,7 +185,16 @@ function A.Command(raw)
     if not A.db then A.Print('Databaze neni inicializovana.'); return false end
     if not raw or not raw:match('%S') then A.UI.Toggle(); return end
     local cmd,rest=raw:match('^%s*(%S+)%s*(.-)%s*$'); cmd=cmd:lower()
-    if cmd=='historysync' and rest=='status' then
+    if cmd=='baseline' then
+        if rest=='confirm' then return A.Safe(function() A.Print(A.Cutover.Confirm()) end) end
+        A.Print(A.Cutover.Status());return true,true
+    elseif cmd=='raids' or cmd=='raidresume' or cmd=='raidclose' or cmd=='lootclaim' then
+        return A.Safe(function()
+            if cmd=='raids' then A.Group.ListRuns()
+            elseif cmd=='lootclaim' then A.Loot.Claim(tonumber(rest))
+            else A.Group.ManageRun(tonumber(rest),cmd=='raidclose') end
+        end)
+    elseif cmd=='historysync' and rest=='status' then
         A.Print(A.HistorySync.run and A.SyncDebug.Brief(A.HistorySync.run) or A.HistorySync.last or 'No history sync running.');return true,true
     elseif cmd=='historysync' and rest=='cancel' then
         A.Print(A.HistorySync.StopFull('cancelled locally'));return true,true
@@ -275,6 +288,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
                 A.Print('Local history cleared. Guild copies are unchanged. Use Full history sync to recover records, or sync at your next login.')
             end
             for _,profile in pairs(A.db.profiles) do
+                profile.activeRaid=nil -- 0.9.6 guild pointer is never a local binding
                 A.Model.RepairRaidEnds(profile)
                 if profile.rules then A.Rules.Validate(profile.rules) end
             end

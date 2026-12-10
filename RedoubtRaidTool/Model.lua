@@ -79,7 +79,7 @@ function M.AuthorMain(d,actor,guild)
 end
 
 local function record(d,kind,fields,actor,stamp,commit)
-    if not fields.raid and (kind=='points' or kind=='loot' or kind=='decay') then fields.raid=(not A.Group or not A.Group.Detached or not A.Group.Detached(d)) and d.activeRaid or nil end
+    -- Raid attribution is captured by the initiating operation, never inferred on replay.
     fields.id=A.Journal and A.Journal.ID(d,d.nextID) or d.nextID; d.nextID=fields.id+1
     if A.Journal and A.db and d==A.Data() then fields.syncExplicitScope=true end
     fields.season=d.season;fields.kind=kind; fields.actor=actor or 'local'; fields.time=stamp or 0
@@ -226,7 +226,7 @@ function M.MainPoints(d,main,currency,delta,reason,actor,stamp,guild,undo)
     end
     p[currency]=balance
     return record(d,'points',{main=key,scope='main',currency=currency,delta=delta,reason=reason,
-        manual=not undo and 1 or nil,manualRank=not undo and p.rank or nil,raid=undo and undo.raid,undoLoot=undo and undo.id},actor,stamp,undo and function(e)
+        manual=not undo and 1 or nil,manualRank=not undo and p.rank or nil,raid=undo and undo.raid or (not undo and d.activeRaid or nil),undoLoot=undo and undo.id},actor,stamp,undo and function(e)
             undo.status='undone';undo.undoEvent=e.id;if A.Sync and A.Sync.TouchLoot then A.Sync.TouchLoot(d,undo.id) end
         end)
 end
@@ -245,6 +245,7 @@ function M.EnsureMinimumGP(d,actor,stamp)
 end
 function M.Decay(d,actor,stamp)
     if A.Access then A.Access.Require(d) end
+    for _,r in pairs(d.raids) do assert(r.finish or r.pendingStart,'Decay is only available between raids.') end
     assert(not d.activeRaid and not (A.db and d==A.Data() and A.Access and A.Access.RaidInProgress(d)),'Decay is only available between raids.')
     local changes={}
     -- Validate the entire batch first; no account is changed on a later error.
@@ -276,6 +277,7 @@ function M.StartRaid(d,name,actor,stamp)
     d.raids[e.id]={name=name,start=e.time,owner=e.actor,startedGrouped=grouped,lootRecorder=recorder,checkpoints={},bosses={}}
     if A.Group and A.Group.Started then A.Group.Started(d,e.id,d.raids[e.id]) end
     if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end
+    return e.id
 end
 function M.Checkpoint(d,label,names,actor,stamp)
     if A.Access then A.Access.RequireRaidControl(d) end
@@ -414,6 +416,10 @@ local function finishRaid(d,actor,stamp,id,departed)
     if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end
     return e
 end
+function M.CloseOrphan(d,id,actor,stamp)
+    A.Access.Require(d);assert(not A.Group.Channel() and d.raids[id] and A.Compat.FullNameKey(d.raids[id].owner)==A.Compat.FullNameKey(A.Compat.Actor()),'Not the former controller.')
+    return finishRaid(d,actor,stamp,id,true)
+end
 function M.EndRaid(d,actor,stamp)
     if A.Access then A.Access.RequireRaidControl(d) end
     finishRaid(d,actor,stamp)
@@ -503,7 +509,7 @@ function M.HistoryFolders(d)
     local activity,changedRaids=M.ActivityHistory(d)
     local ends={};for _,e in ipairs(d.ledger) do if e.kind=='raidEnd' and e.raid then ends[e.raid]=ends[e.raid] or e.time end end
     for id,raid in pairs(d.raids) do
-        local folder={id=id,name=raid.name,pendingStart=raid.pendingStart,time=raid.start,finish=ends[id] or raid.finish,ongoing=d.activeRaid==id,order=id,rows={},hasPointChanges=changedRaids[id] or false}
+        local folder={id=id,name=raid.name,pendingStart=raid.pendingStart,time=raid.start,finish=ends[id] or raid.finish,owner=raid.owner,ongoing=not raid.pendingStart and not raid.finish,order=id,rows={},hasPointChanges=changedRaids[id] or false}
         byID[id]=folder;folders[#folders+1]=folder
     end
     for _,row in ipairs(activity) do

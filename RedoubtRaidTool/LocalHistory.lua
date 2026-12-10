@@ -41,7 +41,7 @@ function L.ApplyRequested(db)
         or req.season~=d.season or req.season~=A.season then db.pendingLocalHistoryClear=nil;return false end
     local g=d.guildSync
     local fresh=A.Model.New();fresh.guildSnapshot=d.guildSnapshot
-    if g and g.guild then fresh.guildSync={v=3,guild=g.guild,scope=g.scope,season=d.season,entries={},mainLabels=A.MainDirectory.Keep(g,d.season)} end
+    if g and g.guild then fresh.guildSync={v=3,guild=g.guild,scope=g.scope,season=d.season,entries={},baseline97=g.baseline97,mainLabels=A.MainDirectory.Keep(g,d.season)} end
     local guards=db.localHistoryRecovery or {};local old=guards[name]
     if old and old.season~=d.season then guards[name]=nil;old=nil end
     local heads=old and old.heads or {};local highClock=old and old.clock or 0

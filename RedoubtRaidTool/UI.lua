@@ -140,7 +140,7 @@ local function count(t) local n=0; for _ in pairs(t or {}) do n=n+1 end; return 
 local function fmt(n) if n==math.huge then return 'INF' end; return string.format('%.2f',n):gsub('%.00$','') end
 local charLabel=A.Compat.CharacterLabel
 local function dateText(t) return date and date('%d.%m. %H:%M',t or 0) or tostring(t or 0) end
-local function currentRaid() local d=A.Data(); if A.Group and A.Group.Detached and A.Group.Detached(d) then return end;return d.raids[d.activeRaid or d.lastRaid] end
+local function currentRaid() local d=A.Data(); if A.Group and A.Group.Detached and A.Group.Detached(d) then return end;return d.raids[d.activeRaid] or (d.lastRaid and d.raids[d.lastRaid] and d.raids[d.lastRaid].finish and d.raids[d.lastRaid]) end
 local function dataCall(fn)
     return A.Safe(function() fn(A.Data(),A.Compat.Actor(),A.Compat.Now()) end)
 end
@@ -1963,6 +1963,15 @@ function U.Create()
     S.CreateHeaderDivider(header,L.utilityX-172,39)
     U.activeRaidLabel=label(header,'Active raid:',L.utilityX-145,44,100,16,C.text,'helper')
     U.activeRaidName=label(header,'None',L.utilityX-35,44,WINDOW_WIDTH-L.utilityX-22,16,{1,.65,.12,1},'body')
+    local raids=CreateFrame('Button',nil,header);raids:SetPoint('LEFT',U.activeRaidLabel,'LEFT');raids:SetSize(216,28)
+    raids:SetScript('OnEnter',function(self)
+        GameTooltip:SetOwner(self,'ANCHOR_BOTTOM');GameTooltip:SetText('Open guild raids')
+        local folders=A.Model.HistoryFolders(A.Data());local n=0
+        for _,r in ipairs(folders) do if r.ongoing then n=n+1;GameTooltip:AddLine(r.name..' / '..charLabel(r.owner or '?')..' / '..date('%H:%M',r.time),1,.86,.54) end end
+        if n==0 then GameTooltip:AddLine('None') end;GameTooltip:AddLine('Click for activity history.');GameTooltip:Show()
+    end)
+    raids:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
+    raids:SetScript('OnClick',function() U.Show('History') end)
     U.headerClose=S.CreateHeaderClose(header,function() f:Hide() end)
     local sidebar=box(f,0,110,L.sidebarWidth,814,C.bg)
     U.nav=S.CreateSidebar(sidebar,L.navigation,button,function(view) U.Show(view) end)
@@ -2281,7 +2290,7 @@ function U.ScrollHistory(delta)
     U.historyOffset=math.max(0,math.min(math.max(0,(U.historyTotal or 0)-HISTORY_ROWS),U.historyOffset+delta));U.RefreshHistory()
 end
 local function historyFolderTitle(folder)
-    local prefix=date('%d.%m.%Y',folder.time)..'  '..folder.name..'  /  '
+    local prefix=date('%d.%m.%Y',folder.time)..'  '..folder.name..(folder.owner and (' · '..charLabel(folder.owner)) or '')..'  /  '
     local a=date('%H:%M',folder.time)
     local b=folder.finish and date(date('%Y%m%d',folder.time)==date('%Y%m%d',folder.finish) and '%H:%M' or '%d.%m.%Y %H:%M',folder.finish)
     if folder.pendingStart then return prefix..'Raid start pending' end

@@ -1,5 +1,5 @@
 local _,A=...
-local S={prefix='RRT_J8S'..A.season,clock=0,serial=0};A.Sync=S
+local S={prefix='RRT_J9S'..A.season,clock=0,serial=0};A.Sync=S
 local B,C,M,J,X=A.Backup,A.Compat,A.Model,A.Journal,A.HistoryHash
 local H,R=A.HistorySync,A.JournalStorage
 local io={};local N=A.MainDirectory;local directoryIO={}
@@ -298,8 +298,27 @@ local function archive(d,why)
     r[#r+1]={at=C.Now(),reason=why,data=M.Copy(profile)}
     A.Print('Guild sync: '..why..' Local copy kept in Export > Review copy. Guild history continues syncing.')
 end
+local function localBidsFor(d,verified)
+    -- Bids are local until close. An unrelated guild award can rebuild every
+    -- session while this ML is taking bids. Keep only the live owner's inputs;
+    -- canonical history and the diff baseline must remain unmodified.
+    local localBids={}
+    for id,old in pairs(d.lootSessions or {}) do
+        local new=verified.lootSessions and verified.lootSessions[id]
+        if new and new.status=='bidding' and old.status=='bidding' and old.raid==new.raid and old.guid==new.guid
+            and actor()==C.FullNameKey(old.owner) and old.owner==new.owner and old.handoff==new.handoff then
+            localBids[id]=old
+        end
+    end
+    return localBids
+end
+local function keepLocalBids(d,localBids)
+    for id,old in pairs(localBids) do local s=d.lootSessions[id]
+        s.bids=old.bids;s.bidSnapshot=old.bidSnapshot;s.waitingBids=old.waitingBids
+    end
+end
 local function adopt(d,verified)
-    S.eventIndex=nil;S.canonical=J.State(verified);J.AddSetup(verified,d.pendingSetup);J.Apply(d,verified);S.meta=J.Meta(d);S.count=#d.ledger;S.touched={}
+    local bids=localBidsFor(d,verified);S.eventIndex=nil;S.canonical=J.State(verified);J.AddSetup(verified,d.pendingSetup);J.Apply(d,verified);S.meta=J.Meta(d);S.count=#d.ledger;S.touched={};keepLocalBids(d,bids)
 end
 local function mismatch(d,verified)
     if #d.ledger~=#verified.ledger then return true end
@@ -344,7 +363,7 @@ function S.Bind()
             elseif env.body.season~=A.season then return false end
         end
         for id,env in pairs(S.store.entries) do if not (S.store.damaged and S.store.damaged[id]) and env.body.g~=scope then return false end end
-        S.store.scope=scope
+        S.store.scope=scope;A.Cutover.Bind(S.store)
         S.eventIndex=nil;resetIndex()
         A.db.journalIdentities=nil;A.db.journalTrust=nil
         -- A materialized row, including one whose actor happens to be the
@@ -387,7 +406,7 @@ function S.Bind()
         S.liveTail=nil;S.liveEcho=nil;S.liveSeen={};S.liveKeys={}
         S.awardRepeat={};if A.AwardDisplay then A.AwardDisplay.Prune(d) end
         S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};H.Reset(io);A.HistoryFingerprint.Attach(S.store);A.Versions.Reset(scope)
-        S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;N.Bind(directoryIO)
+        S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;N.Bind(directoryIO);if A.Group then A.Group.RefreshBinding(d) end
     end
     return true
 end
@@ -405,7 +424,7 @@ end
 local function writer()
     local by=actor();if S.own and S.own.by==by then return S.own end
     local ids=A.db.historyWriterStreams or {};A.db.historyWriterStreams=ids
-    local key=channel()..'\031'..by
+    local key=channel()..'\031protocol9\031'..by
     if not X.ValidHex(ids[key],64) then
         ids[key]=X.Hash(B.Encode({'writer stream 1',key,C.Now(),now(),S.nonce or '',tostring({}),math.random(1,99999999)}))
     end
@@ -489,6 +508,7 @@ local function receiveCorpse(p,row)
     end
 end
 local function entry(e,target,priority,trace)
+    if not A.Cutover.Allows(e) then return end
     if S.store.damaged and S.store.damaged[e.id] then return end
     local j=packet({t='entry',e=e,trace=trace},target,(not target and math.min(priority or 1,-1.5) or priority),'E:'..(target or '*')..':'..e.id)
     if j and not target then j.repairable=e.id;A.SyncDebug.RecordEvent("queued",e.id,j.id.." / "..j.n.." parts") end
@@ -508,7 +528,7 @@ local function prepare(op)
     assert(not A.LocalHistory.Recovery(S.d),A.LocalHistory.readOnly)
     local recovery=A.LocalHistory.Recovery(S.d)
     local tick=math.max(S.maxClock,S.noteClock,recovery and recovery.clock or 0)
-    local body={v=op.mainNotes and 5 or op.bidChanges and 4 or 3,season=A.season,g=channel(),pk=k.pk,by=k.by,seq=old and old.n+1 or 1,clock=tick+1,deps=deps,op=op}
+    local body={proto=9,v=op.mainNotes and 5 or op.bidChanges and 4 or 3,season=A.season,g=channel(),pk=k.pk,by=k.by,seq=old and old.n+1 or 1,clock=tick+1,deps=deps,op=op}
     local id=X.Hash(B.Encode(body));return {body=body,id=id}
 end
 local function displayJob(body,tag)
@@ -566,6 +586,7 @@ end
 -- Emit one journal delta for the whole guild, including explicit clearances.
 function S.PublishNotes(d,observed)
     N.Observe(d,observed)
+    if A.Cutover.pending then return end
     if A.LocalHistory.Recovery(d) or not observed or not S.registered or not S.Bind() or S.store.damaged or S.d~=d or not A.Access.CanEdit(d) then return end
     if not S.notesScanned then S.notesScanned=true;S.scanAt=nil end
     local delta={}
@@ -618,6 +639,7 @@ local function recoverMixed(op)
     S.created={};S.dirty=false;S.lastHello=nil
 end
 function S.Flush()
+    if A.Cutover.pending then return end
     if A.db and (A.db.pendingLocalHistoryClear or A.LocalHistory.Recovery(A.Data())) then return end
     if A.Group and A.Group.WaitResult and A.Group.WaitResult() then return end
     if not S.registered or not S.Bind() or S.store.damaged or S.store.needsProjection then return end
@@ -697,6 +719,7 @@ local function envelope(env,checked)
     assert(checked==env.id or X.Hash(B.Encode(b))==env.id,'Journal integrity check failed.')
 end
 local function stage(env,peer,verified)
+    if not A.Cutover.Allows(env) then return end
     if type(env.id)~='string' or S.store.entries[env.id] or S.staged[env.id] then return end
     if S.verifying[env.id] then return end
     if not X.ValidHex(env.id,64) or type(env.body)~='table' or not X.ValidHex(env.body.pk,64) or type(env.body.by)~='string' then return end
@@ -983,6 +1006,8 @@ local function receiveLive(obj,row)
     local last=obj.rows[#obj.rows][1];return last~='P' and last~='B'
 end
 local function handle(obj,peer,row,ch,first)
+    if obj.t=='baseline97' then A.Cutover.Message(obj,peer,row,ch);return end
+    if A.Cutover.pending then return end
     if obj.t=='direct85' then
         if ch~='WHISPER' or not officer(row) or type(obj.e)~='table' or type(obj.e.body)~='table' or C.RosterNameKey(obj.e.body.by)~=peer then return end
         obj.t='entry';ch='GUILD'
@@ -1004,6 +1029,7 @@ local function handle(obj,peer,row,ch,first)
     elseif obj.t=='entry' then
         if type(obj.e)~='table' or type(obj.e.body)~='table' or obj.e.body.season~=A.season then return end
         local e=obj.e
+        if not A.Cutover.Allows(e) then return end
         if e.sig~=nil or type(e.body.by)~='string' then return end
         -- Live: the server supplies the sender; never accept an authored change
         -- from a member. Historical relays use the negotiated FullHistory path.
@@ -1078,6 +1104,9 @@ function S.Receive(prefix,message,ch,peer)
     end
     local op=message:sub(1,3)
     seenRoute(peer,address,op=='FV?' or op=='FV!' or op=='RV?' or op=='RV!')
+    if not raidPrefix and A.Cutover.Raw(message,peer,row,ch,raw,packet) then return end
+    -- New transport prefix is itself the protocol handshake. Old clients never register it.
+    if A.Cutover.pending and (raidPrefix or not (op=='RV?' or op=='RV!' or op=='RVc' or message:match('^D|'))) then return end
     if raidPrefix then
         if not A.Checkpoint.Raw(message,peer,ch) then A.Gossip.Raw(message,peer,ch) end
         return
@@ -1296,6 +1325,8 @@ end
 function S.Tick()
     if not S.Bind() or not S.registered then S.inactive=true;return end
     if S.inactive then S.inactive=nil;S.lastHello=nil end
+    A.Cutover.Tick(raw)
+    if A.Cutover.pending then A.Versions.Tick(raw,true);return end
     S.Flush()
     if not S.repairAt or now()>=S.repairAt then
         S.repairAt=now()+2
@@ -1377,6 +1408,7 @@ function S.HistoryStatus()
     return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.projectError and S.projectError.epoch==A.FullHistory.epoch and (' | last replay error: '..S.projectError.reason) or '')..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
 function S.RefreshHistory()
+    if A.Cutover.pending then return A.Cutover.Status() end
 
     if not S.registered or not S.Bind() then return S.HistoryStatus() end
     return H.Start('full')
@@ -1401,6 +1433,7 @@ function S.FullCheck(e,checked)
     end
 end
 function S.FullPut(e)
+    if not A.Cutover.Allows(e) then return nil,'record outside approved Season 1 baseline' end
     local old=S.store.entries[e.id]
     if old and not (S.store.damaged and S.store.damaged[e.id]) then return end
     if not consistent(e) then
@@ -1441,7 +1474,7 @@ function S.FullRebuild()
         local visible=J.State(projected,step);J.AddSetup(visible,db.pendingSetup)
         local meta=J.Meta(visible,step)
         if store~=S.store or db~=S.d or epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then return end
-        J.Apply(db,visible);S.canonical=projected;S.eventIndex=nil;S.meta=meta;S.count=#db.ledger;S.touched={}
+        local bids=localBidsFor(db,visible);J.Apply(db,visible);keepLocalBids(db,bids);S.canonical=projected;S.eventIndex=nil;S.meta=meta;S.count=#db.ledger;S.touched={}
         S.dirty=false;store.needsProjection=nil;S.projectError=nil;A.HistorySections.nextArchive=true
         if next(S.staged) then S.applyAt=now()+.15 end
         if A.UI then A.UI.Refresh() end
@@ -1459,6 +1492,7 @@ io.verify=verifyJob
 io.missing=missingParents;io.digest=digest;io.raw=raw;io.packet=packet;io.entry=entry;io.member=member
 directoryIO.packet=packet;directoryIO.raw=raw
 directoryIO.apply=function(k,r)
+    if not A.Cutover.Allows(r.entry) then return false end
     if not applyLink(k,r) then return false end
     local saved=S.store.directoryLinks or {};S.store.directoryLinks=saved;saved[k]=r
     S.noteRefresh=S.noteRefresh or now()+.35

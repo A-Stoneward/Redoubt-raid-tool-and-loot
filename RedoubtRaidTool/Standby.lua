@@ -12,6 +12,12 @@ local function cfg()
     if type(s.awarded)~='table' then s.awarded={} end
     if type(s.pct)~='number' then s.pct=100 end
     if s.auto==nil then s.auto=true end
+    local db=A.Data();local id=db and db.activeRaid
+    if id then
+        s.byRaid=s.byRaid or {};local k=('%.0f'):format(id)
+        if not s.byRaid[k] then s.byRaid[k]={list=s.list,awarded={},pct=s.pct,auto=s.auto};s.list={} end
+        local own=s.byRaid[k];own.auto=s.auto;own.pct=s.pct;return own
+    end
     return s
 end
 S.Config=cfg
@@ -60,10 +66,10 @@ end
 function S.Clear() cfg().list={} end
 function S.SetPercent(v)
     local n=tonumber(v);assert(n and n>=0 and n<=100,'Standby EP percent must be 0-100.')
-    cfg().pct=math.floor(n+.5);return 'Standby EP: '..cfg().pct..'% of the raid award.'
+    cfg().pct=math.floor(n+.5);O.Profile().standby.pct=cfg().pct;return 'Standby EP: '..cfg().pct..'% of the raid award.'
 end
 function S.SetAuto(on)
-    cfg().auto=on and true or false
+    cfg().auto=on and true or false;O.Profile().standby.auto=cfg().auto
     return on and 'Standby EP is awarded automatically with attendance and every boss kill.' or 'Automatic standby EP is off. Use Award now.'
 end
 -- Mains of the current raid never receive standby EP for the same award.
@@ -96,7 +102,7 @@ function S.Award(d,label,base)
     local s=cfg();local key=raidKey(d)
     if not key or #s.list==0 then return end
     local done=s.awarded[key]
-    if type(done)~='table' then done={};s.awarded={[key]=done} end
+    if type(done)~='table' then done={};s.awarded[key]=done end
     if done[label] then return 'Standby EP for '..label..' was already awarded.' end
     local amount=math.floor((base or 0)*s.pct+.5)/100
     if amount<=0 then return end
@@ -143,18 +149,18 @@ function M.Boss(d,name,actor,stamp,assessments,notify)
     return e,changed
 end
 -- A new raid needs a new bench: clear the list when the raid ends.
-local function clearAfterEnd(d)
-    if A.db and d==A.Data() and #cfg().list>0 then
-        cfg().list={};A.Print('Raid ended: standby list cleared.')
+local function clearAfterEnd(d,id)
+    if A.db and d==A.Data() and id then local st=O.Profile().standby
+        if st and st.byRaid then st.byRaid[('%.0f'):format(id)]=nil end
     end
 end
 local endRaid=M.EndRaid
 function M.EndRaid(d,actor,stamp)
-    local r=endRaid(d,actor,stamp);clearAfterEnd(d);return r
+    local id=d.activeRaid;local r=endRaid(d,actor,stamp);clearAfterEnd(d,id);return r
 end
 local endDeparted=M.EndDepartedRaid
 function M.EndDepartedRaid(d,m,stamp)
-    local r=endDeparted(d,m,stamp);clearAfterEnd(d);return r
+    local r=endDeparted(d,m,stamp);clearAfterEnd(d,m.id);return r
 end
 function S.Lines()
     local d=A.Data();local s=cfg();local lines={}

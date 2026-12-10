@@ -1,5 +1,10 @@
 -- Run from repo root: texlua tests/raid20.lua [faults]. No WoW installation needed.
 -- Actual addon protocols and business code; only game APIs, clocks and chat transport are simulated.
+local multi=arg[1]=='multi' or arg[1]=='parallel'
+local leaders={1,11};local masters={1,11}
+local switched={}
+local function team(i) return switched[i] or (i<=10 and 1 or i<=20 and 2 or 0) end
+local function units(i) local a={};for j=1,20 do if not multi or team(j)==team(i) then a[#a+1]=j end end;return a end
 local faults=arg[1]=='faults'
 local previous=os.getenv('RRT_PREVIOUS')
 local mixed=arg[1]=='mixed' and assert(previous,'set RRT_PREVIOUS to an extracted 0.8.2 addon folder')
@@ -8,17 +13,17 @@ local T,epoch=0,1700000000
 math.randomseed(7391)
 local names,ranks,main,chars,queue,chat={},{},{},{},{},{}
 for i=1,23 do names[i]=i==1 and 'Stoneward Warr' or ('Player '..string.char(64+i))
- ranks[i]=(i==1 or i==21) and 'Officer' or 'Member';main[i]='Account'..string.char(64+i) end
+ ranks[i]=(i==1 or i==21 or multi and (i==11 or i==12)) and 'Officer' or 'Member';main[i]='Account'..string.char(64+i) end
 main[19]=main[18] -- two raiders, one EP account
 local link='|cffa335ee|Hitem:16868:0:0:0|h[Simulation Pauldrons]|h|r'
 local corpse='Creature-0-1-2-3-10363-00000001'
 local function clock()return epoch+math.floor(T)end
 local seen,blocked={},{}
 local archiveStream,archiveLost
-local function make(i)
+local function make(i,source,saved)
  local A={msgs={}}
  local E=setmetatable({},{__index=_G});E._G=E;A.env=E
- local function unit(u) if u=='NPC' and A.partner then return A.partner elseif u=='player' then return i elseif i<=20 and type(u)=='string' then return tonumber(u:match('^raid(%d+)$')) end end
+ local function unit(u) if u=='NPC' and A.partner then return A.partner elseif u=='player' then return i elseif i<=20 and type(u)=='string' then local n=tonumber(u:match('^raid(%d+)$'));return n and (units(i)[n]) end end
  E.time=clock;E.GetTime=function()return T end;E.GetServerTime=clock;E.debugprofilestop=function()return os.clock()*1000 end
  E.GetBuildInfo=function()return '1.60.1','71309',nil,16001 end
  E.GetNormalizedRealmName=function()return 'Forever' end
@@ -30,30 +35,30 @@ local function make(i)
  E.UnitGUID=function(u)local j=unit(u);return j and ('Player-1-%08x'):format(j) or u=='target' and corpse or nil end
  E.UnitClass=function()return 'Warrior','WARRIOR',1 end
  E.UnitIsConnected=function(u)return unit(u)~=nil end;E.UnitIsUnit=function(a,b)return unit(a) and unit(a)==unit(b) end
- E.UnitIsGroupLeader=function(u)return i<=20 and unit(u)==1 end
+ E.UnitIsGroupLeader=function(u)return i<=20 and unit(u)==(multi and leaders[team(i)] or 1) end
  E.IsInRaid=function()return i<=20 end;E.IsInGroup=E.IsInRaid
- E.GetNumGroupMembers=function()return i<=20 and 20 or 0 end
+ E.GetNumGroupMembers=function()return i<=20 and #units(i) or 0 end
  E.GetNumSubgroupMembers=function()return 0 end
- E.GetLootMethod=function()return 'master',nil,1 end
+ E.GetLootMethod=function()local target=multi and masters[team(i)] or 1;for n,j in ipairs(units(i))do if j==target then return 'master',nil,n end end end
  E.GetInstanceInfo=function()return 'Upper Blackrock Spire','raid' end;E.UnitIsDeadOrGhost=function(u)return u=='target' end
  E.GetNumLootItems=function()return 1 end;E.GetLootSlotLink=function()return link end
  E.GetLootSlotInfo=function()return 1,'Simulation Pauldrons',1,4,4 end;E.GetLootSourceInfo=function()return corpse,1 end
  E.GetItemInfo=function()return 'Simulation Pauldrons',link,4,100,60,'Armor','Plate',1,'INVTYPE_SHOULDER',1,0,4,4 end
  E.C_Container={GetContainerNumSlots=function(b)return b==0 and 1 or 0 end,GetContainerItemInfo=function(b,s)if not A.bagEmpty and b==0 and s==1 then return {stackCount=1,hyperlink=link,isLocked=false} end end}
- E.ItemLocation={CreateFromBagAndSlot=function()return {} end};E.C_Item={GetItemGUID=function()return 'Item-1-ABCD' end}
+ E.ItemLocation={CreateFromBagAndSlot=function()return {} end};E.C_Item={GetItemGUID=function()return 'Item-1-ABCD'..(multi and team(i) or '') end}
  E.CreateFrame=function()return {RegisterEvent=function()end,UnregisterEvent=function()end,SetScript=function(s,k,f)s[k]=f end}end
  E.RegisterAddonMessagePrefix=function()return true end
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
  local oldClient=mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
- local dir=oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
+ local dir=source or oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
  A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
  for f in src:gmatch('[^\r\n]+') do if f:match('%.lua$') then local loader=assert(loadfile(dir..f,'t',E))
  if not ({['UI.lua']=true,['Core.lua']=true,['Theme.lua']=true,['BuffAlert.lua']=true})[f] then loader('RRT',A) end end end
  A.Data=function()return A.db.profiles.Guild end;A.Roster=A.Compat.Roster;A.RaidRoster=A.Roster;A.GuildMembers=A.Compat.GuildMembers
  A.SyncRaid=function()A.Model.SyncRaid(A.Data(),A.Roster(),A.GuildMembers(),names[i],clock(),true) end
- A.db={profile='Guild',schema=2,profiles={Guild=A.Model.New()},ui={syncDebug=i==22}};A.Model.OpenSeason(A.db)
+ A.db=saved or {profile='Guild',schema=2,profiles={Guild=A.Model.New()},ui={syncDebug=i==22}};A.Model.OpenSeason(A.db)
  A.Sync.Init();while not A.Sync.Bind() do end;A.Group.Init();A.Sync.nonce=clock()..'-'..i
  return A
 end
@@ -67,7 +72,7 @@ local function step()
  local q=queue;queue={}
  for _,p in ipairs(q) do
  local from,pre,m,ch,to=table.unpack(p);local tag=m:match('^J2|([^|]+)|');local part=tonumber(m:match('^J2|[^|]+|(%d+)|'));if m:sub(1,3)=='K4|' then tag=m;part=1 end
- for j,c in ipairs(chars) do if j~=from and (ch=='GUILD' or ch=='WHISPER' and c.Compat.RosterNameKey(to)==c.Compat.RosterNameKey(names[j]) or ch=='RAID' and j<=20 and from<=20) then
+ for j,c in ipairs(chars) do if j~=from and (ch=='GUILD' or ch=='WHISPER' and c.Compat.RosterNameKey(to)==c.Compat.RosterNameKey(names[j]) or ch=='RAID' and j<=20 and from<=20 and (not multi or team(j)==team(from))) then
  local skip=false;
  if archiveStream and not archiveLost and from==1 and j==23 and ch=='WHISPER' then
     local serial,part,payload=m:match('^H9|[^|]+|[ir]|(%d+)|(%d+)|%d+|(.*)$')
@@ -92,8 +97,9 @@ local function some(s,pat) for _,v in ipairs(s) do if v:find(pat,1,true) then re
 local function ticks(n)for _=1,math.ceil(n/frame) do step() end end
 local function history(c,id) local n=0;for _,g in ipairs(c.Model.HistoryFolders(c.Data())) do for _,row in ipairs(g.rows) do if row.event.id==id then n=n+1 end end end;return n end
 local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then local j=assert(c.Sync.jobs['E:*:'..eid]);return j.direct or j.id,eid end end end end
-for i=1,#names do chars[i]=make(i) end
-local a=chars[1];local d=a.Data();local rd=a.Roster();assert(#rd==20 and #chars==23)
+local migrating=arg[1]=='cutover'
+for i=1,#names do chars[i]=make(i,migrating and (assert(previous)..'/') or nil) end
+local a=chars[1];local d=a.Data();local rd=a.Roster();assert(#rd==(multi and 10 or 20) and #chars==23)
 -- Drive normal directory discovery; roster sync is explicitly invoked by the simulated roster event.
 for _,c in ipairs(chars) do c.SyncRaid=nil end
 local function roster(c)c.Model.SyncRaid(c.Data(),c.Roster(),c.GuildMembers(),c.Compat.Actor(),clock(),true) end
@@ -101,6 +107,84 @@ a.SyncRaid=function()roster(a) end
 local notes={};for i,name in ipairs(names) do notes[a.Compat.RosterNameKey(name)]={main=main[i]} end
 a.Sync.PublishNotes(d,notes);roster(a);a.Sync.Commit(d)
 wait('guild setup',function()return all(function(c)return c.Data().players[main[2]] and c.Versions.Allows(names[1]) or c==a end) end)
+if migrating then
+ local initial=a.Model.MainPoints(d,main[2],'gp',10,'Before cutover',names[1],clock());a.Sync.Commit(d)
+ wait('original GP replicated',function()return all(function(c)return history(c,initial.id)==1 and c.FullHistory.ReadyRoot()==a.FullHistory.ReadyRoot() and a.FullHistory.ReadyRoot() end)end)
+ local ref=a.Model.Copy(a.db);local root=a.FullHistory.ReadyRoot();local ids={};for id in pairs(a.Sync.store.entries) do ids[id]=true end
+ local late=a.Model.MainPoints(d,main[2],'gp',7,'Unapproved old change',names[1],clock());a.Sync.Commit(d)
+ wait('late old change',function()return history(chars[2],late.id)==1 end)
+ local different=a.Model.Copy(chars[2].db);local legacy=a;local lateEnvelope=a.Sync.lastEntry;assert(not ids[lateEnvelope.id])
+ local member=a.Model.Copy(ref);queue={}
+ for i=1,#names do chars[i]=make(i,i==23 and (previous..'/') or nil,i==1 and ref or i==2 and different or i==23 and a.Model.Copy(legacy.db) or i==4 and member or nil);chars[i].SyncRaid=nil end
+ a=chars[1];assert(a.Cutover.pending and chars[2].Cutover.pending and not chars[3].Cutover.pending)
+ assert(a.Sync.prefix~=chars[23].Sync.prefix and a.Group.prefix~=chars[23].Group.prefix)
+ assert(not pcall(chars[2].Cutover.Confirm))
+ wait('original fingerprint ready',function()return a.FullHistory.ReadyRoot()==root end)
+ assert(a.Cutover.Confirm());assert(a.FullHistory.ReadyRoot()==root)
+ wait('baseline received',function()return chars[2].Sync.store.baseline97 and chars[3].Sync.store.baseline97 and chars[4].Sync.store.baseline97 end,220)
+ assert(chars[2].Sync.store.pre97Review.entries[lateEnvelope.id] and history(chars[2],late.id)==0)
+ assert(chars[2].Data().players[main[2]].gp==60 and chars[2].Sync.store.baseline97.root==a.Sync.store.baseline97.root)
+ assert(not chars[3].Cutover.Allows(lateEnvelope) and not chars[3].Sync.FullPut(lateEnvelope))
+ chars[3].Sync.RefreshHistory()
+ wait('new member gets originals',function()return chars[3].FullHistory.ReadyRoot()==root and history(chars[3],initial.id)==1 end,240)
+ for _,i in ipairs({1,2,3,4})do for id in pairs(ids)do assert(chars[i].Sync.store.entries[id]) end;assert(chars[i].Data().players[main[2]].gp==60) end
+ local saved=a.Model.Copy(a.db);chars[1]=make(1,nil,saved);a=chars[1];a.SyncRaid=nil
+ assert(not a.Cutover.pending and a.Sync.store.baseline97 and history(a,initial.id)==1)
+ local after=a.Model.MainPoints(a.Data(),main[2],'gp',2,'Protocol 9',names[1],clock());a.Sync.Commit(a.Data())
+ wait('new change only on 0.9.7',function()return history(chars[2],after.id)==1 and history(chars[3],after.id)==1 end,100)
+ assert(a.Sync.lastEntry.body.proto==9 and not chars[23].Sync.store.entries[a.Sync.lastEntry.id] and chars[23].Data().players[main[2]].gp==67)
+ print('PASS: actual 0.9.6 originals, fingerprint, late record quarantine, fresh member restoration, reload, legacy network isolation');return
+end
+if multi then
+ local b=chars[11];b.SyncRaid=function()roster(b) end
+ local aid=a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a)
+ if arg[1]=='multi' then wait('A known by B',function()return b.Data().raids[aid] end) end
+ local bid=b.Model.StartRaid(b.Data(),'UBRS',names[11],clock());roster(b);assert(aid~=bid)
+ for _,x in ipairs({{a,1,aid},{b,11,bid}}) do local c,i=x[1],x[2];local ns={};for j=i,i+9 do ns[#ns+1]=names[j] end;c.Model.Checkpoint(c.Data(),'Start',ns,names[i],clock());c.Sync.Commit(c.Data()) end
+ wait('both runs / local binding',function()return all(function(c,i)local db=c.Data();return db.raids[aid] and db.raids[bid] and db.activeRaid==(i<=10 and aid or i<=20 and bid or nil) end) end)
+ for _,x in ipairs({{a,1,aid},{b,11,bid}}) do local c,i,id=x[1],x[2],x[3];local ar,br={},{};for j=i,i+9 do ar[#ar+1]={character=names[j],present=j~=i+9};br[#br+1]={character=names[j],bossKill=true,topDamage=j==i+1} end
+  assert(c.Model.Attendance(c.Data(),ar,names[i],clock()));c.BossChat.Confirm(c.Data(),'General Drakkisath',names[i],clock(),br);c.Drops.Scan();c.Drops.Scan();c.Sync.Commit(c.Data())
+ end
+ wait('separate kills and drops',function()return all(function(c)local v=c.Data().raids;return v[aid].bosses['General Drakkisath'] and v[bid].bosses['General Drakkisath'] and #(v[aid].drops or {})==1 and #(v[bid].drops or {})==1 end)end,180)
+ -- A reload must preserve personal scope without importing the other open raid.
+ local saved=a.Model.Copy(chars[8].db);chars[8]=make(8,nil,saved);chars[8].SyncRaid=nil
+ wait('reload sees only A',function()return chars[8].Group.BoundRaid(chars[8].Data())==aid end)
+ if arg[1]=='parallel' then
+     local c=chars[8];c.Group.Lifecycle('PLAYER_ENTERING_WORLD');c.Group.Lifecycle('GROUP_LEFT',nil,'group-A')
+     switched[8]=2
+     for _,v in ipairs(chars)do v.Group.Lifecycle('GROUP_ROSTER_UPDATE') end
+     c.Group.Lifecycle('GROUP_JOINED',nil,'group-B')
+     wait('member moves A to B',function()return c.Group.BoundRaid(c.Data())==bid end,45)
+     assert(not a.Data().raids[aid].finish)
+ end
+ local sa=a.Loot.Start(link,0,1,{order=1,unit=1,record=d.raids[aid].drops[1],item='item:16868'});local sb=b.Loot.Start(link,0,1);local ia,ib=sa.id,sb.id
+ assert(sa.raid==aid and sb.raid==bid)
+ wait('separate bid windows',function()return all(function(c,i)local tab=c.Group.TabSessions();return i>20 and #tab==0 or i<=20 and #tab==1 and tab[1].sid==(team(i)==1 and ia or ib) end) end)
+ a.Loot.Bid('+',names[2]);b.Loot.Bid('+',names[12])
+ assert(sa.bids[names[2]],'A bid not captured: '..tostring(a.Loot.Active(d)==sa)..' / '..tostring(a.Group.ActiveOffer() and a.Group.ActiveOffer().owner)..' / '..tostring((select(2,a.Loot.Candidate(d,names[2])))))
+ assert(sb.bids[names[12]],'B bid not captured');ticks(16)
+ sa=d.lootSessions[ia];a.Loot.Finish(sa);assert(sa.bids[names[2]],'A missing bid');a.Loot.Assign(sa,names[2]);a.Loot.Confirm(sa);a.Model.EndRaid(d,names[1],clock());a.Sync.Commit(d)
+ wait('end A does not close B',function()local x=b.Data();return x.raids[aid].finish and x.activeRaid==bid and x.lootSessions[ib].status=='bidding' end)
+ sb=b.Data().lootSessions[ib];b.Loot.Finish(sb);assert(sb.bids[names[12]],'B missing bid');b.Loot.Assign(sb,names[12])
+ local ctl=b
+ if arg[1]=='parallel' then
+     ctl=chars[12];wait('winner selection delivered',function()local s=ctl.Data().lootSessions[ib];return s and s.status=='pending' and s.choice end)
+     leaders[2]=12;masters[2]=12
+     for _,v in ipairs(chars)do v.Group.Lifecycle('PLAYER_ENTERING_WORLD');v.Group.Lifecycle('PARTY_LEADER_CHANGED') end
+     assert(not b.Access.CanControlRaid(b.Data()) and ctl.Access.CanControlRaid(ctl.Data()))
+     assert(not b.Loot.CanConfirm(sb));ctl.Loot.Claim();sb=ctl.Data().lootSessions[ib]
+     assert(sb.originalOwner==names[11] and sb.owner==names[12] and sb.bids[names[12]])
+     wait('ML handover, one window',function()return all(function(c,i)local v=c.Data().lootSessions[ib];local tab=c.Group.TabSessions();return v and v.owner==names[12] and (team(i)~=2 or #tab==1) end)end,45)
+ end
+ sb=ctl.Data().lootSessions[ib];ctl.Loot.Confirm(sb);ctl.Sync.Commit(ctl.Data())
+ assert(not ctl.Loot.CanConfirm(sb));ctl.Model.EndRaid(ctl.Data(),ctl.Compat.Actor(),clock());ctl.Sync.Commit(ctl.Data())
+ wait('all 23 agree',function()local root=a.FullHistory.ReadyRoot();return root and all(function(c)local db=c.Data();local ss=db.lootSessions or {};return db.raids[bid].finish and ss[ia] and ss[ia].eventID and ss[ib] and ss[ib].eventID and c.FullHistory.ReadyRoot()==root end)end,200)
+ for _,c in ipairs(chars) do local db=c.Data();for _,x in ipairs({{ia,aid,2},{ib,bid,12}})do local ss=db.lootSessions[x[1]];assert(ss.raid==x[2] and ss.winner==names[x[3]] and ss.gp>0 and db.players[main[x[3]]].gp==50+ss.gp and db.players[main[x[3]]].ep==16 and history(c,ss.eventID)==1) end
+ assert(not db.activeRaid and db.raids[aid].attendance and db.raids[bid].attendance)
+ local raw=c.Backup.Create(db,{},'Guild',clock());local imported=c.Backup.Read(raw).database;assert(imported.raids[aid].finish and imported.raids[bid].finish and imported.players[main[12]].gp==db.players[main[12]].gp and not imported.activeRaid)
+ local restored=c.Journal.Project(c.Sync.store.entries);assert(restored.players[main[12]].gp==db.players[main[12]].gp and restored.raids[aid].finish and restored.raids[bid].finish and not restored.activeRaid) end
+ print('PASS: two UBRS, identical boss/item, 23 clients, two awards, shared main balances, close isolation and deterministic replay');return
+end
 a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a);local groupNames={};for i=1,20 do groupNames[i]=names[i] end
 a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid

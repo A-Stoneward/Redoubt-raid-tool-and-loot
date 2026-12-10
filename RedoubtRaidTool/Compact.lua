@@ -117,7 +117,7 @@ local function encodeLive(env,trace,inline)
     local b=env.body;local es=b.op and b.op.events;local k=es and es[1]
     if b.v~=3 or not k or not only(b.op,'events') or not k.syncExplicitScope or b.by~=A.Compat.FullNameKey(k.actor) then return end
     local mode=k.kind=='boss' and 2 or #es==1 and A.Journal.ManualEvent(k) and 1;if not mode then return end
-    local n,s,h,result=writer();n(mode);n(b.season);h(env.id);h(b.pk);n(b.seq);n(b.clock);s(trace)
+    local n,s,h,result=writer();n(mode+(b.proto==9 and 2 or 0));n(b.season);h(env.id);h(b.pk);n(b.seq);n(b.clock);s(trace)
     local ds={};for pk in pairs(b.deps)do ds[#ds+1]=pk end;table.sort(ds);n(#ds)
     for _,pk in ipairs(ds)do n(pk==b.pk and 0 or 1);if pk~=b.pk then h(pk)end;h(b.deps[pk])end
     common(k,n,s)
@@ -125,8 +125,8 @@ local function encodeLive(env,trace,inline)
     return result()
 end
 function Q.Read(raw,scope)
-    local n,s,h,done=reader(raw);local mode=n(2);assert(mode>0);local season=n();assert(season==A.season)
-    local id=h();local pk=h();local body={v=3,g=scope,season=season,pk=pk,seq=n(),clock=n(),deps={}};local trace=s()
+    local n,s,h,done=reader(raw);local mode=n(4);assert(mode>0);local proto=mode>2 and 9 or nil;mode=(mode-1)%2+1;local season=n();assert(season==A.season)
+    local id=h();local pk=h();local body={proto=proto,v=3,g=scope,season=season,pk=pk,seq=n(),clock=n(),deps={}};local trace=s()
     for i=1,n(500)do local key=n(1)==0 and pk or h();assert(not body.deps[key]);body.deps[key]=h()end
     local k=readCommon(season,n,s);body.by=A.Compat.FullNameKey(k.actor)
     local es
@@ -169,12 +169,12 @@ local function sameDependencies(b,other)
     return true
 end
 local function runs(rows,step)
-    local n,s,h,bytes=writer();local short=strings(n,s);local pos=1;n(#rows)
+    local n,s,h,bytes=writer();local short=strings(n,s);local pos=1;local protocol=rows[1] and rows[1].body.proto;if protocol==9 then n(0) end;n(#rows)
     while pos<=#rows do
-        local e=rows[pos];local b=e.body;local v=simple(e);if not v then return end
+        local e=rows[pos];local b=e.body;if b.proto~=protocol then return end;local v=simple(e);if not v then return end
         local last=pos
         while last<#rows do local x=rows[last+1];local xb=x.body
-            if not simple(x) or xb.pk~=b.pk or xb.by~=b.by or xb.g~=b.g or xb.season~=b.season or xb.seq~=b.seq+last+1-pos or xb.clock~=b.clock+last+1-pos or xb.deps[b.pk]~=rows[last].id or not sameDependencies(b,xb) then break end
+            if xb.proto~=protocol or not simple(x) or xb.pk~=b.pk or xb.by~=b.by or xb.g~=b.g or xb.season~=b.season or xb.seq~=b.seq+last+1-pos or xb.clock~=b.clock+last+1-pos or xb.deps[b.pk]~=rows[last].id or not sameDependencies(b,xb) then break end
             last=last+1
         end
         n(last-pos+1);h(b.pk);short(b.by);short(b.g);n(b.season);n(b.seq);n(b.clock);if b.seq>1 then h(b.deps[b.pk])end;h(rows[last].id)
@@ -194,7 +194,7 @@ local function runs(rows,step)
     return bytes()
 end
 local function unruns(raw,step,limit,receipts)
-    local n,s,h,done=reader(raw);local short=readStrings(n,s);local total=n(limit or 20);assert(total>0);local rows={}
+    local n,s,h,done=reader(raw);local short=readStrings(n,s);local total=n(limit or 20);local proto;if total==0 then proto=9;total=n(limit or 20) end;assert(total>0);local rows={}
     while #rows<total do
         local count=n(total-#rows);assert(count>0);local pk=h();local by=short();local g=short();local season=n();local seq=n();local clock=n()
         local parent=seq>1 and h() or nil;local tail=h();local dependencies={};for i=1,n(500)do local k=h();assert(k~=pk and not dependencies[k]);dependencies[k]=h()end;local tm,id=0,0
@@ -202,7 +202,7 @@ local function unruns(raw,step,limit,receipts)
             local e={kind='points',scope='main',manual=1,syncExplicitScope=true,season=season}
             e.main=short();e.actor=short();e.actorMain=short();e.reason=short();e.manualRank=short();e.delta=assert(tonumber(short()));e.currency=n(1)==0 and 'ep' or 'gp';local raid=n();if raid~=0 then e.raid=raid end
             if n(1)==1 then tm,id=0,0 end;tm=tm+n();id=id+n();e.time,e.id=tm,id
-            local b={v=3,by=by,g=g,pk=pk,season=season,seq=seq+j-1,clock=clock+j-1,deps={[pk]=parent},op={events={e}}}
+            local b={proto=proto,v=3,by=by,g=g,pk=pk,season=season,seq=seq+j-1,clock=clock+j-1,deps={[pk]=parent},op={events={e}}}
             for k,v in pairs(dependencies)do b.deps[k]=v end
             parent=X.Hash(B.Encode(b));rows[#rows+1]={id=parent,body=b}
             if step then step()end

@@ -20,23 +20,13 @@ end
 -- are separate permissions. A solo run is controlled by its own creator.
 function P.CanLeadRaid(d)
 
+    if A.Group and A.db and d==A.Data() then A.Group.RefreshBinding(d) end
     if (IsInRaid and IsInRaid()) or (IsInGroup and IsInGroup()) then
         local leader=UnitIsGroupLeader and UnitIsGroupLeader('player')
         if (issecretvalue and issecretvalue(leader)) or not leader then return false end
         local id=d.activeRaid
         if not id then return true end
-        local raid=d.raids[id];if not raid then return false end
-        local owner=raid.owner or (A.Drops and A.Drops.Owner(d,id))
-        local actor=A.Compat.FullNameKey(A.Compat.Identity('player'))
-        if owner and actor==A.Compat.FullNameKey(owner) then return true end
-        -- The guild journal can contain a raid run by a different group.
-        -- Leadership can also pass to a raider after the organizer leaves.
-        local group=A.Compat.Roster()
-        if owner and A.Compat.MatchMember(owner,group) then return true end
-        for _,member in ipairs(raid.latestSnapshot or {}) do
-            if A.Compat.MatchMember(member.character,group) then return true end
-        end
-        return false
+        return A.Group and A.Group.BoundRaid(d)==id or false
     end
     local id=d.activeRaid
     if not id then return true end
@@ -62,13 +52,14 @@ function P.Require(database)
         local ok,rank=P.CanEdit(database)
         assert(ok,'EP/GP changes require Guild Master, Officer or Officer Alt ('..rank..').')
         if A.Sync then assert(A.Sync.registered and A.Sync.Bind() and A.Sync.d==database and not A.Sync.store.damaged and not A.Sync.store.needsProjection,'Guild journal unavailable; no change was recorded.') end
+        assert(not (A.Cutover and A.Cutover.pending),'Season 1 cutover pending. Use /rr baseline status.')
     end
 end
 
 function P.RequireRaidControl(d)
     if liveProfile(d) then
         assert(P.CanLeadRaid(d),'Only the raid leader can manage the raid or record a boss kill.')
-        assert(d.activeRaid or not P.RaidInProgress(d),'A raid is already in progress. Waiting for raid data.')
+        assert(d.activeRaid or (not P.RaidInProgress(d) and not A.Group.Ambiguous(d)),'A raid is already in progress. Waiting for raid data.')
         P.Require(d)
     end
 end

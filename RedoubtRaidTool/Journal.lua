@@ -1,7 +1,7 @@
 local _,A=...
 local J={};A.Journal=J
 local M,B,C=A.Model,A.Backup,A.Compat
-local fields={'schema','season','players','characters','classes','ranks','ledger','nextID','raids','rules','activeRaid','lastRaid','lootSessions','nextLootID','journalOrder'}
+local fields={'schema','season','players','characters','classes','ranks','ledger','nextID','raids','rules','lastRaid','lootSessions','nextLootID','journalOrder'}
 local stride=4294967296
 function J.ID(d,nextID)
     if not A.db or d~=A.Data() then return nextID end
@@ -133,7 +133,7 @@ function J.Delta(d,meta,count,touched)
     else for id,s in pairs(d.lootSessions or {}) do diff('loot',id,s,meta.loot[id]) end end
     local refs={}
     for id,r in pairs(d.raids) do if r.drops then local old=meta.drops[id]
-        if not old or old.rev~=(r.dropRevision or 0) or old.master~=r.dropMaster or old.witness~=r.dropWitness or ((id==d.activeRaid or meta.rowRefs[id]~=r.drops) and not equal(old.rows,r.drops)) then
+        if not old or old.rev~=(r.dropRevision or 0) or old.master~=r.dropMaster or old.witness~=r.dropWitness or ((not r.finish or meta.rowRefs[id]~=r.drops) and not equal(old.rows,r.drops)) then
             diff('drops',id,{rows=r.drops,rev=r.dropRevision or 0,master=r.dropMaster,witness=r.dropWitness},old)
         end
         if meta.rowRefs[id]~=r.drops then refs[id]=r.drops end
@@ -156,7 +156,7 @@ function J.AcceptDelta(meta,edits,op)
 end
 -- Advance the private rollback state only after successfully signing the delta.
 function J.Advance(state,d,o,edits)
-    for _,k in ipairs({'schema','season','nextID','activeRaid','lastRaid','nextLootID','journalOrder'}) do state[k]=d[k] end
+    for _,k in ipairs({'schema','season','nextID','lastRaid','nextLootID','journalOrder'}) do state[k]=d[k] end
     local players,raids={},{}
     for k in pairs(edits.players or {}) do players[k]=true end
     for k in pairs(edits.drops or {}) do raids[k]=true end
@@ -384,7 +384,7 @@ function J.Project(entries,start,step)
     local order={};for _,env in pairs(entries)do if step then step() end; if env.body.op then order[#order+1]=env end end;order=orderEntries(order,step)
     for _,env in ipairs(order)do if step then step() end; J.AddSetup(d,env.body.op.setup) end
     local ids,skip,guids
-    local lastClosed
+    d.activeRaid=nil -- pre-0.9.7 backup hint is not guild state
     local function index()
         ids,skip,guids={},{},{}
         for _,e in ipairs(d.ledger)do ids[e.id]=true end
@@ -408,6 +408,9 @@ function J.Project(entries,start,step)
                 elseif prev and M.LootDestinations[prev.status] then
                     -- A completed non-player disposition is final, even on delayed replay.
                     assert(not s.eventID,'Cannot charge GP for an already resolved item.')
+                elseif prev and ((s.handoff or 0)<(prev.handoff or 0) or
+                    (s.owner~=prev.owner and not (s.handoff==(prev.handoff or 0)+1 and s.previousOwner==prev.owner and s.originalOwner==(prev.originalOwner or prev.owner) and not prev.eventID and s.raid==prev.raid))) then
+                    -- A late snapshot from the former ML cannot take ownership back.
                 elseif prev and C.FullNameKey(s.owner)~=env.body.by then
                     -- Another officer's stale replica is not a transition of this ML's session.
                 elseif prev and prev.eventID and not s.eventID then
@@ -455,8 +458,8 @@ function J.Project(entries,start,step)
             if (k=='raidEnd' and r.finish) or (k=='attendance' and r.attendance) or (k=='boss' and r.bosses[e.name]) or skip[e.attendance] or skip[e.boss] then skip[e.id]=true end
             if not skip[e.id] then
                 if k=='raidStart' then
-                    d.raids[e.id]={name=e.name,owner=e.actor,start=e.time,startedGrouped=e.startedGrouped,lootRecorder=e.lootRecorder,bosses={},checkpoints={}};d.lastRaid=e.id;d.activeRaid=e.id
-                elseif k=='raidEnd' then lastClosed=r;r.finish=e.time;d.lastRaid=e.raid;if d.activeRaid==e.raid then d.activeRaid=nil end
+                    d.raids[e.id]={name=e.name,owner=e.actor,start=e.time,startedGrouped=e.startedGrouped,lootRecorder=e.lootRecorder,bosses={},checkpoints={}};d.lastRaid=e.id
+                elseif k=='raidEnd' then r.finish=e.time;d.lastRaid=e.raid
                 elseif k=='checkpoint' or k=='attendance' then
                     if k=='checkpoint' then r.checkpoints[#r.checkpoints+1]=e.id else r.attendance=e end
                     r.latestSnapshot=e.roster;r.snapshotTime=e.time
@@ -481,24 +484,14 @@ function J.Project(entries,start,step)
     end
     -- IDs, unlike display order, never change when an older transaction arrives.
     if root or (not start) then M.RepairRaidEnds(d) end
-    -- A missing raidEnd in an old import is not evidence that that raid is
-    -- running again. Restore only a concurrent raid with actual activity during
-    -- the run just closed; don't resurrect unrelated old folders.
-    if not d.activeRaid and lastClosed then
-        local latest={}
-        for _,e in ipairs(d.ledger) do if e.raid then latest[e.raid]=math.max(latest[e.raid] or 0,e.time) end end
-        local best
-        for id,r in pairs(d.raids) do
-            if not r.pendingStart and not r.finish and C.FullNameKey(r.owner)~=C.FullNameKey(lastClosed.owner) and
-                (r.start>=lastClosed.start or (latest[id] or 0)>=lastClosed.start) and (not best or r.start>d.raids[best].start or (r.start==d.raids[best].start and id>best)) then best=id end
-        end
-        d.activeRaid=best
-    end
+    -- The active group is local state, never selected by history order.
+    d.activeRaid=nil
     d.journalOrder=1;J.Validate(d,true,step);return d
 end
 function J.Apply(d,s)
     for id,r in pairs(s.raids)do local old=d.raids[id];if old then
-        r.members=old.members;r.participants=old.participants;if not r.finish then r.breakUntil=old.breakUntil end
+        if not r.finish then r.members=old.members;r.participants=old.participants;r.breakUntil=old.breakUntil end
     end end
     for _,k in ipairs(fields)do d[k]=s[k]end;d.journalOrder=1
+    if A.Group and A.db and d==A.Data() then A.Group.RefreshBinding(d) end
 end

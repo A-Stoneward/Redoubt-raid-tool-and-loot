@@ -32,18 +32,19 @@ function D.Poll()
     end
 end
 function D.Start(name)
-    D.attempt={name=C.Text(name),state={},names={},started=C.Now()}
+    local id=A.Data().activeRaid;if not id then D.attempt=nil;return end
+    D.attempt={raid=id,name=C.Text(name),state={},names={},started=C.Now()}
     D.Poll()
     -- Characters already dead at the first poll stay 'pre' until they are alive again.
 end
 function D.End(name,success)
     D.Poll()
     local a=D.attempt;D.attempt=nil
-    if not a or not success then return end
+    if not a or not success or a.raid~=A.Data().activeRaid then return end
     name=C.Text(name) or a.name;local k=norm(name);if not k or k=='' then return end
     local dead={};local n=0
     for key,state in pairs(a.state) do if state=='dead' then dead[key]=a.names[key] or key;n=n+1 end end
-    store()[k]={name=name,dead=dead,count=n,at=C.Now()}
+    store()[('%.0f:'):format(a.raid)..k]={raid=a.raid,name=name,dead=dead,count=n,at=C.Now()}
     if n>0 and A.Access and A.Access.CanControlRaid(A.Data()) then A.Print(('%s: %d %s during the kill. Death is pre-checked in the Boss Kill assessment.'):format(name,n,n==1 and 'death' or 'deaths')) end
 end
 -- The kill record for a boss of the assessment list. Encounter names usually
@@ -51,9 +52,10 @@ end
 -- other boss of the raid claims it.
 function D.For(boss,bossList)
     local s=store();local k=norm(boss)
-    if k and s[k] then return s[k] end
+    local id=A.Data().activeRaid;if not id then return end
+    k=k and ('%.0f:'):format(id)..k;if k and s[k] then return s[k] end
     local latest
-    for _,v in pairs(s) do if not latest or v.at>latest.at then latest=v end end
+    for _,v in pairs(s) do if v.raid==id and (not latest or v.at>latest.at) then latest=v end end
     if not latest or C.Now()-latest.at>900 then return end
     local lk=norm(latest.name)
     for _,other in ipairs(bossList or {}) do if norm(other)==lk then return end end

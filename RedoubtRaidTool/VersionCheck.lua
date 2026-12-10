@@ -1,5 +1,5 @@
 local _,A=...
-local V={historyMin='0.8.2'};A.Versions=V
+local V={historyMin='0.9.7'};A.Versions=V
 local C=A.Compat
 local function parts(v)
     if type(v)~='string' or #v>24 then return end
