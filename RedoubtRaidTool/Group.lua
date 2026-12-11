@@ -248,7 +248,7 @@ function G.TabSessions()
         ix={scope=k,db=d,src=d.lootSessions,seq=d.nextLootID,raid=d.activeRaid,ids={}};G.tabIndex=ix
         if d.activeRaid and raidScope(d,d.activeRaid)==k then
             for _,s in pairs(A.Loot.CurrentSessions(d)) do
-                if s.raid==d.activeRaid then ix.ids[offerID(s)]=s.id end
+                if s.raid==d.activeRaid and not s.directDrop then ix.ids[offerID(s)]=s.id end
             end
         end
     end
@@ -423,6 +423,7 @@ local function fastMessage(msg,sender)
 end
 
 function G.Publish(s,replay)
+    if s.directDrop then return end
     local d=A.Data();local k=raidScope(d,s.raid)
     if not k or s.raid~=d.activeRaid or k~=G.CurrentScope() or key(s.owner)~=key(C.Actor()) then return end
     if s.status=='awarded' and s.eventID then
@@ -740,10 +741,19 @@ function G.ManageRun(id,closing)
 end
 function G.Lifecycle(event,cat,guid)
     if event=='CHAT_MSG_SYSTEM' then
-        if (ERR_GROUP_DISBANDED and cat==ERR_GROUP_DISBANDED) or (ERR_RAID_DISBANDED and cat==ERR_RAID_DISBANDED) then
+        local msg=C.Text(cat)
+        if msg and (msg==C.Text(ERR_GROUP_DISBANDED) or msg==C.Text(ERR_RAID_DISBANDED)) then
             local m=lastRun();if m and m.grouped and not m.left then G.disbanding=m.scope end
         end
         return
+    end
+    if event=='GROUP_LEFT' then
+        if issecretvalue and issecretvalue(cat) then return end
+        local m=lastRun()
+        if cat~=nil and (cat~=HOME and cat~=INSTANCE or m and m.category and cat~=m.category) then return end
+        -- Some clients omit the category. A known group GUID or actual loss of
+        -- the tracked group is then needed before clearing its binding.
+        if cat==nil and m and G.HasParty(m.category) and not (C.Text(guid) and (not m.groupGUID or m.groupGUID==C.Text(guid))) then return end
     end
     if event then cachedRows=nil end
     if not A.db then return end

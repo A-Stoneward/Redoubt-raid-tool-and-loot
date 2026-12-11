@@ -267,7 +267,11 @@ function B.MissingDetail(row,key)
         local hand=row.weaponHands
         if hand and hand.MH then labels[#labels+1]='Main hand enchant (MH)' end
         if hand and hand.OH then labels[#labels+1]='Off-hand enchant (OH)' end
-        local options=hand and A.Consumables.WeaponAlternatives(hand.mask)
+        local mask=hand and hand.mask
+        -- Older clients use exactly four bits. Stone profiles always allow
+        -- Elemental alongside Dense in 0.9.8; look up the sender when rendering.
+        if mask and #mask==4 and mask:sub(1,2)~='00' and A.Versions.ElementalStone(row.name) then mask=mask..'1' end
+        local options=mask and A.Consumables.WeaponAlternatives(mask)
         if #labels>0 and options and options~='' then labels[#labels+1]='Accepted: '..options end
     elseif key=='elixir' or key=='special' then
         for _,k in ipairs(detailKeys) do
@@ -391,7 +395,7 @@ function B.Share()
     local codes='';for _,k in ipairs(A.Consumables.keys) do codes=codes..values[k] end
     local bits={};for i,k in ipairs(detailKeys) do bits[i]=values.missing[k] and '1' or '0' end
     local hand=values.weaponHands or {}
-    local packet=codes..';'..table.concat(bits)..';'..(hand.MH and '1' or '0')..(hand.OH and '1' or '0')..';'..(hand.mask or '0000')
+    local packet=codes..';'..table.concat(bits)..';'..(hand.MH and '1' or '0')..(hand.OH and '1' or '0')..';'..(hand.mask or '0000'):sub(1,4)
     local raid={};for i=1,7 do raid[i]=auras[B.columns[i].key].code end
     packet='8;'..table.concat(raid)..';'..packet..';'..profile.role..';'..profile.style
     if B.lastState~=packet or B.force then

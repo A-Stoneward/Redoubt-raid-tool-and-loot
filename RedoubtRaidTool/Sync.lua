@@ -487,7 +487,7 @@ local function receiveCorpse(p,row)
         or (r.dropMaster and C.FullNameKey(r.dropMaster)~=C.FullNameKey(row.name)) then return end
     if type(p.guid)~='string' or #p.guid>120 or not p.guid:match('^[%w%-]+$')
         or type(p.item)~='string' or #p.item>32 or not p.item:match('^item:%d+$')
-        or not (p.q==3 or p.q==4 or p.q==5) or type(p.n)~='number' or p.n%1~=0 or p.n<1 or p.n>100000
+        or not A.Drops.Eligible(p.q) or type(p.n)~='number' or p.n%1~=0 or p.n<1 or p.n>100000
         or type(p.at)~='number' or p.at<r.start or p.at>C.Now()+30 or (r.finish and p.at>r.finish)
         or type(p.boss)~='string' or #p.boss>200 or not A.Drops.ValidSource(r,p.guid,p.boss) then return end
     local kind=p.guid:match('^(%a+)%-');if kind~='Creature' and kind~='Vehicle' and kind~='GameObject' then return end

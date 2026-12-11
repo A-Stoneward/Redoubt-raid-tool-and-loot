@@ -46,6 +46,10 @@ return function(A,rid)
  U.Show('History');assert(U.historyGroupTotal==1 and U.historyEventTotal==18)
  U.ToggleHistoryGroup(rid);assert(U.historyTotal==19)
  U.historySearch:SetText('On-time attendance');U.RefreshHistory();assert(U.historyEventTotal==18)
+ local row=U.dropRows[1]
+ local function x(f)return assert(f.point[#f.point-1]) end
+ assert(row.startLoot.caption:GetText()=='Start bidding' and row.bank.caption:GetText()=='Guild Bank' and row.disenchant.caption:GetText()=='Disenchant')
+ assert(x(row.startLoot)+row.startLoot.w<=x(row.disenchant) and x(row.disenchant)+row.disenchant.w<=x(row.bank))
  assert(A.ToolsUI.panels.audit and A.ToolsUI.panels.invite and U.lootSlider)
  print('PASS: original shell, 9 pages including Tools; earned attendance EP visible, no summary')
 end

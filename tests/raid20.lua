@@ -50,7 +50,7 @@ local function make(i,source,saved)
  E.RegisterAddonMessagePrefix=function()return true end
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
- local oldClient=mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
+ local oldClient=arg[1]=='mixed98' and i==23 or mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
  local dir=source or oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
  A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
@@ -146,6 +146,22 @@ if multi then
   assert(c.Model.Attendance(c.Data(),ar,names[i],clock()));c.BossChat.Confirm(c.Data(),'General Drakkisath',names[i],clock(),br);c.Drops.Scan();c.Drops.Scan();c.Sync.Commit(c.Data())
  end
  wait('separate kills and drops',function()return all(function(c)local v=c.Data().raids;return v[aid].bosses['General Drakkisath'] and v[bid].bosses['General Drakkisath'] and #(v[aid].drops or {})==1 and #(v[bid].drops or {})==1 end)end,180)
+ -- System chat payloads can be restricted in PvP. Multiple joins, deaths
+ -- and logouts must not mark either raid as dissolved.
+ for _,c in ipairs({a,b,chars[21]}) do
+  local env=c.env;env.ERR_GROUP_DISBANDED='Your group has disbanded.'
+  env.issecretvalue=function(x)return x=='restricted' end
+  local old=c.Data().activeRaid
+  for _,msg in ipairs({'joined the instance group','restricted','has gone offline','restricted','has died','restricted'}) do
+   c.Group.Lifecycle('CHAT_MSG_SYSTEM',msg)
+  end
+  c.Group.Lifecycle('GROUP_LEFT','restricted','fake')
+  assert(not c.Group.disbanding and not c.Group.departure and c.Data().activeRaid==old)
+ end
+ a.Group.Lifecycle('CHAT_MSG_SYSTEM',a.env.ERR_GROUP_DISBANDED)
+ assert(a.Group.disbanding==a.Group.CurrentScope() and not b.Group.disbanding)
+ a.Group.disbanding=nil
+ assert(not pcall(b.Loot.DisposeDrop,a.Drops.List(d)[1],'banked'))
  -- A reload must preserve personal scope without importing the other open raid.
  local saved=a.Model.Copy(chars[8].db);chars[8]=make(8,nil,saved);chars[8].SyncRaid=nil
  wait('reload sees only A',function()return chars[8].Group.BoundRaid(chars[8].Data())==aid end)
@@ -190,6 +206,10 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
+if arg[1]=='release98' or arg[1]=='mixed98' then
+ assert(loadfile('tests/release98.lua'))()(a,chars,names,main,rid,clock,wait,all,chat,corpse,link)
+ return
+end
 local missing
 if faults then local e=a.Model.MainPoints(d,main[1],'ep',1,'Earlier change',names[1],clock());a.Sync.Commit(d);local tag,id=job(a,e.id);missing=id;blocked[tag]={who=23,all=true} end
 local rows={};for i=1,20 do rows[i]={character=names[i],present=i~=20} end

@@ -187,6 +187,52 @@ function L.StartDrop(row)
     assert(chosen,'Loot this item into your bags first; another copy may already be reserved.')
     return L.Start(chosen.link,chosen.bag,chosen.slot,row)
 end
+-- Record a final destination for this exact corpse copy. No auction, bag
+-- requirement, warning, countdown, winner, trade or GP transaction.
+function L.DisposeDrop(row,outcome)
+    local d=A.Data()
+    assert(A.Model.LootDestinations[outcome],'Unknown loot destination.')
+    A.Access.Require(d)
+    local id=A.Group.BoundRaid(d)
+    assert(row and id and row.raidID==id and A.Group.Channel() and
+        C.FullNameKey(A.Drops.Master())==C.FullNameKey(C.Actor()) and L.IsML(),'Only the Master Looter of this active raid can resolve a drop.')
+    A.Drops.CheckSelection(d,row)
+    -- Re-read ephemeral as well as committed state: e.g. after changing ML.
+    local available,free=false,0
+    for _,r in ipairs(A.Drops.List(d)) do
+        if r.item==row.item and not r.competition and r.awardedTo=='' then free=free+1 end
+        if r.record==row.record and r.unit==row.unit and r.raidID==id then
+            available=not r.readOnly and not r.competition and r.awardedTo==''
+        end
+    end
+    assert(available,'This drop is no longer available.')
+    local key=A.Drops.RowKey(row.record,row.order)
+    local sid=A.Journal.ID(d,d.nextLootID or 1)
+    local at=now();local guid=row.record.itemGUIDs and row.record.itemGUIDs[row.unit]
+    if not guid and free==1 then
+        local used={};for _,prior in pairs(L.Sessions(d)) do
+            if prior.status~='cancelled' and prior.status~='undone' then used[prior.guid]=true end
+        end
+        local candidate;local bags,complete=L.Bags()
+        if complete then for _,bag in ipairs(bags) do
+            if bag.item==row.item and bag.count==1 and not bag.locked and not used[bag.guid]
+                and pcall(A.Drops.CheckSelection,d,row,bag.guid) then
+                if candidate then candidate=nil;break end
+                candidate=bag.guid
+            end
+        end end
+        guid=candidate
+    end
+    local _,link=C.ItemDetails(row.item)
+    -- 0.9.7 readers require a finite deadline interval even for terminal
+    -- records. Only resolvedAt denotes the decision; no bidding state is created.
+    local s={id=sid,raid=id,owner=C.Actor(),item=row.item,link=link,guid=guid or ('drop:'..('%.0f'):format(sid)),
+        dropKey=key,dropUnit=row.unit,bids={},status=outcome,directDrop=true,
+        startedAt=at-A.Rules.MinBidSeconds,endsAt=at,resolvedAt=at}
+    d.lootSessions=d.lootSessions or {};d.lootSessions[sid]=s;d.nextLootID=sid+1
+    notify(s)
+    return s
+end
 local function storedCharacter(d,member)
     local chars={};for name in pairs(d.characters)do chars[#chars+1]={name=name} end
     local row,err=C.MatchMember(member.name,chars)

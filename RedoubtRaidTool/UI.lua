@@ -1431,7 +1431,7 @@ function U.BuildDrop(parent)
     label(p,'Drop',20,10,160,20,C.gold,'section')
     U.dropSummary=label(p,'',190,14,L.contentWidth-220,13,C.muted);U.dropSummary:SetJustifyH('RIGHT')
     local w=L.contentWidth-52
-    local columns={{'Drop time',0,86},{'',86,30},{'Source',116,180},{'',296,30},{'Item',326,w-560},{'Awarded to:',w-234,164},{'Given?',w-70,70}}
+    local columns={{'Drop time',0,86},{'',86,30},{'Source',116,180},{'',296,30},{'Item',326,w-704},{'Awarded to:',w-378,308},{'Given?',w-70,70}}
     local header=box(p,12,50,w,32,C.bg);S.CreateRosterHeading(header)
     for _,col in ipairs(columns)do label(header,col[1],col[2]+8,6,col[3]-16,13,C.text)end
     U.dropRows={}
@@ -1442,7 +1442,9 @@ function U.BuildDrop(parent)
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(22,22);row.icon:SetPoint('TOPLEFT',300,-3)
         row.bossIcon=row:CreateTexture(nil,'ARTWORK');row.bossIcon:SetSize(22,22);row.bossIcon:SetPoint('TOPLEFT',90,-3)
         row.givenMark=row:CreateTexture(nil,'ARTWORK');row.givenMark:SetSize(20,20);row.givenMark:SetPoint('TOPLEFT',w-45,-4)
-        row.startLoot=button(row,'Start bidding',w-230,2,156,24,function()A.Safe(function()A.Loot.StartDrop(row.entry)end)end,false,12)
+        row.startLoot=button(row,'Start bidding',w-374,2,104,24,function()A.Safe(function()A.Loot.StartDrop(row.entry)end)end,false,12)
+        row.disenchant=button(row,'Disenchant',w-268,2,96,24,function()A.Safe(function()A.Loot.DisposeDrop(row.entry,'disenchanted')end)end,false,12)
+        row.bank=button(row,'Guild Bank',w-170,2,96,24,function()A.Safe(function()A.Loot.DisposeDrop(row.entry,'banked')end)end,false,12)
         row:SetScript('OnEnter',function(self)
             if not self.entry then return end
             GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
@@ -1470,7 +1472,8 @@ function U.RefreshDrop()
     local db=A.Data();local list,raidName,id=A.Drops.List(db)
     if U.dropDatabase~=db or U.dropRaid~=id then U.dropDatabase=db;U.dropRaid=id;U.dropOffset=0 end
     U.dropTotal=#list
-    local canBid=#list>0 and A.Access.CanEdit(db) and A.Loot.IsML() and not A.Loot.Active(db)
+    local canManage=#list>0 and A.Access.CanEdit(db) and A.Loot.IsML()
+    local canBid=canManage and not A.Loot.Active(db)
     U.dropOffset=math.max(0,math.min(U.dropOffset or 0,math.max(0,#list-DROP_ROWS)))
     for i,row in ipairs(U.dropRows)do
         local e=list[U.dropOffset+i];row.entry=e;row:SetShown(e~=nil)
@@ -1484,12 +1487,15 @@ function U.RefreshDrop()
             row.startLoot:SetShown(e.awardedTo=='')
             row.startLoot.caption:SetText(e.competition=='bidding' and 'Bidding…' or (e.competition=='pending' or e.competition=='review') and 'Awaiting ML' or (e.competition=='undone' and 'Award reversed') or ((e.readOnly or not canBid) and 'Not announced' or 'Start bidding'))
             enabled(row.startLoot,canBid and not e.readOnly and not e.competition)
+            local free=e.awardedTo=='' and not e.competition
+            row.disenchant:SetShown(free);row.bank:SetShown(free)
+            enabled(row.disenchant,canManage and not e.readOnly);enabled(row.bank,canManage and not e.readOnly)
             local values={date('%H:%M:%S',e.time),'',boss,'',name,charLabel(e.awardedTo),e.destination and '—' or ''}
             for j,value in ipairs(values)do row.cells[j]:SetText(value);row.cells[j]:SetTextColor(unpack(j==5 and dropColors[e.quality] or C.text))end
         end
     end
     U.dropSummary:SetText(raidName and (raidName..' / Current raid session') or 'No active raid')
-    U.dropEmpty:SetText(not raidName and 'Start a raid to record drops.' or (#list==0 and 'No rare, epic or legendary drops recorded yet.' or ''))
+    U.dropEmpty:SetText(not raidName and 'Start a raid to record drops.' or (#list==0 and 'No epic or legendary drops recorded yet.' or ''))
     local total=0;for _,e in ipairs(list)do total=total+e.quantity end
     U.dropCount:SetText(string.format('%d-%d / %d records / %d items / newest first',#list>0 and U.dropOffset+1 or 0,math.min(#list,U.dropOffset+DROP_ROWS),#list,total))
     U.updatingDropSlider=true;U.dropSlider:SetMinMaxValues(0,math.max(0,#list-DROP_ROWS));U.dropSlider:SetValue(U.dropOffset);U.dropSlider:EnableMouse(#list>DROP_ROWS);U.dropSlider:SetAlpha(#list>DROP_ROWS and 1 or .35);U.updatingDropSlider=false

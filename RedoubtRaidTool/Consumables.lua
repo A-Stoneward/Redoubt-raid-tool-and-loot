@@ -35,6 +35,7 @@ local E={
  salmon=entry('Spell Power',1249520,'Baked Salmon',13935), lobster=entry('Spell Power',1249520,'Lobster Stew',13933),
  tea=entry('Healing Power',1249927,"Sage's Tea",249870),
  sharp=entry('Weapon Damage',1643,'Dense Sharpening Stone',12404), weight=entry('Weapon Damage',1703,'Dense Weightstone',12643),
+ elemental=entry('Melee Critical Strike',2506,'Elemental Sharpening Stone',18262),
  wizard=entry('Spell Damage & Healing',2627,'Wizard Oil',20750), mana=entry('Mana Regeneration',2625,'Lesser Mana Oil',20747),
  rum=entry('Stamina',25804,'Rumsey Rum Black Label',21151), warmed=entry('Stamina',460332,'Warmed Rumsey Rum with Cream',227286),
  arthas=entry('Enemy damage taken increase',11371,'Gift of Arthas',9088), force=entry('Physical Damage',1245249,'Elixir of Minor Force',247755),
@@ -47,7 +48,7 @@ local E={
  wf=entry('Extra Attacks',7569,'Windfury Weapon',16362,'spell'), ft=entry('Fire Damage',7567,'Flametongue Weapon',16342,'spell'),
 }
 -- Stable wire bits for accepted weapon-enchant alternatives (not four requirements).
-local weaponChoices={E.sharp,E.weight,E.wizard,E.mana}
+local weaponChoices={E.sharp,E.weight,E.wizard,E.mana,E.elemental}
 function D.WeaponAlternatives(mask)
  local names={}
  for i,v in ipairs(weaponChoices) do if mask and mask:sub(i,i)=='1' then names[#names+1]=v.name end end
@@ -72,12 +73,12 @@ local tankFood='turtle clam fishArmor dumpling stag bear flank swift'
 local physFood='dumpling stag bear flank swift mightfish poached squid bass'
 -- Flask / simultaneous elixir effects / food / weapon (one option per equipped weapon).
 local profiles={
- Tank={'titans precision','STR AGI Crit AP HP Armor HP5',tankFood,'sharp weight'},
- TankPal={'titans supreme precision','STR AGI Crit AP HP Armor HP5 SP Holy',tankFood..' salmon lobster','sharp weight wizard'},
- Physical={'titans '..allNatural,'STR AGI Crit AP HP',physFood,'sharp weight'},
+ Tank={'titans precision','STR AGI Crit AP HP Armor HP5',tankFood,'sharp weight elemental'},
+ TankPal={'titans supreme precision','STR AGI Crit AP HP Armor HP5 SP Holy',tankFood..' salmon lobster','sharp weight elemental wizard'},
+ Physical={'titans '..allNatural,'STR AGI Crit AP HP',physFood,'sharp weight elemental'},
  Hunter={'titans '..allNatural,'AGI Crit RAP HP MP5','flank swift mightfish poached squid bass',''},
  Spell={'supreme','Crit HP SP MP5','squid bass salmon lobster','wizard'},
- Mixed={'supreme '..allNatural,'STR AGI Crit AP HP SP MP5',physFood..' salmon lobster','sharp weight wizard'},
+ Mixed={'supreme '..allNatural,'STR AGI Crit AP HP SP MP5',physFood..' salmon lobster','sharp weight elemental wizard'},
  Healer={'wisdom','Crit HP Heal MP5','squid bass tea','wizard mana'},
 }
 -- The selected talent spec is authoritative. Only Classic Feral shares a talent tree between roles.
@@ -97,7 +98,9 @@ local function makeRules(class,sp)
  local group=sp[3];local base=profiles[group]
  local rules={flask={clause(base[1])},elixir={},food={clause(base[3])},weapon={},special={}}
  for k in (base[2]..' '..(sp[4] or '')):gmatch('%S+') do
-  rules.elixir[#rules.elixir+1]=clause(elixirs[k][2],k,elixirs[k][1])
+  if not (k=='MP5' and class=='PALADIN' and (sp[2]==66 or sp[2]==70)) then
+   rules.elixir[#rules.elixir+1]=clause(elixirs[k][2],k,elixirs[k][1])
+  end
  end
  if base[4]~='' then
   local rule=clause(base[4],nil,nil,'equipped');rules.weapon[1]=rule

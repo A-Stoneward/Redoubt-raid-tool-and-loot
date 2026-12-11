@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='0.9.7'
+A.version='0.9.8'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.

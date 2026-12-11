@@ -12,7 +12,7 @@ end
 local function author(d,e)return e.actorMain or A.Model.AuthorMain(d,e.actor) or C.CharacterLabel(e.actor) end
 local function dropKey(id,v)return 'drop:'..string.format('%.0f',id)..':'..v.sourceGUID..':'..v.item end
 function H.Drop(d,id,v)
-    if not v.mlCapture or not v.sourceGUID then return end
+    if not v.mlCapture or not v.sourceGUID or not A.Drops.Eligible(v.quality) then return end
     local k=dropKey(id,v);if seen[d] and seen[d][k] then return end
     local name,link=C.ItemDetails(v.item)
     once(d,k,v.source..' dropped '..(link and link:find('|Hitem:',1,true) and link or name)..(v.quantity>1 and (' x'..v.quantity) or '')..'.')

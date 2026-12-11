@@ -13,7 +13,7 @@ local groupOnly=setmetatable({},{__mode='k'})
 local function storage(db)return db.guildSync or groupOnly[db] end
 function F.Accept(db,id,raidName,v,live,group)
     if not int(id,1,9007199254740991) or not clean(raidName,200) or type(v)~='table'
-        or not clean(v.item,32) or not v.item:match('^item:%d+$') or not int(v.quality,3,5) or not int(v.quantity,1,100000)
+        or not clean(v.item,32) or not v.item:match('^item:%d+$') or not D.Eligible(v.quality) or not int(v.quantity,1,100000)
         or not int(v.time,1,1e12) or v.time>C.Now()+30 or not clean(v.source,200) or not D.ValidSource({name=raidName},v.sourceGUID,v.source) then return end
     local store=storage(db)
     if not store and group then store={};groupOnly[db]=store end

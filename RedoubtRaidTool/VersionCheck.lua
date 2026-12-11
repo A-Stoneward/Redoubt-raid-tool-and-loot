@@ -22,6 +22,9 @@ end
 function V.Allows(name)
     local p=V.Peer(name);return p and not newer(V.historyMin,p.version) or false
 end
+function V.ElementalStone(name)
+    local p=V.Peer(name);return p and not newer('0.9.8',p.version)
+end
 function V.Sequential(name)
     local p=V.Peer(name);return p and not newer('0.7.15',p.version)
 end

@@ -99,7 +99,7 @@ function W.Archive(db,k)
     local found={};for i,e in ipairs(r.drops or {}) do found[D.RowKey(e,i)]=e end
     local updated=false
     for _,v in ipairs(f.rows) do
-        if v.sourceGUID and v.wireKey==D.RowKey(v) then
+        if D.Eligible(v.quality) and v.sourceGUID and v.wireKey==D.RowKey(v) then
             local old=found[v.wireKey]
             if not old then
                 local e={item=v.item,sourceGUID=v.sourceGUID,source=v.source,time=v.time,quantity=v.quantity,quality=v.quality,mlCapture=true}
@@ -156,7 +156,7 @@ function W.Tick(k)
         request(r)
     end
 end
-local function unpackRows(t)
+local function unpackRows(t,raid)
     if not array(t,24) then return end
     local rows={}
     for i,v in ipairs(t) do
@@ -170,7 +170,11 @@ local function unpackRows(t)
                     or (a[3]~='' and not text(a[3],200)) or type(a[4])~='boolean' or (A.Model.LootDestinations[a[2]] and (a[3]~='' or a[4])) then return end
             end
         end
-        rows[i]={wireKey=v[1],item=v[2],quality=v[3],quantity=v[4],time=v[5],source=v[6],sourceGUID=v[7] or nil,awards=v[8]}
+        local show=D.Eligible(v[3])
+        if not show then -- A legacy ML may still capture blues. Keep previously archived copies visible.
+            for j,e in ipairs(raid and raid.drops or {}) do if D.RowKey(e,j)==v[1] then show=true;break end end
+        end
+        if show then rows[#rows+1]={wireKey=v[1],item=v[2],quality=v[3],quantity=v[4],time=v[5],source=v[6],sourceGUID=v[7] or nil,awards=v[8]} end
     end
     return rows
 end
@@ -228,7 +232,7 @@ function W.Receive(p,sender)
         if prior and prior.v and p.run==prior.run and p.v<prior.v then return end
         if p.run and r.oldRuns[p.run] then return end
         if prior and prior.key==p.key and (not p.previous or not r.keys or r.keys[p.i]==p.key) then return end
-        local rows=unpackRows(p.rows);if not rows or hash(p.rows)~=p.key then return end
+        local rows=unpackRows(p.rows,raid);if not rows or hash(p.rows)~=p.key then return end
         if r.run==p.run and r.keys and p.v<=(r.v or 0) and r.keys[p.i]~=p.key then return end
         if p.run and p.run==r.run and p.v>(r.v or 0) and r.keys and r.keys[p.i]==p.previous and p.previous then
             local keys={};for j,k in ipairs(r.keys) do keys[j]=k end;keys[p.i]=p.key;r.keys=keys

@@ -20,7 +20,7 @@ local function current()
     local raid=id and db.raids[id]
     if peer and (not raid or raid.start~=peer.start or key(raid.owner)~=key(peer.owner)) then raid=peer end
     if D.database~=db or D.raidID~=id or D.scope~=scope then
-        D.database=db;D.raidID=id;D.scope=scope;D.bossGUIDs={};D.killTimes={};D.encounter=nil
+        D.database=db;D.raidID=id;D.scope=scope;D.bossGUIDs={};D.killTimes={};D.encounter=nil;D.pendingQuality=nil
     end
     return db,id,raid
 end
@@ -49,7 +49,7 @@ local function quality(link)
     local color=link:match('|c[fF][fF](%x%x%x%x%x%x)')
     return color and ({['0070dd']=3,a335ee=4,ff8000=5})[color:lower()]
 end
-local function eligible(q)return q==3 or q==4 or q==5 end
+function D.Eligible(q)return q==4 or q==5 end
 local function goodSource(guid)
     return type(guid)=='string' and #guid<120 and guid:match('^[%w%-]+$') and ({Creature=true,GameObject=true,Vehicle=true})[guid:match('^(%a+)%-')]
 end
@@ -214,7 +214,10 @@ function D.HostRaid(db,id,scope,r)
         end
         for i,e in ipairs(saved.drops) do indexed[D.RowKey(e,i)]=e end
         if live and live.drops~=saved.drops then merge(live.drops) end
-        if m.feed and D.feed~=m.feed then merge(m.feed.rows) end
+        if m.feed and D.feed~=m.feed then
+            local eligible={};for _,e in ipairs(m.feed.rows) do if D.Eligible(e.quality) then eligible[#eligible+1]=e end end
+            merge(eligible)
+        end
         saved.dropRevision=math.max(saved.dropRevision or 0,live and live.dropRevision or 0)
         if live then live.drops=saved.drops;live.dropRevision=saved.dropRevision;live.dropMaster=C.Actor();live.dropWitness=nil end
         D.checkpoint,D.live,D.feed=saved,live,m.feed
@@ -239,7 +242,7 @@ local function observed(db,id,raid,e)
 end
 function D.Observe(db,id,guid,item,q,quantity,stamp,source,cache)
     local raid=cache or db.raids[id]
-    if not raid or raid.finish or not goodSource(guid) or not C.Item(item) or not eligible(q) or not D.ValidSource(raid,guid,source)
+    if not raid or raid.finish or not goodSource(guid) or not C.Item(item) or not D.Eligible(q) or not D.ValidSource(raid,guid,source)
         or type(quantity)~='number' or quantity<1 or quantity>100000 or quantity%1~=0 then return end
     raid.drops=raid.drops or {}
     local run=A.Group and A.Group.nonce;local kill=D.killTimes and D.killTimes[source]
@@ -289,14 +292,17 @@ end
 function D.CheckSelection(db,row,guid)
     local raid=db.activeRaid and db.raids[db.activeRaid]
     assert(raid and not raid.finish and raid.drops and raid.drops[row.order]==row.record and row.record.item==row.item
-        and type(row.unit)=='number' and row.unit>=1 and row.unit<=row.record.quantity,'Drop selection changed; select it again.')
+        and (not row.raidID or row.raidID==db.activeRaid) and not row.readOnly
+        and type(row.unit)=='number' and row.unit%1==0 and row.unit>=1 and row.unit<=row.record.quantity,'Drop selection changed; select it again.')
     local sessions=sessionsByGUID(db,db.activeRaid)
     local priorGUID=row.record.itemGUIDs and row.record.itemGUIDs[row.unit];local prior=priorGUID and sessions[priorGUID]
     local rowKey=D.RowKey(row.record,row.order)
     for _,s in pairs(sessions) do
         if s.dropKey==rowKey and s.dropUnit==row.unit and (not prior or s.id>prior.id) then prior=s end
     end
-    assert(not prior or prior.status=='cancelled','This drop already has a loot competition.')
+    local carried=row.record.awards and row.record.awards[row.unit]
+    assert(not row.competition and (not prior or prior.status=='cancelled')
+        and (not carried or prior and prior.id>=carried[1] or carried[2]=='cancelled'),'This drop already has a loot competition.')
     if guid then for _,e in ipairs(raid.drops)do for unit,other in pairs(e.itemGUIDs or {})do
         assert(other~=guid or (e==row.record and unit==row.unit),'This bag copy belongs to another drop.')
     end end end
@@ -308,7 +314,10 @@ function D.BindSession(db,s,selected)
         changed(db.raids[s.raid]);return
     end
     local raid=db.raids[s.raid];if not raid then return end
-    local sessions=sessionsByGUID(db,s.raid);local candidates={}
+    local sessions=sessionsByGUID(db,s.raid);local candidates,occupied={},{}
+    for _,other in pairs(sessions) do
+        if other.dropKey and other.dropUnit and other.status~='cancelled' then occupied[other.dropKey..'/'..other.dropUnit]=true end
+    end
     for index,e in ipairs(raid.drops or {}) do
         if e.item==s.item then
             for unit,guid in pairs(e.itemGUIDs or {}) do if guid==s.guid then s.dropKey=D.RowKey(e,index);s.dropUnit=unit;return end end
@@ -320,7 +329,9 @@ function D.BindSession(db,s,selected)
         local e=candidate.entry
         for unit=1,e.quantity do
             local guid=e.itemGUIDs and e.itemGUIDs[unit];local prior=guid and sessions[guid]
-            if not guid or (prior and prior.status=='cancelled' and not prior.deliveredAt) then
+            local carried=e.awards and e.awards[unit]
+            if not occupied[D.RowKey(e,candidate.index)..'/'..unit] and (not carried or carried[2]=='cancelled')
+                and (not guid or (prior and prior.status=='cancelled' and not prior.deliveredAt)) then
                 s.dropKey=D.RowKey(e,candidate.index);s.dropUnit=unit
                 e.itemGUIDs=e.itemGUIDs or {};e.itemGUIDs[unit]=s.guid;changed(raid);return
             end
@@ -370,6 +381,7 @@ function D.List(db)
         for unit=1,e.quantity do
             local row={};for k,v in pairs(e)do row[k]=v end
             row.source=corpseBoss(raid or peer,e.sourceGUID) or row.source
+            row.raidID=id
             row.record=mapped and mapped[2] or e;row.quantity=1;row.order=mapped and mapped[1] or index;row.unit=unit;row.awardedTo='';row.given=false
             row.readOnly=not mapped or id~=db.activeRaid or not isRecorder;row.sortIndex=index
             local guid=row.record.itemGUIDs and row.record.itemGUIDs[unit];local s=byCopy[dropKey..'/'..unit] or (guid and sessions[guid])
@@ -477,8 +489,11 @@ function D.Scan()
         if link then
             local item=C.Item(link);local q=quality(link)
             local _,_,slotCount,legacy,modern=call(GetLootSlotInfo,slot)
-            if q==nil then q=type(modern)=='number' and modern or legacy end
-            if item and eligible(q) then
+            if q==nil then
+                if type(modern)=='number' then q=modern
+                elseif type(modern)=='boolean' then q=legacy end -- legacy fifth field: locked
+            end
+            if item and (q==nil or D.Eligible(q)) then
                 local source={pcall(GetLootSourceInfo,slot)}
                 if not source[1] or not source[2] then
                     -- Older clients: use only the positively identified dead target.
@@ -518,22 +533,54 @@ function D.Scan()
             boss=name and D.ReportBoss(raid,name)
             if not boss and creature(g.guid) and inRun(raid) then boss=name and ('Trash - '..name) or 'Trash' end
         end
-        if boss then D.Observe(db,id,g.guid,g.item,g.quality,g.quantity,C.Now(),boss,raid) end
+        if boss then
+            local k=g.guid..':'..g.item
+            if g.quality then
+                if D.pendingQuality then D.pendingQuality[k]=nil end
+                D.Observe(db,id,g.guid,g.item,g.quality,g.quantity,C.Now(),boss,raid)
+            else
+                D.pendingQuality=D.pendingQuality or {}
+                local old=D.pendingQuality[k]
+                g.source=boss;g.at=old and old.at or C.Now()
+                g.quantity=math.max(g.quantity,old and old.quantity or 0)
+                D.pendingQuality[k]=g
+                if not old then C.RequestItem(g.item) end
+            end
+        end
     end
     D.scanning=nil
     if D.scanDirty and A.Sync and A.Sync.Commit then A.Sync.Commit(db) end
     D.scanDirty=nil
 end
+-- The loot window may close before the item cache replies. Keep only the
+-- physical observations made by this ML in this run; never guess the quality.
+function D.ResolveQuality(id,success)
+    if not D.pendingQuality or type(id)~='number' then return end
+    local db,rid,raid=current()
+    if not raid or raid.finish or not recording() then D.pendingQuality=nil;return end
+    local item=C.Item(tostring(id));local q=quality(item)
+    if q==nil and success~=false then return end
+    for k,g in pairs(D.pendingQuality or {}) do if g.item==item then
+        D.pendingQuality[k]=nil
+        if D.Eligible(q) then
+            local host=D.HostRaid(db,rid,D.scope,raid)
+            if host then D.Observe(db,rid,g.guid,item,q,g.quantity,g.at,g.source,host) end
+        end
+    end end
+end
 function D.Init()
     if D.frame then return end
     local f=CreateFrame('Frame');D.frame=f
     for _,ev in ipairs({'LOOT_READY','LOOT_OPENED','LOOT_SLOT_CHANGED','LOOT_CLOSED','GET_ITEM_INFO_RECEIVED','PLAYER_TARGET_CHANGED','UPDATE_MOUSEOVER_UNIT','INSTANCE_ENCOUNTER_ENGAGE_UNIT','ENCOUNTER_START','ENCOUNTER_END','BOSS_KILL','PARTY_LOOT_METHOD_CHANGED'}) do pcall(f.RegisterEvent,f,ev) end
-    f:SetScript('OnEvent',function(_,event,_,name,_,_,success)
+    f:SetScript('OnEvent',function(_,event,first,name,_,_,success)
         if not A.db then return end
         local ok,err=pcall(function()
             if event=='LOOT_CLOSED' then D.open=nil
             elseif event=='LOOT_READY' or event=='LOOT_OPENED' then D.open=true;D.Scan()
-            elseif event=='GET_ITEM_INFO_RECEIVED' or event=='LOOT_SLOT_CHANGED' or event=='PARTY_LOOT_METHOD_CHANGED' then
+            elseif event=='GET_ITEM_INFO_RECEIVED' then
+                D.ResolveQuality(readable(first),readable(name))
+                if D.open then D.Scan() end
+            elseif event=='LOOT_SLOT_CHANGED' or event=='PARTY_LOOT_METHOD_CHANGED' then
                 if D.open then D.Scan() end
             elseif recording() then
                 local _,_,r=current()

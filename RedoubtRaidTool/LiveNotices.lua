@@ -26,7 +26,7 @@ function L.Build(op,meta,writer,d)
             local old={};local before=meta.drops[raid]
             for _,r in ipairs(before and before.rows or {}) do local k=dropKey(r);if k then old[k]=true end end
             for _,r in ipairs(snap.rows or {}) do
-                local k=dropKey(r);if k and not old[k] and r.mlCapture then
+                local k=dropKey(r);if k and not old[k] and r.mlCapture and A.Drops.Eligible(r.quality) then
                     add({'D',r.time,raid,r.sourceGUID,r.source,r.item,r.quantity});old[k]=true
                 end
             end
