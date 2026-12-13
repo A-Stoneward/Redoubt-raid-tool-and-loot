@@ -119,6 +119,11 @@ function B.Validate(bundle,allowPendingStart,step)
     for _,e in ipairs(array(d.ledger)) do if step then step() end;
         tab(e);assert(e.season==A.season,'Backup contains entries from a different history.');integer(e.id,1);assert(not events[e.id] and (d.journalOrder==1 or e.id>last),'Duplicate or unordered history ID.');last=math.max(last,e.id);events[e.id]=e
         assert(kinds[e.kind],'Unknown history event.');str(e.actor);num(e.time)
+        if e.progress~=nil then
+            assert(e.progress==true and e.kind=='points' and e.raid and e.character and e.currency=='ep'
+                and e.reason=='Progress' and not (e.manual or e.attendance or e.boss or e.decay or e.undoLoot or e.lootSession),
+                'Invalid progress award.')
+        end
         for _,key in ipairs({'name','main','actorMain','character','currency','reason','item','rank','label'}) do optional(e[key],str) end
         for _,key in ipairs({'ep','gp','priority','epPerMain','awardedMains','pendingCharacters'}) do optional(e[key],num) end
         optional(e.delta,function(n) num(n,-100000000,100000000) end)
@@ -144,7 +149,7 @@ function B.Validate(bundle,allowPendingStart,step)
             if e.kind=='checkpoint' or e.kind=='attendance' then str(e.label);roster(e.roster) end
             if e.kind=='attendance' then
                 roster(e.attendanceChecks,{'present'});assert(#e.attendanceChecks<=40 and #e.roster>0,'Invalid attendance.')
-                assert(e.epPerMain==10,'Invalid attendance reward.');integer(e.awardedMains,0);integer(e.pendingCharacters,0)
+                assert(A.Rules.ValidAttendanceEP(e.epPerMain),'Invalid attendance reward.');integer(e.awardedMains,0);integer(e.pendingCharacters,0)
             elseif e.kind=='boss' then
                 str(e.name);if e.assessments then roster(e.assessments,A.Model.BossFlags);assert(#e.assessments<=40,'Invalid boss roster.') end
                 if e.epValues then local rules=A.Rules.Defaults();rules.bossEP=e.epValues;A.Rules.Validate(rules) end
@@ -197,7 +202,11 @@ function B.Validate(bundle,allowPendingStart,step)
     end
     local decayCounts,bossAwards={},{}
     for _,e in ipairs(d.ledger) do if step then step() end;
-        if e.attendance then assert(events[e.attendance] and events[e.attendance].kind=='attendance' and events[e.attendance].raid==e.raid,'Invalid attendance award reference.') end
+        if e.attendance then
+            local parent=events[e.attendance]
+            assert(parent and parent.kind=='attendance' and parent.raid==e.raid and e.kind=='points' and e.currency=='ep'
+                and e.delta==parent.epPerMain,'Invalid attendance award reference or amount.')
+        end
         optional(e.before,function(n) num(n,0,100000000) end);optional(e.after,function(n) num(n,0,100000000) end)
         if e.boss then
             local parent=events[e.boss]

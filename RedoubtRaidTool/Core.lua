@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='0.9.9'
+A.version='1.0.0'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -42,6 +42,7 @@ OFFICER TOOLS (Tools page, /rr tools)
 /rr Main wiped      Wipe penalty (Settings) / wipnul celý raid
 /rr decay           between raids: reduce every Main's EP and GP by 20%; GP minimum 50
 /rr boss Bandalar
+/rr progress 50     award 50 EP per participating player in your current raid (raid leader only)
 
 Use the mouse wheel to scroll lists.
 History groups expand in place; multiple raids can stay open. Search finds matching groups and events.
@@ -64,8 +65,8 @@ Main points command: /rr Main +/-number ep/gp reason (sign and reason required).
 Default Boss EP on Confirm: kill +5, top damage +1, death -1, major fuckup -5.
 Special assignments: +1 / +2 / +3 EP. Checked categories stack, once per Main per boss.
 Settings: edit each Boss Kill EP value and item-slot GP factor, then Save settings.
-GP = round(100 x 1.03^(item level - reference item level) x slot factor x quality factor).
-Reference item level starts at 100 and can be edited. Poor through rare cost 0, epic x1, legendary x3.
+GP = round(reference GP x 1.03^(item level - reference item level) x slot factor x quality factor).
+Reference item level and reference GP both default to 100. Edit them independently in Settings. Poor through rare cost 0, epic x1, legendary x3.
 Award History shows each recorded drop and its outcome. After bidding closes, confirm the winner or record Disenchant / Guild Bank for an item without bidders.
 Settings affect new awards only. They are saved per profile and included in Export / Import.
 /rr Main wiped: configurable in EP values (default -10 EP), with reason "wipnul celý raid". EP minimum remains 0.
@@ -75,7 +76,7 @@ Guild rank comes from the current guild roster. Browsing Guild never changes bal
 Prio = EP / GP, with a minimum of 50 GP.
 Decay applies once per shared account, including offline players. Fractional points are retained.
 Existing rank priorities are retained, then Prio, then character name.
-Confirmed attendance awards 10 EP per Main once per raid. Only Guild Master, Officer and Officer Alt can change EP/GP.
+Attendance EP is set in Settings (default 10), once per Main per raid. Only Guild Master, Officer and Officer Alt can change EP/GP.
 Loot sessions: Ctrl+Shift+Left Click a bag item. Settings controls bidding time (5-300 seconds; default 15). The ML counts down the last 5 seconds in group chat. The announcement includes the GP price.
 Raid / Active Loot Session shows competitions from this raid only. Type + or - in raid/party chat.
 After End Raid, click an awarded item in Award History to see its session, bidders and winner.
@@ -228,7 +229,12 @@ function A.Command(raw)
 
             return
         end
-        if cmd=='decay' then
+        if cmd=='progress' or cmd=='progess' then
+            local amount=rest:match('^%+?(%d+%.?%d*)$')
+            assert(amount and tonumber(amount)>0,'Use /rr progress <positive EP>, e.g. /rr progress 50.')
+            M.Progress(d,tonumber(amount),actor,stamp)
+            handlesOwnConfirmation=true
+        elseif cmd=='decay' then
             assert(rest=='','Pouzij /rr decay bez dalsich parametru.')
             M.Decay(d,actor,stamp);return
         elseif cmd=='rm' then A.Print(A.UI.ToggleMonitor() and 'Raid Monitor zapnut' or 'Raid Monitor vypnut');return

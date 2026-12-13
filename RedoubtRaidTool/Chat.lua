@@ -25,12 +25,16 @@ function H.RaidNotice(d,id,kind,by,raid)
     if t[id] then return end;t[id]=true
     once(d,kind..':'..string.format('%.0f',raid or id),by..(kind=='raidStart' and ' started a raid.' or ' ended a raid.'))
 end
--- Only newly authored, signed, live changes. Never announce a historical restore.
+-- One announcement for the whole transaction, after applying the points.
+function H.Progress(d,rows)
+    local first=rows[1]
+    once(d,first.id,('Progress: +%s EP for %d %s.'):format(first.delta,#rows,#rows==1 and 'player' or 'players'))
+end
 function H.Applied(d,transactions,first)
     local wanted,dropRaids={},{}
     for _,env in ipairs(transactions) do
         for _,e in ipairs(env.body.op and env.body.op.events or {}) do
-            if (e.chatVersion==1 or e.bossNotice==1 or e.kind=='loot' or e.kind=='attendance' or A.Journal.ManualEvent(e)) and e.time>=H.since and C.RosterNameKey(e.actor)~=C.RosterNameKey(C.Actor()) then
+            if (e.chatVersion==1 or e.bossNotice==1 or e.kind=='loot' or e.kind=='attendance' or (e.progress and e==env.body.op.events[1]) or A.Journal.ManualEvent(e)) and e.time>=H.since and C.RosterNameKey(e.actor)~=C.RosterNameKey(C.Actor()) then
                 wanted[e.id]=env
             end
         end
@@ -80,6 +84,7 @@ function H.Applied(d,transactions,first)
         if e.kind=='raidStart' or e.kind=='raidEnd' then H.RaidNotice(d,e.id,e.kind,author(d,e),e.raid or e.id)
         elseif e.kind=='attendance' then once(d,e.id,'On-time Attendance confirmed.')
         elseif e.kind=='boss' and A.BossChat then A.BossChat.Announce(d,e,awards[e.id] or {},position[e.id])
+        elseif e.progress then H.Progress(d,wanted[e.id].body.op.events)
         elseif A.Journal.ManualEvent(e) then H.Manual(d,e)
         elseif e.kind=='loot' then H.LootNotice(d,e)
         elseif e.kind=='dropNotice' then H.Drop(d,e.raid,e.row)

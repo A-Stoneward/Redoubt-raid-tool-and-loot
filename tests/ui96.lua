@@ -43,6 +43,14 @@ return function(A,rid)
  for _,tab in ipairs({'Raid','Guild','Loot','History','Consumables','Tools','Settings','Export','Import'}) do
   assert(U.pages[tab] and U.nav[tab],tab);U.Show(tab);assert(U.pages[tab]:IsVisible(),tab)
  end
+ U.Show('Settings')
+ local p=U.pointSettings
+ assert(p.attendanceEP:GetText()=='10' and p.referenceGP:GetText()=='100')
+ local bottom=0
+ for _,edit in ipairs(p.fields) do
+    local f=edit:GetParent();bottom=math.max(bottom,-f.point[#f.point]+f.h)
+ end
+ assert(bottom < -p.status.point[#p.status.point],'settings overlap')
  U.Show('History');assert(U.historyGroupTotal==1 and U.historyEventTotal==18)
  U.ToggleHistoryGroup(rid);assert(U.historyTotal==19)
  U.historySearch:SetText('On-time attendance');U.RefreshHistory();assert(U.historyEventTotal==18)

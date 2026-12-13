@@ -66,10 +66,12 @@ end
 function S.Clear() cfg().list={} end
 function S.SetPercent(v)
     local n=tonumber(v);assert(n and n>=0 and n<=100,'Standby EP percent must be 0-100.')
-    cfg().pct=math.floor(n+.5);O.Profile().standby.pct=cfg().pct;return 'Standby EP: '..cfg().pct..'% of the raid award.'
+    -- cfg() refreshes per-raid settings from the profile on every call.
+    local s=cfg();s.pct=math.floor(n+.5);O.Profile().standby.pct=s.pct
+    return 'Standby EP: '..s.pct..'% of the raid award.'
 end
 function S.SetAuto(on)
-    cfg().auto=on and true or false;O.Profile().standby.auto=cfg().auto
+    local s=cfg();s.auto=on and true or false;O.Profile().standby.auto=s.auto
     return on and 'Standby EP is awarded automatically with attendance and every boss kill.' or 'Automatic standby EP is off. Use Award now.'
 end
 -- Mains of the current raid never receive standby EP for the same award.
@@ -138,7 +140,7 @@ end
 local attendance=M.Attendance
 function M.Attendance(d,rows,actor,stamp)
     local e=attendance(d,rows,actor,stamp)
-    after(d,'On-time attendance',e and e.epPerMain or 10)
+    after(d,'On-time attendance',e.epPerMain)
     return e
 end
 local boss=M.Boss

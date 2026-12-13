@@ -3,6 +3,8 @@ local R={};A.Rules=R
 R.BossFlags={'bossKill','topDamage','death','majorFuckup','specialAssignment1','specialAssignment2','specialAssignment3'}
 R.DefaultBossEP={bossKill=5,topDamage=1,death=-1,majorFuckup=-5,specialAssignment1=1,specialAssignment2=2,specialAssignment3=3}
 R.DefaultWipeEP=-10
+R.DefaultAttendanceEP=10
+R.DefaultReferenceGP=100
 R.DefaultBidSeconds=15;R.MinBidSeconds=5;R.MaxBidSeconds=300
 R.Slots={
     {'twoHand','2H weapons',2.4},{'rangedHunter','Ranged / Hunter',2},
@@ -24,7 +26,7 @@ local function finite(value,min,max)
     return type(value)=='number' and value==value and value>=min and value<=max
 end
 function R.Defaults()
-    local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=100,bidSeconds=R.DefaultBidSeconds,wipeEP=R.DefaultWipeEP}
+    local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=100,referenceGP=R.DefaultReferenceGP,attendanceEP=R.DefaultAttendanceEP,bidSeconds=R.DefaultBidSeconds,wipeEP=R.DefaultWipeEP}
     for key,value in pairs(R.DefaultBossEP) do rules.bossEP[key]=value end
     for _,slot in ipairs(R.Slots) do rules.gpFactors[slot[1]]=slot[3] end
     for k,v in pairs(defaultQuality) do rules.qualityFactors[k]=v end
@@ -36,9 +38,19 @@ function R.SlotFactor(rules,key)
     if f==nil and key=='offHand' then return .6 end
     return f
 end
+function R.ValidAttendanceEP(v)
+    return finite(v,0,10000) and v%1==0
+end
+local function referenceGP(value)
+    if value==nil then return R.DefaultReferenceGP end -- legacy rules and frozen prices
+    assert(finite(value,0,100000000) and value%1==0,'GP at reference item level: enter a whole number from 0 to 100000000.')
+    return value
+end
 function R.Validate(rules)
     assert(type(rules)=='table' and type(rules.bossEP)=='table' and type(rules.gpFactors)=='table','Neplatne nastaveni EP / GP.')
     assert(finite(rules.referenceIlvl,1,1000) and rules.referenceIlvl%1==0,'Reference item level: cele cislo 1-1000.')
+    assert(rules.attendanceEP==nil or R.ValidAttendanceEP(rules.attendanceEP),'Attendance EP: enter a whole number from 0 to 10000.')
+    referenceGP(rules.referenceGP)
     local seconds=rules.bidSeconds
     assert(seconds==nil or (finite(seconds,R.MinBidSeconds,R.MaxBidSeconds) and seconds%1==0),'Bidding duration: enter 5-300 whole seconds.')
     local wipe=rules.wipeEP
@@ -59,6 +71,7 @@ function R.Get(database)
     local recovery=not database.rules and A.LocalHistory.Recovery(database)
     return database.rules or (recovery and recovery.rules) or defaultRules
 end
+function R.AttendanceEP(d)return R.Get(d).attendanceEP or R.DefaultAttendanceEP end
 function R.BidSeconds(d)return R.Get(d).bidSeconds or R.DefaultBidSeconds end
 function R.WipeEP(database) return R.Get(database).wipeEP or R.DefaultWipeEP end
 function R.Save(database,rules)
@@ -66,6 +79,8 @@ function R.Save(database,rules)
     R.Validate(rules)
     -- Copy only supported settings; validation precedes the single write.
     local result=R.Defaults();result.bidSeconds=rules.bidSeconds or R.DefaultBidSeconds;result.referenceIlvl=rules.referenceIlvl;result.wipeEP=rules.wipeEP or R.DefaultWipeEP
+    result.attendanceEP=rules.attendanceEP or R.DefaultAttendanceEP
+    result.referenceGP=referenceGP(rules.referenceGP)
     for _,key in ipairs(R.BossFlags) do result.bossEP[key]=rules.bossEP[key] end
     for _,slot in ipairs(R.Slots) do result.gpFactors[slot[1]]=R.SlotFactor(rules,slot[1]) end
     for k,v in pairs(rules.qualityFactors or defaultQuality) do if defaultQuality[k] then result.qualityFactors[k]=v end end
@@ -89,12 +104,12 @@ function R.Slot(info,class)
     end
     return nil,'Pro tento typ itemu neni dohodnuty GP faktor. Zadej GP rucne.'
 end
-function R.Calculate(itemLevel,referenceIlvl,factor,quality,qualityFactor)
+function R.Calculate(itemLevel,referenceIlvl,factor,quality,qualityFactor,baseGP)
     if qualityFactor==nil then qualityFactor=defaultQuality[qualityGroup[quality]] end
     assert(finite(itemLevel,1,1000),'Chybi platny item level.')
     assert(finite(referenceIlvl,1,1000),'Neplatny referencni item level.')
     assert(finite(factor,0,100) and qualityGroup[quality] and finite(qualityFactor,0,100),'Neplatny faktor nebo kvalita itemu.')
-    local cost=100*1.03^(itemLevel-referenceIlvl)*factor*qualityFactor
+    local cost=referenceGP(baseGP)*1.03^(itemLevel-referenceIlvl)*factor*qualityFactor
     assert(finite(cost,0,100000000),'Vypoctene GP je mimo povoleny rozsah.')
     return math.floor(cost+.5)
 end
@@ -105,8 +120,9 @@ function R.Quote(database,info,class)
     if not slot and qualityFactor~=0 then error(err) end
     slot=slot or 'none'
     local factor=R.SlotFactor(rules,slot) or 0
-    local cost=R.Calculate(info.itemLevel,rules.referenceIlvl,factor,info.quality,qualityFactor)
-    return {mode='formula',itemLevel=info.itemLevel,referenceIlvl=rules.referenceIlvl,slot=slot,slotFactor=factor,
+    local baseGP=referenceGP(rules.referenceGP)
+    local cost=R.Calculate(info.itemLevel,rules.referenceIlvl,factor,info.quality,qualityFactor,baseGP)
+    return {mode='formula',itemLevel=info.itemLevel,referenceIlvl=rules.referenceIlvl,referenceGP=baseGP,slot=slot,slotFactor=factor,
         quality=info.quality,qualityFactor=qualityFactor,cost=cost}
 end
 function R.ValidateQuote(quote,cost)
@@ -114,7 +130,7 @@ function R.ValidateQuote(quote,cost)
     local valid=quote.slot=='none' and quote.qualityFactor==0 and quote.slotFactor==0
     for _,slot in ipairs(R.Slots) do if quote.slot==slot[1] then valid=true end end
     assert(valid and qualityGroup[quote.quality] and finite(quote.qualityFactor,0,100),'Neplatny GP faktor v historii.')
-    assert(quote.cost==cost and R.Calculate(quote.itemLevel,quote.referenceIlvl,quote.slotFactor,quote.quality,quote.qualityFactor)==cost,'Nesouhlasi vypocet GP v historii.')
+    assert(quote.cost==cost and R.Calculate(quote.itemLevel,quote.referenceIlvl,quote.slotFactor,quote.quality,quote.qualityFactor,quote.referenceGP)==cost,'Nesouhlasi vypocet GP v historii.')
 end
 
 -- Freeze the quote when bidding opens. A ranged item can cost a hunter and a warrior different GP.

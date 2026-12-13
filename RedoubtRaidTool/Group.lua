@@ -1,6 +1,6 @@
 local _,A=...
 -- Ephemeral group notices and loot offers. Never writes received data to EP/GP.
-local G={prefix='RRT_G4S'..A.season,queue={},incoming={},seen={},offers={},published=setmetatable({},{__mode='k'}),serial=0,clock=0};A.Group=G
+local G={prefix='RRT_G5S'..A.season,queue={},incoming={},seen={},offers={},published=setmetatable({},{__mode='k'}),serial=0,clock=0};A.Group=G
 local C,B=A.Compat,A.Backup
 local function now()return C.Now()end
 local function key(n)return C.NameKey(n)end
@@ -210,7 +210,7 @@ function G.OnRecord(d,e)
     elseif e.kind=='attendance' then return -- guild ledger announces after application
     elseif e.kind=='break' then
         enqueue({t='BR',id=e.id,rid=e.raid,minutes=e.delta,started=e.time})
-    elseif e.kind=='points' and not A.Journal.ManualEvent(e) and not (e.attendance or e.boss or e.decay or e.undoLoot) and e.delta~=0 then
+    elseif e.kind=='points' and not A.Journal.ManualEvent(e) and not (e.attendance or e.boss or e.progress or e.decay or e.undoLoot) and e.delta~=0 then
         G.SayNotice(A.Chat.PointLine(d,e))
     end
 end

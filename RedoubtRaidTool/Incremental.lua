@@ -39,7 +39,7 @@ function J.Incremental(S,env)
                 player(row.main)
             end end
         elseif e.kind~='points' and e.kind~='loot' then return end
-        if J.ManualEvent(e) and not base.players[e.main] then return end
+        if (J.ManualEvent(e) or e.progress) and not base.players[e.main] then return end
         player(e.main);if e.main then accounts[e.main]=true end
     end
     for id,s in pairs(o.loot or {}) do

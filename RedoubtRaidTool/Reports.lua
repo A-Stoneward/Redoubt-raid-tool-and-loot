@@ -26,6 +26,7 @@ function R.Season(d,days)
             end
         end
         if inRaid and (e.kind=='attendance' or e.kind=='checkpoint') then present(e.roster) end
+        if inRaid and e.progress then present({e}) end
         if inRaid and e.kind=='boss' then
             present(e.assessments)
             local seen={}
@@ -82,7 +83,7 @@ function R.SeasonText(d,days)
     for _,l in ipairs(lines) do out[#out+1]=l end
     if #lines==0 then out[#out+1]='  No raids in this period.' end
     out[#out+1]=''
-    out[#out+1]='Raids: attended (attendance, checkpoint or boss assessment). Boss: kills assessed. Items/GP: loot not undone.'
+    out[#out+1]='Raids: attended (attendance, checkpoint, progress or boss assessment). Boss: kills assessed. Items/GP: loot not undone.'
     out[#out+1]='EP+ / EP-: all EP gains and losses except decay. Bench: standby awards. PR: current EP/GP.'
     return out
 end
@@ -103,6 +104,7 @@ function R.Audit(d,days)
         local kind
         if (e.time or 0)<from then kind=nil
         elseif e.kind=='points' and e.manual==1 then kind=type(e.reason)=='string' and e.reason:find('^Standby') and 'standby' or 'manual'
+        elseif e.kind=='points' and e.progress then kind='progress'
         elseif e.kind=='points' and e.undoLoot then kind='undo'
         elseif e.kind=='decay' then kind='decay'
         elseif e.kind=='points' and e.reason=='Minimum GP 50' then kind='minimum' end

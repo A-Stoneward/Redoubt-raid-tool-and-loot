@@ -1,5 +1,7 @@
 local _,A=...
-local S={prefix='RRT_J9S'..A.season,clock=0,serial=0};A.Sync=S
+-- 0.9.9 rejects custom attendance and GP quotes. Isolate that live channel,
+-- but keep the Season 2 journal format, writer streams and fingerprints intact.
+local S={prefix='RRT_J10S'..A.season,clock=0,serial=0};A.Sync=S
 local B,C,M,J,X=A.Backup,A.Compat,A.Model,A.Journal,A.HistoryHash
 local H,R=A.HistorySync,A.JournalStorage
 local io={};local N=A.MainDirectory;local directoryIO={}
@@ -542,9 +544,11 @@ local function displayJob(body,tag)
 end
 local function finishWrite(t)
     local env=t.env;put(env)
-    if A.Chat then for _,e in ipairs(env.body.op and env.body.op.events or {}) do
-        if J.ManualEvent(e) then A.Chat.Manual(S.d,e) end
-    end end
+    local rows=env.body.op and env.body.op.events
+    if A.Chat and rows then
+        if rows[1] and rows[1].progress then A.Chat.Progress(S.d,rows) end
+        for _,e in ipairs(rows) do if J.ManualEvent(e) then A.Chat.Manual(S.d,e) end end
+    end
     entry(env,nil,t.priority,t.trace)
     if A.BossChat and env.body.op and env.body.op.events then A.BossChat.Authored(S.d,env) end
     for _,w in pairs(H.watch) do w.dirty=now()+.35 end
@@ -556,7 +560,7 @@ local function emit(op)
     end
     local env=prepare(op)
     local appliedOnly=false
-    for _,e in ipairs(op.events or {}) do if e.kind=='boss' or J.ManualEvent(e) then appliedOnly=true;break end end
+    for _,e in ipairs(op.events or {}) do if e.kind=='boss' or e.progress or J.ManualEvent(e) then appliedOnly=true;break end end
     local trace=(op.events or op.loot or op.drops) and H.TraceStart(env.id,start,appliedOnly)
     finishWrite({env=env,trace=trace,priority=(op.events or op.drops) and 0 or 1})
     if A.AwardDisplay and op.loot then

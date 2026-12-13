@@ -311,13 +311,45 @@ function M.Checkpoint(d,label,names,actor,stamp)
     local raid=d.raids[d.activeRaid]; raid.checkpoints[#raid.checkpoints+1]=e.id
     raid.latestSnapshot=e.roster; raid.snapshotTime=e.time
 end
+-- Freeze the participants at command time. Refresh the actual raid, not the
+-- initial attendance, an instance census, or another group's shared history.
+function M.Progress(d,amount,actor,stamp)
+    A.Access.RequireRaidControl(d)
+    local rid=d.activeRaid
+    assert(rid and d.raids[rid] and not d.raids[rid].finish,'Start a raid before awarding progress EP.')
+    amount=number(amount);assert(amount>0,'Progress EP must be positive.')
+    local members=A.SyncRaid(false)
+    assert(rid==d.activeRaid and #members>0 and #members<=40 and #members==GetNumGroupMembers(),
+        'Raid roster changed or incomplete. Try again.')
+    local awards,seen={},{}
+    for _,member in ipairs(members) do
+        local main=member.main
+        if main and not member.pug and not seen[main] then
+            local player=assert(d.players[main],'Missing raid account.')
+            local total=number(player.ep)+amount
+            assert(total>player.ep and total<=100000000,'Progress EP out of range for '..main..'.')
+            awards[#awards+1]={main=main,character=member.character,total=total}
+            seen[main]=true
+        end
+    end
+    assert(#awards>0,'No confirmed guild players in this raid.')
+    -- Keep this award in one transaction, independent of pending loot or roster changes.
+    if A.Sync.dirty then A.Sync.Flush() end
+    assert(not A.Sync.dirty and d.activeRaid==rid,'Previous guild update pending. Try again.')
+    for _,v in ipairs(awards) do
+        d.players[v.main].ep=v.total
+        record(d,'points',{raid=rid,character=v.character,main=v.main,progress=true,
+            currency='ep',delta=amount,reason='Progress'},actor,stamp)
+    end
+end
 function M.Attendance(d,rows,actor,stamp)
     if A.Access then A.Access.RequireRaidControl(d) end
     assert(d.activeRaid,'Nejdriv Start Raid.')
     if A.Sync and A.Sync.dirty and A.Sync.d==d then A.Sync.Flush() end
     local raid=d.raids[d.activeRaid]
     assert(not raid.attendance,'Attendance uz byla potvrzena; EP nelze pripsat podruhe.')
-    local ep=10 -- Fixed on-time attendance reward, once per Main per raid.
+    local ep=A.Rules.AttendanceEP(d)
+    assert(A.Rules.ValidAttendanceEP(ep),'Invalid attendance reward.')
     assert(type(rows)=='table' and #rows>0 and #rows<=40,'Neplatna tabulka attendance.')
     local checks,roster,awards,seen,players={},{},{},{},{}
     local pending=0

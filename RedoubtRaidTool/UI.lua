@@ -901,7 +901,9 @@ function U.RefreshAttendance()
     updateAttendanceStatus(p.status,done)
     local scale=math.max(.01,p.body:GetEffectiveScale());local rh=math.max(1,math.floor(28*scale+.000001))/scale
     p.rowHeight=rh;p.body:SetHeight(rh*20)
-    local selected,pending=0,0;local reviewed={}
+    local ep=done and done.epPerMain or A.Rules.AttendanceEP(d)
+    p.reward:SetText('On-time attendance: '..ep..' EP per Main.')
+    local selected,pending=0,0;local reviewed={tostring(ep)}
     for i,member in ipairs(members) do
         local main=member.main
         if done then p.draft[member.character]=member.present elseif p.draft[member.character]==nil then p.draft[member.character]=true end
@@ -933,7 +935,7 @@ function U.RefreshAttendance()
     enabled(p.confirm,not done and selected>0)
     p.close.caption:SetText(done and 'Close' or 'Cancel')
     p.note:SetText(done and ('Saved: '..done.epPerMain..' EP / Main; '..done.awardedMains..' players rewarded; '..done.pendingCharacters..' characters without EP.') or
-        (pending>0 and (pending..' characters without a guild Main: attendance will be saved without EP.') or 'Check on-time arrivals. Each Main receives 10 EP once.'))
+        (pending>0 and (pending..' characters without a guild Main: attendance will be saved without EP.') or 'Check on-time arrivals. Each Main receives '..ep..' EP once.'))
 end
 function U.ConfirmAttendance()
     local p=U.attendancePicker;local d=A.Data()
@@ -942,7 +944,7 @@ function U.ConfirmAttendance()
     if d.raids[d.activeRaid].attendance then U.RefreshAttendance();return end
     local reviewed=p.reviewed
     A.SyncRaid(false);U.RefreshAttendance()
-    if reviewed~=p.reviewed then p.note:SetText('Raid roster or Main changed. Review the list and confirm again.');return end
+    if reviewed~=p.reviewed then p.note:SetText('Roster, Main or EP changed. Review and confirm again.');return end
     local rows={};for _,member in ipairs(p.members) do rows[#rows+1]={character=member.character,present=p.draft[member.character]==true} end
     local ok=A.Safe(function()
         A.Model.Attendance(d,rows,A.Compat.Actor(),A.Compat.Now())
@@ -965,7 +967,7 @@ function U.Attendance()
         label(p.panel,'On-time attendance',24,18,760,20,C.gold,'section')
         p.summary=label(p.panel,'',24,54,760,14,C.muted)
         p.status=attendanceStatus(p.panel,802,16,298,88)
-        label(p.panel,'Confirmed attendance awards 10 EP per Main.',24,87,740,14,C.gold)
+        p.reward=label(p.panel,'',24,87,740,14,C.gold)
         for block=0,1 do
             local head=box(p.panel,24+block*546,126,530,28,C.bg);S.CreateRosterHeading(head)
             label(head,'Character Name',10,4,250,13,C.text)
@@ -1049,7 +1051,7 @@ function U.BuildPointSettings(parent,x,y,w,h)
     local p=box(parent,x,y,w,h,C.panel);U.pointSettings=p
     p.ep={};p.gp={};p.quality={};p.fields={}
     local colWidth=math.floor((w-54)/2);local right=36+colWidth
-    local y,rowHeight,rowStep=12,26,30
+    local y,rowHeight,rowStep=12,24,28
     local function heading(title)
         label(p,title,18,y,w-36,18,C.gold,'section');y=y+30
     end
@@ -1066,13 +1068,15 @@ function U.BuildPointSettings(parent,x,y,w,h)
     local function afterFields(n,gap) y=y+math.ceil(n/2)*rowStep+gap end
     heading('EP values')
     for i,key in ipairs(A.Model.BossFlags) do p.ep[key]=field(A.Model.BossLabels[key],i) end
-    local epCount=#A.Model.BossFlags+1;p.wipe=field('Wipe penalty',epCount);afterFields(epCount,8)
+    local epCount=#A.Model.BossFlags
+    p.wipe=field('Wipe penalty',epCount+1)
+    p.attendanceEP=field('On-time attendance',epCount+2);afterFields(epCount+2,8)
     heading('GP / item factors')
     p.reference=field('Reference item level',1)
-    label(p,'100 GP at this item level, before factors',right,y+3,colWidth,11,C.muted);afterFields(1,0)
+    p.referenceGP=field('GP at reference item level',2);afterFields(2,0)
     for i,q in ipairs(A.Rules.QualityGroups) do p.quality[q[1]]=field(q[2]..' multiplier',i) end
     afterFields(#A.Rules.QualityGroups,0)
-    label(p,'GP = round(100 x 1.03^(ilvl - reference) x slot x quality)',18,y,w-36,12,C.text);y=y+24
+    label(p,'GP = round(reference GP x 1.03^(ilvl - reference ilvl) x slot x quality)',18,y,w-36,12,C.text);y=y+24
     for i,slot in ipairs(A.Rules.Slots) do p.gp[slot[1]]=field(slot[2],i) end
     afterFields(#A.Rules.Slots,8)
     p.bidSeconds=field('Loot bidding (seconds)',1)
@@ -1085,6 +1089,8 @@ function U.BuildPointSettings(parent,x,y,w,h)
             assert(A.Access.CanEdit(p.database),'Guild settings are read-only for your rank.')
             local function value(edit) return tonumber((edit:GetText():gsub(',','.'))) end
             local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=value(p.reference),wipeEP=value(p.wipe),bidSeconds=assert(value(p.bidSeconds),'Enter a bidding duration in seconds.')}
+            rules.attendanceEP=assert(value(p.attendanceEP),'Enter attendance EP.')
+            rules.referenceGP=assert(value(p.referenceGP),'Enter GP at reference item level.')
             assert(rules.wipeEP~=nil,'Wipe penalty: zaporne cele cislo od -10000 do -1.')
             for key,edit in pairs(p.ep) do rules.bossEP[key]=value(edit) end
             for key,edit in pairs(p.gp) do rules.gpFactors[key]=assert(value(edit),'Enter a valid GP factor: '..key) end
@@ -1120,6 +1126,8 @@ function U.RefreshPointSettings(force,defaults)
     for _,q in ipairs(A.Rules.QualityGroups) do p.quality[q[1]]:SetText(tostring(rules.qualityFactors and rules.qualityFactors[q[1]] or q[3])) end
     p.bidSeconds:SetText(tostring(rules.bidSeconds or A.Rules.DefaultBidSeconds))
     p.wipe:SetText(tostring(rules.wipeEP or A.Rules.DefaultWipeEP))
+    p.attendanceEP:SetText(tostring(rules.attendanceEP or A.Rules.DefaultAttendanceEP))
+    p.referenceGP:SetText(tostring(rules.referenceGP or A.Rules.DefaultReferenceGP))
     p.reference:SetText(tostring(rules.referenceIlvl));p.loading=false
     p.status:SetText(editable and 'Guild settings / saved changes sync to the guild' or 'Guild settings / read only for your guild rank')
 end
@@ -1355,7 +1363,7 @@ function U.BuildLoot(parent)
             GameTooltip:AddLine(date('%d.%m.%Y %H:%M',self.entry.time)..(self.entry.delta and (' / '..fmt(self.entry.delta)..' GP') or ''),1,.82,.3)
             local price=self.entry.pricing
             if price then
-                GameTooltip:AddLine('Calculated GP / ilvl '..price.itemLevel..' / reference '..price.referenceIlvl,.8,.8,.8)
+                GameTooltip:AddLine('Calculated GP / ilvl '..price.itemLevel..' / reference '..price.referenceIlvl..' / base '..(price.referenceGP or A.Rules.DefaultReferenceGP)..' GP',.8,.8,.8)
                 GameTooltip:AddLine('Slot x'..price.slotFactor..' / quality x'..price.qualityFactor,.8,.8,.8)
             end
             if self.database==A.Data() and awardSession(self.database,self.entry) then

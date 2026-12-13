@@ -1,6 +1,6 @@
 -- Run from repo root: texlua tests/raid20.lua [faults]. No WoW installation needed.
 -- Actual addon protocols and business code; only game APIs, clocks and chat transport are simulated.
-local multi=arg[1]=='multi' or arg[1]=='parallel'
+local multi=arg[1]=='multi' or arg[1]=='parallel' or arg[1]=='release100'
 local leaders={1,11};local masters={1,11}
 local switched={}
 local function team(i) return switched[i] or (i<=10 and 1 or i<=20 and 2 or 0) end
@@ -98,7 +98,7 @@ local function ticks(n)for _=1,math.ceil(n/frame) do step() end end
 local function history(c,id) local n=0;for _,g in ipairs(c.Model.HistoryFolders(c.Data())) do for _,row in ipairs(g.rows) do if row.event.id==id then n=n+1 end end end;return n end
 local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then local j=assert(c.Sync.jobs['E:*:'..eid]);return j.direct or j.id,eid end end end end
 -- RRT_PREVIOUS points at the released 0.9.8 addon for the Season 1 simulation.
-local migrating=arg[1]=='season2' or arg[1]=='mixed98'
+local migrating=arg[1]=='season2' or arg[1]=='mixed98' or arg[1]=='upgrade100'
 for i=1,#names do chars[i]=make(i,migrating and (assert(previous)..'/') or nil) end
 local a=chars[1];local d=a.Data();local rd=a.Roster();assert(#rd==(multi and 10 or 20) and #chars==23)
 -- Drive normal directory discovery; roster sync is explicitly invoked by the simulated roster event.
@@ -115,6 +115,10 @@ if multi then
  local bid=b.Model.StartRaid(b.Data(),'UBRS',names[11],clock());roster(b);assert(aid~=bid)
  for _,x in ipairs({{a,1,aid},{b,11,bid}}) do local c,i=x[1],x[2];local ns={};for j=i,i+9 do ns[#ns+1]=names[j] end;c.Model.Checkpoint(c.Data(),'Start',ns,names[i],clock());c.Sync.Commit(c.Data()) end
  wait('both runs / local binding',function()return all(function(c,i)local db=c.Data();return db.raids[aid] and db.raids[bid] and db.activeRaid==(i<=10 and aid or i<=20 and bid or nil) end) end)
+ if arg[1]=='release100' then
+    assert(loadfile('tests/release100.lua'))()(chars,names,main,switched,notes,aid,bid,clock,ticks,wait,all,link,make)
+    return
+ end
  for _,x in ipairs({{a,1,aid},{b,11,bid}}) do local c,i,id=x[1],x[2],x[3];local ar,br={},{};for j=i,i+9 do ar[#ar+1]={character=names[j],present=j~=i+9};br[#br+1]={character=names[j],bossKill=true,topDamage=j==i+1} end
   assert(c.Model.Attendance(c.Data(),ar,names[i],clock()));c.BossChat.Confirm(c.Data(),'General Drakkisath',names[i],clock(),br);c.Drops.Scan();c.Drops.Scan();c.Sync.Commit(c.Data())
  end
@@ -250,6 +254,27 @@ end
 for i,c in ipairs(chars) do for j=1,23 do local p1=d.players[main[j]];local p2=c.Data().players[main[j]];assert((not p1 and not p2) or (p1 and p2 and p1.ep==p2.ep and p1.gp==p2.gp)) end end
 print('PASS: 20 raiders + 3 online guild observers; ledger, points, drop, award, scope and root; faults='..tostring(faults))
 
+if arg[1]=='upgrade100' then
+ -- Use 0.9.9 to create the full Season 2 state above, then change code only.
+ assert(a.version=='0.9.9' and a.season==2)
+ local oldRoot=a.FullHistory.ReadyRoot()
+ local raw=a.Backup.Create(d,{},'Guild',clock())
+ local updated=make(1,nil,a.Model.Copy(a.db));updated.SyncRaid=nil;chars[1]=updated
+ local current=updated.Data()
+ assert(updated.season==2 and updated.Sync.prefix~=a.Sync.prefix and updated.Group.prefix~=a.Group.prefix)
+ assert(updated.Backup.Read(raw).database.lootSessions[sid].gp==75)
+ assert(updated.Rules.AttendanceEP(current)==10 and current.raids[rid].attendance.epPerMain==10)
+ assert(current.players[main[2]].gp==d.players[main[2]].gp and current.players[main[2]].ep==d.players[main[2]].ep)
+ wait('same Season 2 root',function()return oldRoot and updated.FullHistory.ReadyRoot()==oldRoot end)
+ local cfg=updated.Rules.Defaults();cfg.referenceGP=200;cfg.attendanceEP=17
+ updated.Rules.Save(current,cfg)
+ updated.HistorySync.Start('login')
+ wait('legacy clients excluded',function()return not updated.HistorySync.run and updated.HistorySync.last end,90)
+ assert(not updated.Versions.Allows(names[2]) and chars[2].FullHistory.ReadyRoot()==oldRoot)
+ local replay=updated.Journal.Project(updated.Sync.store.entries)
+ assert(replay.lootSessions[sid].gp==75 and replay.rules.referenceGP==200 and replay.raids[rid].attendance.epPerMain==10)
+ print('PASS: 0.9.9 saved data, backup, sealed quotes and history retained; old peers isolated');return
+end
 if migrating then
  assert(loadfile('tests/season2.lua'))()(chars,make,names,main,notes,roster,wait,clock,history)
  return
