@@ -1,5 +1,5 @@
 local _,A=...
-local V={historyMin='0.9.7'};A.Versions=V
+local V={historyMin='0.9.9'};A.Versions=V
 local C=A.Compat
 local function parts(v)
     if type(v)~='string' or #v>24 then return end
@@ -13,7 +13,7 @@ end
 function V.Reset(scope)
     if V.scope==scope and V.seen then return end
     V.scope=scope;V.seen={};V.peers={};V.sessions={};V.heard={};V.challenge=nil;V.refresh=nil;V.refreshAt=nil;V.best=A.version;V.announced=nil;V.capSent=nil;V.repaint=nil;V.replied={} end
--- The J8 + season message prefix identifies this wire protocol. Display state
+-- The J9 + season message prefix identifies this wire protocol. Display state
 -- is last seen; history eligibility requires a report from the current session.
 function V.Peer(name)
     local k=C.RosterNameKey(name)

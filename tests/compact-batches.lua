@@ -8,9 +8,9 @@ local rows={}
 for i=1,20 do
  local pk=i<12 and me or other;local seq=i+(i>8 and 2 or 0)
  local parent=rows[i-1] and rows[i-1].id
- local body={v=3,season=1,g='Example Guild',seq=seq,clock=seq+11,by=pk==me and 'first' or 'second',pk=pk,deps={[pk]=parent,[pk==me and other or me]=i<9 and other or me}}
+ local body={proto=9,v=3,season=A.season,g='Example Guild',seq=seq,clock=seq+11,by=pk==me and 'first' or 'second',pk=pk,deps={[pk]=parent,[pk==me and other or me]=i<9 and other or me}}
  body.op={events={{kind='points',scope='main',currency=i%2==0 and 'ep' or 'gp',delta=i%2==0 and -.25 or 25,
- season=1,actor=body.by,actorMain='Guildie',main='Test'..i%5,reason='test '..i%2,manual=1,manualRank='Member',time=i,id=i+200,syncExplicitScope=true}}}
+ season=A.season,actor=body.by,actorMain='Guildie',main='Test'..i%5,reason='test '..i%2,manual=1,manualRank='Member',time=i,id=i+200,syncExplicitScope=true}}}
  rows[i]={body=body,id=hash(body)}
 end
 local q=A.Compact84;local payload,n=q.Batch(rows);assert(payload:sub(1,1)=='m');assert(A.Journal.Equal(rows,q.Unbatch(payload,n)))

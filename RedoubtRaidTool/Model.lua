@@ -1,6 +1,6 @@
 local _, A = ...
 -- Stable history generation, independent of addon/transport releases. Nil is pre-season.
-A.season=1
+A.season=2
 local M={MIN_GP=50}; A.Model=M
 local function text(v)
     assert(type(v)=='string' and v:match('%S') and #v<=200 and not v:find('[\r\n|\t]'),'Neplatny text nebo oddelovac v textu.')
@@ -20,18 +20,23 @@ function M.New()
 end
 -- Before any pane, journal or raid listener starts, migrate the active AND inactive
 -- profiles. Carry only identity/configuration; never copy an old row or journal.
-local function portableSetup(old)
+local function portableSetup(old,recovery)
     local d=M.New()
     for k,p in pairs(old.players or {}) do d.players[k]={name=p.name or k,rank=p.rank,ep=0,gp=M.MIN_GP} end
     for _,k in ipairs({'characters','classes','ranks','rules','guildSnapshot'}) do
         if old[k] then d[k]=M.Copy(old[k]) end
     end
+    if not d.rules and recovery and recovery.season==old.season then d.rules=M.Copy(recovery.rules) end
     -- Offline readers keep this neutral setup until an officer publishes it.
     -- It is not a history snapshot and never contains a balance or event.
     d.pendingSetup={players={},characters=M.Copy(d.characters),classes=M.Copy(d.classes),ranks=M.Copy(d.ranks),rules=M.Copy(d.rules)}
     for k,p in pairs(d.players)do d.pendingSetup.players[k]={name=p.name,rank=p.rank} end
-    if old.guildSync and old.guildSync.guild then
-        d.guildSync={v=3,season=A.season,guild=old.guildSync.guild,entries={}}
+    local g=old.guildSync
+    if g and g.guild then
+        d.guildSync={v=3,season=A.season,guild=g.guild,scope=g.scope,entries={}}
+        if g.season==1 and old.season==1 and g.scope and A.MainDirectory then
+            d.guildSync.mainLabels=A.MainDirectory.SeasonLabels(g)
+        end
     end
     return d
 end
@@ -45,13 +50,27 @@ function M.OpenSeason(db)
     for name,p in pairs(db.profiles) do
         supported(p.season);if p.guildSync then supported(p.guildSync.season) end
         if p.season~=A.season or (p.guildSync and p.guildSync.season~=A.season) then
-            renew[name]=portableSetup(p);changed=true
-            if db.localHistoryRecovery then db.localHistoryRecovery[name]=nil end
+            renew[name]=portableSetup(p,db.localHistoryRecovery and db.localHistoryRecovery[name]);changed=true
         end
     end
     if changed then
-        for name,p in pairs(renew) do db.profiles[name]=p end
-        db.groupRuns=nil;db.localBreaks=nil;db.lootCountdown=nil;db.preImportBackup=nil
+        for name,p in pairs(renew) do
+            db.profiles[name]=p
+            if db.localHistoryRecovery then db.localHistoryRecovery[name]=nil end
+        end
+        if db.season~=A.season then
+            db.groupRuns=nil;db.localBreaks=nil;db.lootCountdown=nil;db.preImportBackup=nil
+            db.historyWriterStreams=nil;db.discordPosted=nil;db.pendingLocalHistoryClear=nil
+            local tools=db.officerTools
+            if tools then
+                tools.deaths=nil
+                for _,p in pairs(tools.profiles or {}) do
+                    p.tradeIgnored=nil
+                    local s=p.standby
+                    if s then s.list=nil;s.byRaid=nil;s.awarded=nil end
+                end
+            end
+        end
         db.season=A.season
     end
 end

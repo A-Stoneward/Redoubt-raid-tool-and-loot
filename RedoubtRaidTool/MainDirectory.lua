@@ -39,6 +39,20 @@ function N.Keep(g,season)
     overlayLinks(g,rows)
     return {scope=g.scope,season=season,rows=rows}
 end
+-- Keep only display names. An old revision must never take precedence over a
+-- new Officer Note (including a removal), count as verified, or be advertised.
+function N.SeasonLabels(g)
+    local ok,cache=pcall(N.Keep,g,g.season)
+    if not ok or not cache then return end
+    local rows={}
+    for key,r in pairs(cache.rows) do
+        local v=type(r)=='table' and r.value
+        if type(v)=='table' and type(v.main)=='string' then
+            rows[key]={value={main=v.main,guid=v.guid},entry={id='',body={clock=0,by=''}}}
+        end
+    end
+    return {scope=g.scope,season=A.season,rows=rows}
+end
 function N.Overlay(g,rows)
     overlayLinks(g,rows)
     local cached=g.mainLabels

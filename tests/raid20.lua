@@ -50,7 +50,7 @@ local function make(i,source,saved)
  E.RegisterAddonMessagePrefix=function()return true end
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
- local oldClient=arg[1]=='mixed98' and i==23 or mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
+ local oldClient=mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
  local dir=source or oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
  A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
@@ -97,7 +97,8 @@ local function some(s,pat) for _,v in ipairs(s) do if v:find(pat,1,true) then re
 local function ticks(n)for _=1,math.ceil(n/frame) do step() end end
 local function history(c,id) local n=0;for _,g in ipairs(c.Model.HistoryFolders(c.Data())) do for _,row in ipairs(g.rows) do if row.event.id==id then n=n+1 end end end;return n end
 local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then local j=assert(c.Sync.jobs['E:*:'..eid]);return j.direct or j.id,eid end end end end
-local migrating=arg[1]=='cutover'
+-- RRT_PREVIOUS points at the released 0.9.8 addon for the Season 1 simulation.
+local migrating=arg[1]=='season2' or arg[1]=='mixed98'
 for i=1,#names do chars[i]=make(i,migrating and (assert(previous)..'/') or nil) end
 local a=chars[1];local d=a.Data();local rd=a.Roster();assert(#rd==(multi and 10 or 20) and #chars==23)
 -- Drive normal directory discovery; roster sync is explicitly invoked by the simulated roster event.
@@ -107,34 +108,6 @@ a.SyncRaid=function()roster(a) end
 local notes={};for i,name in ipairs(names) do notes[a.Compat.RosterNameKey(name)]={main=main[i]} end
 a.Sync.PublishNotes(d,notes);roster(a);a.Sync.Commit(d)
 wait('guild setup',function()return all(function(c)return c.Data().players[main[2]] and c.Versions.Allows(names[1]) or c==a end) end)
-if migrating then
- local initial=a.Model.MainPoints(d,main[2],'gp',10,'Before cutover',names[1],clock());a.Sync.Commit(d)
- wait('original GP replicated',function()return all(function(c)return history(c,initial.id)==1 and c.FullHistory.ReadyRoot()==a.FullHistory.ReadyRoot() and a.FullHistory.ReadyRoot() end)end)
- local ref=a.Model.Copy(a.db);local root=a.FullHistory.ReadyRoot();local ids={};for id in pairs(a.Sync.store.entries) do ids[id]=true end
- local late=a.Model.MainPoints(d,main[2],'gp',7,'Unapproved old change',names[1],clock());a.Sync.Commit(d)
- wait('late old change',function()return history(chars[2],late.id)==1 end)
- local different=a.Model.Copy(chars[2].db);local legacy=a;local lateEnvelope=a.Sync.lastEntry;assert(not ids[lateEnvelope.id])
- local member=a.Model.Copy(ref);queue={}
- for i=1,#names do chars[i]=make(i,i==23 and (previous..'/') or nil,i==1 and ref or i==2 and different or i==23 and a.Model.Copy(legacy.db) or i==4 and member or nil);chars[i].SyncRaid=nil end
- a=chars[1];assert(a.Cutover.pending and chars[2].Cutover.pending and not chars[3].Cutover.pending)
- assert(a.Sync.prefix~=chars[23].Sync.prefix and a.Group.prefix~=chars[23].Group.prefix)
- assert(not pcall(chars[2].Cutover.Confirm))
- wait('original fingerprint ready',function()return a.FullHistory.ReadyRoot()==root end)
- assert(a.Cutover.Confirm());assert(a.FullHistory.ReadyRoot()==root)
- wait('baseline received',function()return chars[2].Sync.store.baseline97 and chars[3].Sync.store.baseline97 and chars[4].Sync.store.baseline97 end,220)
- assert(chars[2].Sync.store.pre97Review.entries[lateEnvelope.id] and history(chars[2],late.id)==0)
- assert(chars[2].Data().players[main[2]].gp==60 and chars[2].Sync.store.baseline97.root==a.Sync.store.baseline97.root)
- assert(not chars[3].Cutover.Allows(lateEnvelope) and not chars[3].Sync.FullPut(lateEnvelope))
- chars[3].Sync.RefreshHistory()
- wait('new member gets originals',function()return chars[3].FullHistory.ReadyRoot()==root and history(chars[3],initial.id)==1 end,240)
- for _,i in ipairs({1,2,3,4})do for id in pairs(ids)do assert(chars[i].Sync.store.entries[id]) end;assert(chars[i].Data().players[main[2]].gp==60) end
- local saved=a.Model.Copy(a.db);chars[1]=make(1,nil,saved);a=chars[1];a.SyncRaid=nil
- assert(not a.Cutover.pending and a.Sync.store.baseline97 and history(a,initial.id)==1)
- local after=a.Model.MainPoints(a.Data(),main[2],'gp',2,'Protocol 9',names[1],clock());a.Sync.Commit(a.Data())
- wait('new change only on 0.9.7',function()return history(chars[2],after.id)==1 and history(chars[3],after.id)==1 end,100)
- assert(a.Sync.lastEntry.body.proto==9 and not chars[23].Sync.store.entries[a.Sync.lastEntry.id] and chars[23].Data().players[main[2]].gp==67)
- print('PASS: actual 0.9.6 originals, fingerprint, late record quarantine, fresh member restoration, reload, legacy network isolation');return
-end
 if multi then
  local b=chars[11];b.SyncRaid=function()roster(b) end
  local aid=a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a)
@@ -206,7 +179,7 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
-if arg[1]=='release98' or arg[1]=='mixed98' then
+if arg[1]=='release98' then
  assert(loadfile('tests/release98.lua'))()(a,chars,names,main,rid,clock,wait,all,chat,corpse,link)
  return
 end
@@ -277,6 +250,10 @@ end
 for i,c in ipairs(chars) do for j=1,23 do local p1=d.players[main[j]];local p2=c.Data().players[main[j]];assert((not p1 and not p2) or (p1 and p2 and p1.ep==p2.ep and p1.gp==p2.gp)) end end
 print('PASS: 20 raiders + 3 online guild observers; ledger, points, drop, award, scope and root; faults='..tostring(faults))
 
+if migrating then
+ assert(loadfile('tests/season2.lua'))()(chars,make,names,main,notes,roster,wait,clock,history)
+ return
+end
 if faults then
  assert((seen['F3?'] or 0)>0 and (seen['F3!'] or 0)>0)
  assert(chars[22].SyncDebug.Text():find('missing parts',1,true))
@@ -292,7 +269,7 @@ if faults then
 end
 if wipe then
  local old=a.Sync.lastEntry.body.pk
- local db=a.db;db.pendingLocalHistoryClear={profile='Guild',season=1}
+ local db=a.db;db.pendingLocalHistoryClear={profile='Guild',season=a.season}
  assert(a.LocalHistory.ApplyRequested(db))
  a=make(1);chars[1]=a;a.db=db;a.SyncRaid=nil;assert(a.Sync.Bind());d=a.Data()
  assert(a.LocalHistory.Recovery(d) and not next(a.Sync.store.entries))
@@ -337,7 +314,7 @@ if arg[1]=='archives' or arg[1]=='login85' or arg[1]=='diverged' or arg[1]=='bot
     old.Model.MainPoints(old.Data(),main[2],'gp',3,'Local-only +3',names[observer],clock());old.Sync.Commit(old.Data());own=old.Sync.lastEntry
     assert(own and own.body.op.events[1].delta==3)
  end
- local db=old.db;db.pendingLocalHistoryClear={profile=db.profile,season=1};assert(old.LocalHistory.ApplyRequested(db))
+ local db=old.db;db.pendingLocalHistoryClear={profile=db.profile,season=old.season};assert(old.LocalHistory.ApplyRequested(db))
  local fresh=make(observer);fresh.db=db;fresh.SyncRaid=nil;assert(fresh.Sync.Bind())
  chars[observer]=fresh
  -- Only this pair is reachable via addon messages.

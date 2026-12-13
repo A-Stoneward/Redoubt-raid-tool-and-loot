@@ -52,7 +52,6 @@ function P.Require(database)
         local ok,rank=P.CanEdit(database)
         assert(ok,'EP/GP changes require Guild Master, Officer or Officer Alt ('..rank..').')
         if A.Sync then assert(A.Sync.registered and A.Sync.Bind() and A.Sync.d==database and not A.Sync.store.damaged and not A.Sync.store.needsProjection,'Guild journal unavailable; no change was recorded.') end
-        assert(not (A.Cutover and A.Cutover.pending),'Season 1 cutover pending. Use /rr baseline status.')
     end
 end
 

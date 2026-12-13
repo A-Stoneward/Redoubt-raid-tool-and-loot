@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='0.9.8'
+A.version='0.9.9'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -14,7 +14,6 @@ A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD
 /rr                 open / close
 /rr rm              toggle the independent Raid Monitor
 /rr mains           compare Mains with one online guild member
-/rr baseline status / confirm    Season 1 officer cutover, once between raids
 /rr raids            list open guild raids; /rr raidresume ID or /rr raidclose ID
 /rr lootclaim ID     take over an open auction as the current ML
 /rr historysync     full history sync with online addon users
@@ -185,10 +184,7 @@ function A.Command(raw)
     if not A.db then A.Print('Databaze neni inicializovana.'); return false end
     if not raw or not raw:match('%S') then A.UI.Toggle(); return end
     local cmd,rest=raw:match('^%s*(%S+)%s*(.-)%s*$'); cmd=cmd:lower()
-    if cmd=='baseline' then
-        if rest=='confirm' then return A.Safe(function() A.Print(A.Cutover.Confirm()) end) end
-        A.Print(A.Cutover.Status());return true,true
-    elseif cmd=='raids' or cmd=='raidresume' or cmd=='raidclose' or cmd=='lootclaim' then
+    if cmd=='raids' or cmd=='raidresume' or cmd=='raidclose' or cmd=='lootclaim' then
         return A.Safe(function()
             if cmd=='raids' then A.Group.ListRuns()
             elseif cmd=='lootclaim' then A.Loot.Claim(tonumber(rest))

@@ -3,6 +3,9 @@ local S={prefix='RRT_J9S'..A.season,clock=0,serial=0};A.Sync=S
 local B,C,M,J,X=A.Backup,A.Compat,A.Model,A.Journal,A.HistoryHash
 local H,R=A.HistorySync,A.JournalStorage
 local io={};local N=A.MainDirectory;local directoryIO={}
+local function currentEntry(e)
+    return type(e)=='table' and type(e.body)=='table' and e.body.proto==9 and e.body.season==A.season
+end
 local function now()return GetTime and GetTime() or S.clock end
 local function actor()return C.FullNameKey(C.Actor())end
 local function guild()
@@ -360,10 +363,10 @@ function S.Bind()
             if type(env)~='table' or type(env.body)~='table' or not X.ValidHex(env.body.pk,64)
                 or type(env.body.clock)~='number' or type(env.body.seq)~='number' or type(env.body.by)~='string' or type(env.body.deps)~='table' then
                 S.store.damaged=S.store.damaged or {};S.store.damaged[id]=true
-            elseif env.body.season~=A.season then return false end
+            elseif not currentEntry(env) then return false end
         end
         for id,env in pairs(S.store.entries) do if not (S.store.damaged and S.store.damaged[id]) and env.body.g~=scope then return false end end
-        S.store.scope=scope;A.Cutover.Bind(S.store)
+        S.store.scope=scope
         S.eventIndex=nil;resetIndex()
         A.db.journalIdentities=nil;A.db.journalTrust=nil
         -- A materialized row, including one whose actor happens to be the
@@ -508,7 +511,7 @@ local function receiveCorpse(p,row)
     end
 end
 local function entry(e,target,priority,trace)
-    if not A.Cutover.Allows(e) then return end
+    if not currentEntry(e) then return end
     if S.store.damaged and S.store.damaged[e.id] then return end
     local j=packet({t='entry',e=e,trace=trace},target,(not target and math.min(priority or 1,-1.5) or priority),'E:'..(target or '*')..':'..e.id)
     if j and not target then j.repairable=e.id;A.SyncDebug.RecordEvent("queued",e.id,j.id.." / "..j.n.." parts") end
@@ -586,7 +589,6 @@ end
 -- Emit one journal delta for the whole guild, including explicit clearances.
 function S.PublishNotes(d,observed)
     N.Observe(d,observed)
-    if A.Cutover.pending then return end
     if A.LocalHistory.Recovery(d) or not observed or not S.registered or not S.Bind() or S.store.damaged or S.d~=d or not A.Access.CanEdit(d) then return end
     if not S.notesScanned then S.notesScanned=true;S.scanAt=nil end
     local delta={}
@@ -639,7 +641,6 @@ local function recoverMixed(op)
     S.created={};S.dirty=false;S.lastHello=nil
 end
 function S.Flush()
-    if A.Cutover.pending then return end
     if A.db and (A.db.pendingLocalHistoryClear or A.LocalHistory.Recovery(A.Data())) then return end
     if A.Group and A.Group.WaitResult and A.Group.WaitResult() then return end
     if not S.registered or not S.Bind() or S.store.damaged or S.store.needsProjection then return end
@@ -704,7 +705,7 @@ function S.PrepareRestore(old,stage)
 end
 local function finite(n)return type(n)=='number' and n>=1 and n<=9007199254740991 and n%1==0 end
 local function envelope(env,checked)
-    assert(type(env)=='table' and env.sig==nil and X.ValidHex(env.id,64))
+    assert(currentEntry(env) and env.sig==nil and X.ValidHex(env.id,64))
     local b=env.body;assert(type(b)=='table' and (b.v==3 or b.v==4 or b.v==5) and b.season==A.season and b.g==channel() and X.ValidHex(b.pk,64)
         and type(b.by)=='string' and #b.by<=200 and finite(b.seq) and finite(b.clock) and type(b.deps)=='table'
         and ((type(b.op)=='table' and b.base==nil) or (b.op==nil and type(b.base)=='table')))
@@ -719,7 +720,7 @@ local function envelope(env,checked)
     assert(checked==env.id or X.Hash(B.Encode(b))==env.id,'Journal integrity check failed.')
 end
 local function stage(env,peer,verified)
-    if not A.Cutover.Allows(env) then return end
+    if not currentEntry(env) then return end
     if type(env.id)~='string' or S.store.entries[env.id] or S.staged[env.id] then return end
     if S.verifying[env.id] then return end
     if not X.ValidHex(env.id,64) or type(env.body)~='table' or not X.ValidHex(env.body.pk,64) or type(env.body.by)~='string' then return end
@@ -1006,8 +1007,6 @@ local function receiveLive(obj,row)
     local last=obj.rows[#obj.rows][1];return last~='P' and last~='B'
 end
 local function handle(obj,peer,row,ch,first)
-    if obj.t=='baseline97' then A.Cutover.Message(obj,peer,row,ch);return end
-    if A.Cutover.pending then return end
     if obj.t=='direct85' then
         if ch~='WHISPER' or not officer(row) or type(obj.e)~='table' or type(obj.e.body)~='table' or C.RosterNameKey(obj.e.body.by)~=peer then return end
         obj.t='entry';ch='GUILD'
@@ -1029,7 +1028,7 @@ local function handle(obj,peer,row,ch,first)
     elseif obj.t=='entry' then
         if type(obj.e)~='table' or type(obj.e.body)~='table' or obj.e.body.season~=A.season then return end
         local e=obj.e
-        if not A.Cutover.Allows(e) then return end
+        if not currentEntry(e) then return end
         if e.sig~=nil or type(e.body.by)~='string' then return end
         -- Live: the server supplies the sender; never accept an authored change
         -- from a member. Historical relays use the negotiated FullHistory path.
@@ -1104,9 +1103,6 @@ function S.Receive(prefix,message,ch,peer)
     end
     local op=message:sub(1,3)
     seenRoute(peer,address,op=='FV?' or op=='FV!' or op=='RV?' or op=='RV!')
-    if not raidPrefix and A.Cutover.Raw(message,peer,row,ch,raw,packet) then return end
-    -- New transport prefix is itself the protocol handshake. Old clients never register it.
-    if A.Cutover.pending and (raidPrefix or not (op=='RV?' or op=='RV!' or op=='RVc' or message:match('^D|'))) then return end
     if raidPrefix then
         if not A.Checkpoint.Raw(message,peer,ch) then A.Gossip.Raw(message,peer,ch) end
         return
@@ -1325,8 +1321,6 @@ end
 function S.Tick()
     if not S.Bind() or not S.registered then S.inactive=true;return end
     if S.inactive then S.inactive=nil;S.lastHello=nil end
-    A.Cutover.Tick(raw)
-    if A.Cutover.pending then A.Versions.Tick(raw,true);return end
     S.Flush()
     if not S.repairAt or now()>=S.repairAt then
         S.repairAt=now()+2
@@ -1408,8 +1402,6 @@ function S.HistoryStatus()
     return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.projectError and S.projectError.epoch==A.FullHistory.epoch and (' | last replay error: '..S.projectError.reason) or '')..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
 function S.RefreshHistory()
-    if A.Cutover.pending then return A.Cutover.Status() end
-
     if not S.registered or not S.Bind() then return S.HistoryStatus() end
     return H.Start('full')
 end
@@ -1433,7 +1425,7 @@ function S.FullCheck(e,checked)
     end
 end
 function S.FullPut(e)
-    if not A.Cutover.Allows(e) then return nil,'record outside approved Season 1 baseline' end
+    if not currentEntry(e) then return nil,'record belongs to another season or protocol' end
     local old=S.store.entries[e.id]
     if old and not (S.store.damaged and S.store.damaged[e.id]) then return end
     if not consistent(e) then
@@ -1492,7 +1484,7 @@ io.verify=verifyJob
 io.missing=missingParents;io.digest=digest;io.raw=raw;io.packet=packet;io.entry=entry;io.member=member
 directoryIO.packet=packet;directoryIO.raw=raw
 directoryIO.apply=function(k,r)
-    if not A.Cutover.Allows(r.entry) then return false end
+    -- MainDirectory verifies the season-bound snapshot. Revisions are not journal envelopes.
     if not applyLink(k,r) then return false end
     local saved=S.store.directoryLinks or {};S.store.directoryLinks=saved;saved[k]=r
     S.noteRefresh=S.noteRefresh or now()+.35
