@@ -148,7 +148,7 @@ function M.RecordLoot(d,character,item,reason,actor,stamp,quote,session,expected
     if A.Access then A.Access.Require(d) end
     character,item,reason=text(character),text(item),text(reason)
     assert(item:match('^item:%d+$'),'Invalid loot item.')
-    A.Rules.ValidateQuote(quote,quote.cost)
+    A.Rules.ValidateQuote(quote,quote.cost,item)
     local main=raidAccount(d,character)
     local player=main and d.players[main]
     assert(player and (not expectedMain or main==expectedMain),'Award not saved: the character no longer has the selected guild Main.')

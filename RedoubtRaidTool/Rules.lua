@@ -5,6 +5,7 @@ R.DefaultBossEP={bossKill=5,topDamage=1,death=-1,majorFuckup=-5,specialAssignmen
 R.DefaultWipeEP=-10
 R.DefaultAttendanceEP=10
 R.DefaultReferenceGP=100
+R.DefaultOnyxiaGP=30
 R.DefaultBidSeconds=15;R.MinBidSeconds=5;R.MaxBidSeconds=300
 R.Slots={
     {'twoHand','2H weapons',2.4},{'rangedHunter','Ranged / Hunter',2},
@@ -26,7 +27,7 @@ local function finite(value,min,max)
     return type(value)=='number' and value==value and value>=min and value<=max
 end
 function R.Defaults()
-    local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=100,referenceGP=R.DefaultReferenceGP,attendanceEP=R.DefaultAttendanceEP,bidSeconds=R.DefaultBidSeconds,wipeEP=R.DefaultWipeEP}
+    local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=100,referenceGP=R.DefaultReferenceGP,onyxiaGP=R.DefaultOnyxiaGP,attendanceEP=R.DefaultAttendanceEP,bidSeconds=R.DefaultBidSeconds,wipeEP=R.DefaultWipeEP}
     for key,value in pairs(R.DefaultBossEP) do rules.bossEP[key]=value end
     for _,slot in ipairs(R.Slots) do rules.gpFactors[slot[1]]=slot[3] end
     for k,v in pairs(defaultQuality) do rules.qualityFactors[k]=v end
@@ -46,11 +47,17 @@ local function referenceGP(value)
     assert(finite(value,0,100000000) and value%1==0,'GP at reference item level: enter a whole number from 0 to 100000000.')
     return value
 end
+local function onyxiaGP(value)
+    if value==nil then return R.DefaultOnyxiaGP end
+    assert(finite(value,0,100000000) and value%1==0,'Head of Onyxia: enter a whole number from 0 to 100000000.')
+    return value
+end
 function R.Validate(rules)
     assert(type(rules)=='table' and type(rules.bossEP)=='table' and type(rules.gpFactors)=='table','Neplatne nastaveni EP / GP.')
     assert(finite(rules.referenceIlvl,1,1000) and rules.referenceIlvl%1==0,'Reference item level: cele cislo 1-1000.')
     assert(rules.attendanceEP==nil or R.ValidAttendanceEP(rules.attendanceEP),'Attendance EP: enter a whole number from 0 to 10000.')
     referenceGP(rules.referenceGP)
+    onyxiaGP(rules.onyxiaGP)
     local seconds=rules.bidSeconds
     assert(seconds==nil or (finite(seconds,R.MinBidSeconds,R.MaxBidSeconds) and seconds%1==0),'Bidding duration: enter 5-300 whole seconds.')
     local wipe=rules.wipeEP
@@ -81,6 +88,7 @@ function R.Save(database,rules)
     local result=R.Defaults();result.bidSeconds=rules.bidSeconds or R.DefaultBidSeconds;result.referenceIlvl=rules.referenceIlvl;result.wipeEP=rules.wipeEP or R.DefaultWipeEP
     result.attendanceEP=rules.attendanceEP or R.DefaultAttendanceEP
     result.referenceGP=referenceGP(rules.referenceGP)
+    result.onyxiaGP=onyxiaGP(rules.onyxiaGP)
     for _,key in ipairs(R.BossFlags) do result.bossEP[key]=rules.bossEP[key] end
     for _,slot in ipairs(R.Slots) do result.gpFactors[slot[1]]=R.SlotFactor(rules,slot[1]) end
     for k,v in pairs(rules.qualityFactors or defaultQuality) do if defaultQuality[k] then result.qualityFactors[k]=v end end
@@ -90,7 +98,31 @@ end
 local equipSlots={INVTYPE_2HWEAPON='twoHand',INVTYPE_WEAPON='oneHand',INVTYPE_WEAPONMAINHAND='oneHand',INVTYPE_WEAPONOFFHAND='offHand',INVTYPE_HOLDABLE='offHand',
     INVTYPE_HEAD='head',INVTYPE_CHEST='chest',INVTYPE_ROBE='chest',INVTYPE_LEGS='legs',INVTYPE_SHIELD='shield',INVTYPE_SHOULDER='shoulders',
     INVTYPE_HAND='hands',INVTYPE_WAIST='waist',INVTYPE_FEET='feet',INVTYPE_FINGER='finger',INVTYPE_NECK='neck',INVTYPE_CLOAK='back',INVTYPE_WRIST='wrist',INVTYPE_TRINKET='trinket'}
+-- Forever Tier 1 raid rewards are ilvl 65 epics. These are token IDs,
+-- not the similarly named crafted pieces. Keep class gates in the offer.
+local tierSlots,tierClasses={},{}
+local warden={HUNTER=true,MAGE=true,DRUID=true}
+local sentinel={PALADIN=true,ROGUE=true,PRIEST=true}
+local harbinger={WARRIOR=true,SHAMAN=true,WARLOCK=true}
+local function tierSlot(slot,w,s,h)
+    local a,b,c='item:'..w,'item:'..s,'item:'..h
+    tierSlots[a],tierSlots[b],tierSlots[c]=slot,slot,slot
+    tierClasses[a],tierClasses[b],tierClasses[c]=warden,sentinel,harbinger
+end
+tierSlot('chest',     279024,279025,279026)
+tierSlot('shoulders', 279028,279029,279030)
+tierSlot('head',      279031,279032,279033)
+tierSlot('hands',     279034,279035,279036)
+tierSlot('legs',      279037,279038,279039)
+tierSlot('feet',      279040,279041,279042)
+local function onyxia(item)
+    return item=='item:18422' or item=='item:18423'
+end
+local function classSlot(loc)
+    return loc=='INVTYPE_RELIC' or loc=='INVTYPE_RANGED' or loc=='INVTYPE_RANGEDRIGHT' or loc=='INVTYPE_THROWN'
+end
 function R.Slot(info,class)
+    if tierSlots[info.item] then return tierSlots[info.item] end
     if equipSlots[info.equipLoc] then return equipSlots[info.equipLoc] end
     if info.equipLoc=='INVTYPE_RANGED' or info.equipLoc=='INVTYPE_RANGEDRIGHT' or info.equipLoc=='INVTYPE_THROWN' then
         if info.subclassID==19 then return 'wand' end
@@ -102,7 +134,7 @@ function R.Slot(info,class)
         if class=='PALADIN' then return 'libram' end
         if class=='SHAMAN' then return 'totem' end
     end
-    return nil,'Pro tento typ itemu neni dohodnuty GP faktor. Zadej GP rucne.'
+    return nil,'No GP rule for this slot or class.'
 end
 function R.Calculate(itemLevel,referenceIlvl,factor,quality,qualityFactor,baseGP)
     if qualityFactor==nil then qualityFactor=defaultQuality[qualityGroup[quality]] end
@@ -114,19 +146,45 @@ function R.Calculate(itemLevel,referenceIlvl,factor,quality,qualityFactor,baseGP
     return math.floor(cost+.5)
 end
 function R.Quote(database,info,class)
-    assert(type(info)=='table' and qualityGroup[info.quality],'Chybi podporovana kvalita itemu.')
-    local rules=R.Get(database);local slot,err=R.Slot(info,class)
-    local qualityFactor=R.QualityFactor(rules,info.quality)
-    if not slot and qualityFactor~=0 then error(err) end
-    slot=slot or 'none'
-    local factor=R.SlotFactor(rules,slot) or 0
+    assert(type(info)=='table' and finite(info.quality,0,8) and info.quality%1==0,'Item quality unavailable.')
+    local rules=R.Get(database)
+    -- Preserve the v1.0.0 frozen formula format for replay and mixed guilds.
+    -- Equal reference and actual level, with unit factors, give a fixed cost.
+    if onyxia(info.item) then
+        local cost=onyxiaGP(rules.onyxiaGP)
+        return {mode='formula',rule='onyxia',itemLevel=60,referenceIlvl=60,referenceGP=cost,
+            slot='head',slotFactor=1,quality=4,qualityFactor=1,cost=cost}
+    end
+    local slot,err=R.Slot(info,class)
+    local classes=tierClasses[info.item]
+    local level,quality=info.itemLevel,info.quality
+    if classes then
+        assert(not class or classes[class],'This class cannot use this T1 token.')
+        level,quality=65,4
+    elseif classSlot(info.equipLoc) and not slot then error(err)
+    elseif not slot or not qualityGroup[quality] then
+        assert(type(info.equipLoc)=='string' and type(info.item)=='string' and info.item:match('^item:%d+$')
+            and finite(level,0,1000),'Incomplete item data.')
+        return {mode='formula',rule='unpriced',itemLevel=math.max(1,level),referenceIlvl=rules.referenceIlvl,
+            referenceGP=0,slot='none',slotFactor=0,quality=qualityGroup[quality] and quality or 0,qualityFactor=0,cost=0}
+    end
+    local qualityFactor=R.QualityFactor(rules,quality)
+    local factor=R.SlotFactor(rules,slot)
     local baseGP=referenceGP(rules.referenceGP)
-    local cost=R.Calculate(info.itemLevel,rules.referenceIlvl,factor,info.quality,qualityFactor,baseGP)
-    return {mode='formula',itemLevel=info.itemLevel,referenceIlvl=rules.referenceIlvl,referenceGP=baseGP,slot=slot,slotFactor=factor,
-        quality=info.quality,qualityFactor=qualityFactor,cost=cost}
+    local cost=R.Calculate(level,rules.referenceIlvl,factor,quality,qualityFactor,baseGP)
+    return {mode='formula',rule=classes and 'tier1' or nil,itemLevel=level,referenceIlvl=rules.referenceIlvl,referenceGP=baseGP,slot=slot,slotFactor=factor,
+        quality=quality,qualityFactor=qualityFactor,cost=cost}
 end
-function R.ValidateQuote(quote,cost)
+function R.ValidateQuote(quote,cost,item,class)
     assert(type(quote)=='table' and quote.mode=='formula','Neplatny vypocet GP v historii.')
+    if quote.rule=='onyxia' then
+        assert(onyxia(item) and quote.slot=='head' and quote.quality==4 and quote.qualityFactor==1 and quote.slotFactor==1
+            and quote.itemLevel==60 and quote.referenceIlvl==60 and quote.referenceGP==cost,'Invalid Head of Onyxia price.')
+    elseif quote.rule=='tier1' then
+        assert(tierSlots[item] and (not class or tierClasses[item][class]) and quote.slot==tierSlots[item] and quote.quality==4 and quote.itemLevel==65,'Invalid T1 price.')
+    elseif quote.rule=='unpriced' then
+        assert(not tierSlots[item] and not onyxia(item) and quote.slot=='none' and quote.referenceGP==0 and cost==0,'Invalid free award.')
+    else assert(quote.rule==nil,'Unknown loot price rule.') end
     local valid=quote.slot=='none' and quote.qualityFactor==0 and quote.slotFactor==0
     for _,slot in ipairs(R.Slots) do if quote.slot==slot[1] then valid=true end end
     assert(valid and qualityGroup[quote.quality] and finite(quote.qualityFactor,0,100),'Neplatny GP faktor v historii.')
@@ -135,7 +193,16 @@ end
 
 -- Freeze the quote when bidding opens. A ranged item can cost a hunter and a warrior different GP.
 function R.OfferPrices(db,info)
-    if equipSlots[info.equipLoc] or ((info.equipLoc=='INVTYPE_RANGEDRIGHT' or info.equipLoc=='INVTYPE_RANGED' or info.equipLoc=='INVTYPE_THROWN') and info.subclassID==19) then return {ALL=R.Quote(db,info)} end
+    local allowed=tierClasses[info.item]
+    if allowed then
+        local price=R.Quote(db,info)
+        local quotes={}
+        for class in pairs(allowed) do quotes[class]=price end
+        return quotes
+    end
+    if not classSlot(info.equipLoc) or (info.equipLoc~='INVTYPE_RELIC' and info.subclassID==19) then
+        return {ALL=R.Quote(db,info)}
+    end
     local quotes,first,same={},nil,true
     for _,class in ipairs(A.Compat.Classes) do
         local ok,q=pcall(R.Quote,db,info,class)

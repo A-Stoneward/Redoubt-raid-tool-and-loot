@@ -6,6 +6,9 @@ local advertised,lastSend
 local frame
 local slots={}
 local ICON_PX,GAP_PX=32,2
+R.MinIconSize,R.MaxIconSize=16,64
+local editing,dragging,live
+local preview={{icon=134829},{icon=134831},{icon=134824},{icon=134838}}
 
 local function token(id,stamp)
     return string.format('%.0f',id)..';'..tostring(stamp)
@@ -71,7 +74,8 @@ function R.Session(channel)
 end
 
 function R.Hide()
-    if frame and frame:IsShown() then frame:Hide() end
+    live=nil
+    if not editing and frame and frame:IsShown() then frame:Hide() end
 end
 function R.IsEnabled()
     return not (A.db and A.db.ui and A.db.ui.showMissing==false)
@@ -106,32 +110,93 @@ local function iconFor(c)
         end
     end
 end
-function R.ShowMissing(choices)
-    local count=#choices
-    if count==0 or not R.IsEnabled() then R.Hide();return end
+local function size(value)
+    return math.max(R.MinIconSize,math.min(R.MaxIconSize,math.floor((tonumber(value) or ICON_PX)+.5)))
+end
+function R.IconSize()
+    return size(A.db.ui.missingIconSize)
+end
+local function place()
+    local pos=A.db.ui.missingPosition
+    local x,y=0,0
+    if pos then
+        x=math.max(0,math.min(pos.x*UIParent:GetWidth(),UIParent:GetWidth()-frame:GetWidth()))
+        y=math.max(0,math.min(pos.y*UIParent:GetHeight(),UIParent:GetHeight()-frame:GetHeight()))
+    end
+    frame:ClearAllPoints()
+    frame:SetPoint('TOPLEFT',UIParent,'TOPLEFT',x,-y)
+end
+local function stopDrag()
+    if not dragging then return end
+    dragging=false;frame:StopMovingOrSizing()
+    local w,h=UIParent:GetWidth(),UIParent:GetHeight()
+    if w>0 and h>0 then
+        A.db.ui.missingPosition={x=frame:GetLeft()/w,y=(h-frame:GetTop())/h}
+    end
+    place()
+end
+local function draw()
+    if dragging then return end
+    local choices=editing and preview or live
+    if not choices then R.Hide();return end
     if not frame then
         frame=CreateFrame('Frame',nil,UIParent)
-        frame:SetFrameStrata('HIGH');frame:EnableMouse(false)
-        frame:SetPoint('TOPLEFT',UIParent,'TOPLEFT',0,0)
+        frame:SetMovable(true);frame:SetClampedToScreen(true)
+        frame:RegisterForDrag('LeftButton')
+        frame:SetScript('OnDragStart',function(self)
+            if editing then self:StartMoving();dragging=true end
+        end)
+        frame:SetScript('OnDragStop',stopDrag)
     end
+    local count=#choices
     local _,height
     if GetPhysicalScreenSize then _,height=GetPhysicalScreenSize() end
     local px=(height and height>0) and UIParent:GetHeight()/height or 1/UIParent:GetEffectiveScale()
-    if frame.count~=count or frame.pixel~=px then
-        frame:SetSize((count*(ICON_PX+GAP_PX)-GAP_PX)*px,ICON_PX*px)
+    local edge=R.IconSize()*px
+    local step=edge+GAP_PX*px
+    local w,h=UIParent:GetWidth(),UIParent:GetHeight()
+    local cols=math.max(1,math.min(count,math.floor((w+GAP_PX*px)/step)))
+    if frame.count~=count or frame.edge~=edge or frame.step~=step or frame.screenWidth~=w or frame.screenHeight~=h or frame.editing~=editing then
+        frame:EnableMouse(not not editing);frame:SetFrameStrata(editing and 'FULLSCREEN_DIALOG' or 'HIGH')
+        frame:SetSize((cols-1)*step+edge,math.floor((count-1)/cols)*step+edge)
+        place()
+        frame.edge,frame.step,frame.screenWidth,frame.screenHeight,frame.editing=edge,step,w,h,editing
     end
     for i,c in ipairs(choices) do
         local art=slots[i]
         if not art then art=frame:CreateTexture(nil,'ARTWORK');slots[i]=art end
-        if art.pixel~=px then
-            art:ClearAllPoints();art:SetPoint('TOPLEFT',frame,'TOPLEFT',(i-1)*(ICON_PX+GAP_PX)*px,0)
-            art:SetSize(ICON_PX*px,ICON_PX*px);art.pixel=px
+        if art.edge~=edge or art.step~=step or art.cols~=cols then
+            art:ClearAllPoints()
+            art:SetPoint('TOPLEFT',frame,'TOPLEFT',((i-1)%cols)*step,-math.floor((i-1)/cols)*step)
+            art:SetSize(edge,edge);art.edge,art.step,art.cols=edge,step,cols
         end
         local texture=iconFor(c) or 'Interface\\Icons\\INV_Misc_QuestionMark'
         if art.icon~=texture then art:SetTexture(texture);art.icon=texture end
         art:Show()
     end
     for i=count+1,frame.count or 0 do slots[i]:Hide() end
-    frame.count,frame.pixel=count,px
+    frame.count=count
     if not frame:IsShown() then frame:Show() end
+end
+function R.ShowMissing(choices)
+    if #choices==0 or not R.IsEnabled() then R.Hide();return end
+    live=choices
+    if not editing then draw() end
+end
+function R.SetIconSize(value)
+    A.db.ui.missingIconSize=size(value)
+    draw()
+end
+function R.Editing() return editing end
+function R.SetEditing(on)
+    if not on then stopDrag() end
+    editing=not not on
+    if frame and not editing then frame:EnableMouse(false);frame.editing=nil end
+    draw()
+end
+function R.ResetLayout()
+    stopDrag()
+    A.db.ui.missingPosition=nil;A.db.ui.missingIconSize=nil
+    if frame then frame.screenWidth=nil end
+    draw()
 end

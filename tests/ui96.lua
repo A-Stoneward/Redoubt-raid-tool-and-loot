@@ -19,6 +19,13 @@ return function(A,rid)
  function methods:SetWidth(w)self.w=w end;function methods:SetHeight(h)self.h=h end
  function methods:GetWidth()return self.w end;function methods:GetHeight()return self.h end
  function methods:SetPoint(...)self.point={...} end;function methods:GetPoint()return table.unpack(self.point or {}) end
+ function methods:SetMovable(v)if v and self.parent==E.UIParent then E.lastMovable=self end end
+ function methods:EnableMouse(v)self.mouse=v end
+ function methods:StartMoving()assert(self.mouse);self.moving=true end
+ function methods:StopMovingOrSizing()self.moving=false end
+ function methods:GetLeft()return 480 end;function methods:GetTop()return 810 end
+ function methods:SetFormattedText(fmt,...)self:SetText(string.format(fmt,...)) end
+ function methods:SetValue(v)self.val=v end
  function methods:SetText(s)self.txt=s or '' end;function methods:GetText()return self.txt end
  function methods:GetStringWidth()return #self.txt*(self.fontSize or 12)*.5 end
  function methods:SetFrameLevel(n)self.level=n end;function methods:GetFrameLevel()return self.level or 1 end
@@ -51,6 +58,35 @@ return function(A,rid)
     local f=edit:GetParent();bottom=math.max(bottom,-f.point[#f.point]+f.h)
  end
  assert(bottom < -p.status.point[#p.status.point],'settings overlap')
+ assert(p.onyxiaGP:GetText()=='30')
+ U.Show('Consumables')
+ local page=U.pages.Consumables
+ page.moveIcons.scripts.OnClick()
+ local preview=E.lastMovable
+ assert(preview.h==32 and preview.w==134 and preview.mouse)
+ page.iconSize.scripts.OnValueChanged(nil,48)
+ assert(preview.h==48 and preview.w==198)
+ preview.scripts.OnDragStart(preview);preview.scripts.OnDragStop(preview)
+ page.scripts.OnHide(page)
+ assert(not preview.mouse and not preview:IsShown())
+ A.BuffAlert.ShowMissing({{icon=1},{icon=2}})
+ assert(preview.w==98 and preview.point[4]==480 and preview.point[5]==-270)
+ page.resetIcons.scripts.OnClick()
+ assert(preview.w==66 and preview.point[4]==0 and preview.point[5]==0)
+ A.BuffAlert.Hide()
+ local row={value=frame('FontString'),bar=frame('StatusBar')}
+ E.UnitPower=function() return 4500 end;E.UnitPowerMax=function() return 6000 end
+ assert(A.Monitor.PaintMana(row,{unit='raid2'})==75 and row.value.txt=='75%' and row.bar.val==75)
+ local opaque={}
+ E.issecretvalue=function(x)return x==opaque end
+ E.UnitPower=function()return opaque end;E.CurveConstants={ScaleTo100={}}
+ E.UnitPowerPercent=function(u,t,raw,curve)
+    assert(u=='raid2' and t==0 and raw==false and curve==E.CurveConstants.ScaleTo100);return 60
+ end
+ A.Monitor.PaintMana(row,{unit='raid2'});assert(row.value.txt=='60%' and row.bar.val==60)
+ E.UnitPowerPercent=nil;A.Monitor.PaintMana(row,{unit='raid2'});assert(row.value.txt=='—')
+ A.Monitor.PaintMana(row,{dead=true});assert(row.value.txt=='Dead')
+ print('PASS: icon size, preview, move, lock, reset and public/restricted mana')
  U.Show('History');assert(U.historyGroupTotal==1 and U.historyEventTotal==18)
  U.ToggleHistoryGroup(rid);assert(U.historyTotal==19)
  U.historySearch:SetText('On-time attendance');U.RefreshHistory();assert(U.historyEventTotal==18)

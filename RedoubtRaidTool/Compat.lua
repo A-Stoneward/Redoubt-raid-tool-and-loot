@@ -129,7 +129,10 @@ function C.GPItem(value)
     local query=value:find('|Hitem:',1,true) and value or item
     local ok,name,link,quality,level,_,_,_,_,equip,_,_,classID,subclassID=pcall(get,query)
     if not ok or not C.Text(name) then return nil,'Item data se nacitaji; pockej nebo zadej GP rucne.' end
-    quality,level,equip,subclassID=readable(quality),readable(level),C.Text(equip),readable(subclassID)
+    -- Empty equip location is valid for a quest item. Never turn a missing
+    -- or restricted location into a free award while the cache is loading.
+    quality,level,equip,subclassID=readable(quality),readable(level),readable(equip),readable(subclassID)
+    if type(equip)~='string' then return nil,'Item slot unavailable. Wait for item data and try again.' end
     local detailed=(C_Item and C_Item.GetDetailedItemLevelInfo) or GetDetailedItemLevelInfo
     if detailed then
         local success,current=pcall(detailed,query);current=readable(current)

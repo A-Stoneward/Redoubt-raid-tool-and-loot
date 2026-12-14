@@ -1075,7 +1075,8 @@ function U.BuildPointSettings(parent,x,y,w,h)
     p.reference=field('Reference item level',1)
     p.referenceGP=field('GP at reference item level',2);afterFields(2,0)
     for i,q in ipairs(A.Rules.QualityGroups) do p.quality[q[1]]=field(q[2]..' multiplier',i) end
-    afterFields(#A.Rules.QualityGroups,0)
+    p.onyxiaGP=field('Head of Onyxia (GP)',#A.Rules.QualityGroups+1)
+    afterFields(#A.Rules.QualityGroups+1,0)
     label(p,'GP = round(reference GP x 1.03^(ilvl - reference ilvl) x slot x quality)',18,y,w-36,12,C.text);y=y+24
     for i,slot in ipairs(A.Rules.Slots) do p.gp[slot[1]]=field(slot[2],i) end
     afterFields(#A.Rules.Slots,8)
@@ -1091,6 +1092,7 @@ function U.BuildPointSettings(parent,x,y,w,h)
             local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=value(p.reference),wipeEP=value(p.wipe),bidSeconds=assert(value(p.bidSeconds),'Enter a bidding duration in seconds.')}
             rules.attendanceEP=assert(value(p.attendanceEP),'Enter attendance EP.')
             rules.referenceGP=assert(value(p.referenceGP),'Enter GP at reference item level.')
+            rules.onyxiaGP=assert(value(p.onyxiaGP),'Enter GP for Head of Onyxia.')
             assert(rules.wipeEP~=nil,'Wipe penalty: zaporne cele cislo od -10000 do -1.')
             for key,edit in pairs(p.ep) do rules.bossEP[key]=value(edit) end
             for key,edit in pairs(p.gp) do rules.gpFactors[key]=assert(value(edit),'Enter a valid GP factor: '..key) end
@@ -1128,6 +1130,7 @@ function U.RefreshPointSettings(force,defaults)
     p.wipe:SetText(tostring(rules.wipeEP or A.Rules.DefaultWipeEP))
     p.attendanceEP:SetText(tostring(rules.attendanceEP or A.Rules.DefaultAttendanceEP))
     p.referenceGP:SetText(tostring(rules.referenceGP or A.Rules.DefaultReferenceGP))
+    p.onyxiaGP:SetText(tostring(rules.onyxiaGP or A.Rules.DefaultOnyxiaGP))
     p.reference:SetText(tostring(rules.referenceIlvl));p.loading=false
     p.status:SetText(editable and 'Guild settings / saved changes sync to the guild' or 'Guild settings / read only for your guild rank')
 end
@@ -1220,7 +1223,9 @@ function U.RefreshLootView(p,offer)
     if winnerKey then status=status..'   /   Winner: '..charLabel(offer.w) end
     if picking and selected then
         status=status..'   /   Selected: '..charLabel(selected)..'   /   '..quote.cost..' GP'
-        if quote.cost==0 then status=status..' (quality x'..quote.qualityFactor..', slot x'..quote.slotFactor..')' end
+        if quote.rule=='unpriced' then status=status..' (no pricing rule)'
+        elseif quote.rule=='onyxia' then status=status..' (fixed)'
+        elseif quote.cost==0 then status=status..' (quality x'..quote.qualityFactor..', slot x'..quote.slotFactor..')' end
     end
     if offer.s=='bidding' and offer.price then status=status..'   /   '..offer.price end
     if confirmed and offer.gp~=nil then status=status..'   /   '..offer.gp..' GP' end
@@ -1362,7 +1367,12 @@ function U.BuildLoot(parent)
             if self.entry.state then GameTooltip:AddLine(self.entry.state,.85,.85,.85) end
             GameTooltip:AddLine(date('%d.%m.%Y %H:%M',self.entry.time)..(self.entry.delta and (' / '..fmt(self.entry.delta)..' GP') or ''),1,.82,.3)
             local price=self.entry.pricing
-            if price then
+            if price and price.rule=='onyxia' then
+                GameTooltip:AddLine('Head of Onyxia / fixed price: '..price.cost..' GP',.8,.8,.8)
+            elseif price and price.rule=='unpriced' then
+                GameTooltip:AddLine('No pricing rule / 0 GP',.8,.8,.8)
+            elseif price then
+                if price.rule=='tier1' then GameTooltip:AddLine('Tier 1 reward / '..price.slot,.8,.8,.8) end
                 GameTooltip:AddLine('Calculated GP / ilvl '..price.itemLevel..' / reference '..price.referenceIlvl..' / base '..(price.referenceGP or A.Rules.DefaultReferenceGP)..' GP',.8,.8,.8)
                 GameTooltip:AddLine('Slot x'..price.slotFactor..' / quality x'..price.qualityFactor,.8,.8,.8)
             end
@@ -1626,6 +1636,29 @@ function U.BuildConsumables(parent)
     local function syncToggle() toggle:SetChecked(A.BuffAlert.IsEnabled()) end
     toggle:SetScript('OnShow',syncToggle);syncToggle()
     toggle:SetScript('OnClick',function(self) A.BuffAlert.SetEnabled(self:GetChecked()) end)
+    local alerts=A.BuffAlert
+    local caption=label(p,'',958,49,194,14,C.muted)
+    local slider=CreateFrame('Slider',nil,p);p.iconSize=slider
+    slider:SetSize(154,16);slider:SetPoint('TOPLEFT',958,-82);slider:SetOrientation('HORIZONTAL')
+    fill(slider,C.bg);S.CreateInset(slider)
+    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(12,20)
+    thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.85,.72,.44,1)
+    slider:SetThumbTexture(thumb);slider:SetMinMaxValues(alerts.MinIconSize,alerts.MaxIconSize)
+    slider:SetValueStep(1);slider:SetObeyStepOnDrag(true)
+    local function refreshSize()
+        caption:SetText('Icon size: '..alerts.IconSize()..' px')
+    end
+    slider:SetValue(alerts.IconSize());refreshSize()
+    slider:SetScript('OnValueChanged',function(_,v) alerts.SetIconSize(v);refreshSize() end)
+    local hint=label(p,'Drag the preview to move',1130,49,224,14,C.gold,'helper');hint:Hide()
+    local function edit(on)
+        alerts.SetEditing(on);hint:SetShown(on)
+        p.moveIcons.caption:SetText(on and 'Lock icons' or 'Move icons')
+    end
+    p.moveIcons=button(p,'Move icons',1130,73,125,34,function() edit(not alerts.Editing()) end,false,14)
+    p.resetIcons=button(p,'Reset',1263,73,93,34,function()
+        alerts.ResetLayout();slider:SetValue(alerts.IconSize());refreshSize()
+    end,false,14)
     local treeIcons={
         [102]='Spell_Nature_StarFall',[103]='Ability_Druid_CatForm',[105]='Spell_Nature_HealingTouch',
         [253]='Ability_Hunter_BeastTaming',[254]='Ability_Marksmanship',[255]='Ability_Hunter_SwiftStrike',
@@ -1732,7 +1765,10 @@ function U.BuildConsumables(parent)
             drawGuide(slot,section[3],w-30)
         end
     end
-    p:SetScript('OnHide',function()for _,m in ipairs(p.menus) do m:Hide() end end)
+    p:SetScript('OnHide',function()
+        if alerts.Editing() then edit(false) end
+        for _,m in ipairs(p.menus) do m:Hide() end
+    end)
     refresh();return p
 end
 function U.BuildBuffCheck(parent)

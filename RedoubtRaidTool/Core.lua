@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.0'
+A.version='1.0.1'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -49,10 +49,11 @@ History groups expand in place; multiple raids can stay open. Search finds match
 Outside-raid changes are grouped between raid sessions. History has a scrollbar and alternating rows.
 Raid Monitor closes only with /rr rm or its Raid Control button; Escape leaves it open.
 Raid Monitor: drag either heading to move; drag the bottom-left corner to scale; /rr rm works with the main window closed.
-It shows healer mana and every druid's Rebirth. Only raiders assigned the HEALER role are included in mana monitoring.
+It shows healer mana as a percentage and every druid's Rebirth. Only raiders assigned the HEALER role are included in mana monitoring.
 Remote Rebirth status needs Redoubt Raid Tool 0.3.35+ on each druid. Unknown is never assumed Ready.
 Click a boss in Boss Progress to open the Boss Kill assessment; the Raid Control button is now Raid Monitor.
 Drag the bottom-right corner to resize. Click the minimap icon to open / close.
+Consumes: use Icon size and Move icons to drag the missing-buff strip, then Lock icons. These preferences are local.
 Command bar: Enter or Run executes; arrow opens recent commands.
 Use /rr, /redoubt, /redoubtraid, or enter the command without a prefix.
 
@@ -67,6 +68,8 @@ Special assignments: +1 / +2 / +3 EP. Checked categories stack, once per Main pe
 Settings: edit each Boss Kill EP value and item-slot GP factor, then Save settings.
 GP = round(reference GP x 1.03^(item level - reference item level) x slot factor x quality factor).
 Reference item level and reference GP both default to 100. Edit them independently in Settings. Poor through rare cost 0, epic x1, legendary x3.
+T1 tokens use the epic reward's slot and item level. Head of Onyxia has a fixed price (default 30 GP in Settings).
+Other items without a pricing rule can be bid on for 0 GP. A confirmed win still appears in Award History.
 Award History shows each recorded drop and its outcome. After bidding closes, confirm the winner or record Disenchant / Guild Bank for an item without bidders.
 Settings affect new awards only. They are saved per profile and included in Export / Import.
 /rr Main wiped: configurable in EP values (default -10 EP), with reason "wipnul celý raid". EP minimum remains 0.

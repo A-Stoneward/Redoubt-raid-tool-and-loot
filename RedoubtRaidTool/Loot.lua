@@ -298,7 +298,10 @@ function L.ResolveBids(s)
             local guid=type(g)=='string' and g or nil
             local row=C.MatchMember(n,roster,guid) or (not guid and C.ChatMember(n,roster))
             local c=row and L.Candidate(A.Data(),row.name,roster,guild,guid)
-            if priced(s,c) then
+            if c and C.ValidClass(c.class) and not priced(s,c) then
+                -- A confirmed, ineligible class will never resolve to a valid bid.
+                s.waitingBids[n]=nil;changed=true
+            elseif priced(s,c) then
                 s.waitingBids[n]=nil
                 for other in pairs(s.bids) do if other~=c.character and A.Data().characters[other]==c.main then s.bids[other]=nil end end
                 s.bids[c.character]=true;changed=true
@@ -347,7 +350,9 @@ function L.Bid(message,sender,guid)
     forget(s,sender,c and c.main,guid)
     if who~=sender then forget(s,who,c and c.main,guid) end
     if message=='+' then
-        if priced(s,c) then s.bids[c.character]=true else remember(s,who,guid) end
+        if priced(s,c) then s.bids[c.character]=true
+        elseif c and C.ValidClass(c.class) then A.Print('No GP price for '..C.CharacterLabel(who).."'s class.")
+        else remember(s,who,guid) end
     end
     L.ResolveBids(s)
     s.bidSnapshot=L.BidRows(s)

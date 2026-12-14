@@ -139,7 +139,7 @@ function B.Validate(bundle,allowPendingStart,step)
             assert(e.currency=='ep' or e.currency=='gp','Invalid points currency.');num(e.delta,-100000000,100000000);str(e.reason)
             if e.kind=='loot' then
                 assert(type(e.item)=='string' and e.item:match('^item:%d+$') and e.currency=='gp' and e.delta>=0,'Invalid loot history.')
-                if e.pricing then A.Rules.ValidateQuote(e.pricing,e.delta) end
+                if e.pricing then A.Rules.ValidateQuote(e.pricing,e.delta,e.item) end
             end
         elseif e.kind=='decay' then
             assert(e.rate==.2 and e.minimumGP==50,'Invalid decay rule.');integer(e.playerCount,1);str(e.label);str(e.reason)
@@ -269,18 +269,18 @@ function B.Validate(bundle,allowPendingStart,step)
                 tab(s.prices);assert(next(s.prices),'Empty announced prices.')
                 for class,q in pairs(s.prices) do
                     assert(class=='ALL' or (not s.prices.ALL and A.Compat.ValidClass(class)),'Invalid price class.')
-                    tab(q);A.Rules.ValidateQuote(q,q.cost)
+                    tab(q);A.Rules.ValidateQuote(q,q.cost,s.item,class)
                 end
             end
             optional(s.error,function(v) assert(type(v)=='string' and #v<=4096,'Invalid loot error.') end)
             if s.choice then
                 local c=tab(s.choice);str(c.character);str(c.main)
                 assert(s.status=='pending' and not s.eventID and not s.winner and d.characters[c.character] and d.players[c.main],'Invalid proposed recipient.')
-                tab(c.quote);A.Rules.ValidateQuote(c.quote,c.quote.cost)
+                tab(c.quote);A.Rules.ValidateQuote(c.quote,c.quote.cost,s.item)
             end
             if s.winner then
                 str(s.winner);str(s.main);assert(d.characters[s.winner] and d.players[s.main],'Invalid loot winner Main.')
-                num(s.gp,0,100000000);A.Rules.ValidateQuote(s.quote,s.gp)
+                num(s.gp,0,100000000);A.Rules.ValidateQuote(s.quote,s.gp,s.item)
             end
             if (s.status=='pending' and not s.choice) or s.status=='delivered' or s.status=='awarded' or s.status=='undone' then assert(s.winner,'Loot winner missing.') end
             optional(s.deliveredAt,num)

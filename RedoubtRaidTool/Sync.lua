@@ -682,10 +682,11 @@ function S.Flush()
         for _,e in ipairs(op.events or {}) do if not J.ManualEvent(e) then manuals=false;break end end
         local boss=op.events and op.events[1] and op.events[1].kind=='boss' and J.BossBatch(op.events)
         local attendance=op.events and J.AttendanceBatch(op.events)
-        if manuals or boss or attendance then
+        local progress=op.events and op.events[1] and op.events[1].progress and J.ProgressBatch(op.events)
+        if manuals or boss or attendance or progress then
             local meta={};for k,v in pairs(op) do if k~='events' then meta[k]=v end end
             if next(meta) then emit(meta) end
-            if boss or attendance then emit({events=op.events}) else for _,e in ipairs(op.events) do emit({events={e}}) end end
+            if boss or attendance or progress then emit({events=op.events}) else for _,e in ipairs(op.events) do emit({events={e}}) end end
         else emit(op) end
         S.d.journalOrder=1;J.AcceptDelta(S.meta,edits,op);J.Advance(S.canonical,S.d,op,edits)
     end

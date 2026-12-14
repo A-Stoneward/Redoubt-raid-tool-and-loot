@@ -165,13 +165,18 @@ function N.PaintMana(row,member)
     local ok,current=pcall(UnitPower,member.unit,0);local okMax,maximum=pcall(UnitPowerMax,member.unit,0)
     if not ok or not okMax then row.value:SetText('Unknown');return end
     if issecretvalue and (issecretvalue(current) or issecretvalue(maximum)) then
-        -- Display-only sinks may consume secrets. Do not inspect, calculate,
-        -- save or broadcast these values, nor read them back from the widget.
-        local displayed=pcall(function()
-            row.bar:SetMinMaxValues(0,maximum);row.bar:SetValue(current)
-            row.value:SetFormattedText('%d / %d',current,maximum)
-        end)
-        if not displayed then row.bar:SetMinMaxValues(0,100);row.bar:SetValue(0);row.value:SetText('Unknown') end
+        -- Let the game scale restricted mana. Only pass the result to display
+        -- widgets, never include it in the Lua aggregate or a saved variable.
+        if UnitPowerPercent and CurveConstants and CurveConstants.ScaleTo100 then
+            local okPct,pct=pcall(UnitPowerPercent,member.unit,0,false,CurveConstants.ScaleTo100)
+            if okPct and (issecretvalue(pct) or type(pct)=='number') then
+                if pcall(row.value.SetFormattedText,row.value,'%.0f%%',pct) then
+                    if pcall(row.bar.SetValue,row.bar,pct) then return end
+                end
+            end
+        end
+        row.value:SetText('—')
+        pcall(function() row.bar:SetMinMaxValues(0,maximum);row.bar:SetValue(current) end)
     elseif type(current)=='number' and type(maximum)=='number' and maximum>0 then
         local percent=math.max(0,math.min(100,current/maximum*100));row.bar:SetValue(percent);row.value:SetText(string.format('%.0f%%',percent));return percent
     else row.value:SetText('Unknown') end
