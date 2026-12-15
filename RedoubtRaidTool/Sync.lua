@@ -319,7 +319,7 @@ local function localBidsFor(d,verified)
 end
 local function keepLocalBids(d,localBids)
     for id,old in pairs(localBids) do local s=d.lootSessions[id]
-        s.bids=old.bids;s.bidSnapshot=old.bidSnapshot;s.waitingBids=old.waitingBids
+        s.bids=old.bids;s.bidSnapshot=old.bidSnapshot;s.waitingBids=old.waitingBids;s.osBids=old.osBids
     end
 end
 local function adopt(d,verified)
@@ -829,7 +829,7 @@ local function applyBids(ready)
     for id,s in pairs(updates) do
         base.lootSessions[id]=s;S.meta.loot[id]=s
         local live=db.lootSessions[id]
-        live.bids=M.Copy(s.bids);live.waitingBids=M.Copy(s.waitingBids);live.bidSnapshot=M.Copy(s.bidSnapshot)
+        live.bids=M.Copy(s.bids);live.osBids=M.Copy(s.osBids);live.waitingBids=M.Copy(s.waitingBids);live.bidSnapshot=M.Copy(s.bidSnapshot)
     end
     for _,env in ipairs(ready) do put(env);H.Applied(env);S.staged[env.id]=nil end
     if A.UI and A.UI.RefreshLootTab then A.UI.RefreshLootTab() end

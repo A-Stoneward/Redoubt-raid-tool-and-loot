@@ -1080,8 +1080,8 @@ function U.BuildPointSettings(parent,x,y,w,h)
     label(p,'GP = round(reference GP x 1.03^(ilvl - reference ilvl) x slot x quality)',18,y,w-36,12,C.text);y=y+24
     for i,slot in ipairs(A.Rules.Slots) do p.gp[slot[1]]=field(slot[2],i) end
     afterFields(#A.Rules.Slots,8)
-    p.bidSeconds=field('Loot bidding (seconds)',1)
-    label(p,'5-300 seconds / next item',right,y+3,colWidth,12,C.muted)
+    p.bidSeconds=field('Loot bidding (5-300 sec)',1)
+    p.osFactor=field('OS factor (0-1)',2)
     p.status=label(p,'',18,h-72,colWidth,12,C.muted)
     label(p,'Changes apply to future loot sessions and awards.',right,h-72,colWidth,11,C.muted)
     p.save=button(p,'Save settings',w-184,h-44,166,30,function()
@@ -1092,6 +1092,7 @@ function U.BuildPointSettings(parent,x,y,w,h)
             local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=value(p.reference),wipeEP=value(p.wipe),bidSeconds=assert(value(p.bidSeconds),'Enter a bidding duration in seconds.')}
             rules.attendanceEP=assert(value(p.attendanceEP),'Enter attendance EP.')
             rules.referenceGP=assert(value(p.referenceGP),'Enter GP at reference item level.')
+            rules.osFactor=assert(value(p.osFactor),'Enter an OS factor from 0 to 1.')
             rules.onyxiaGP=assert(value(p.onyxiaGP),'Enter GP for Head of Onyxia.')
             assert(rules.wipeEP~=nil,'Wipe penalty: zaporne cele cislo od -10000 do -1.')
             for key,edit in pairs(p.ep) do rules.bossEP[key]=value(edit) end
@@ -1130,6 +1131,7 @@ function U.RefreshPointSettings(force,defaults)
     p.wipe:SetText(tostring(rules.wipeEP or A.Rules.DefaultWipeEP))
     p.attendanceEP:SetText(tostring(rules.attendanceEP or A.Rules.DefaultAttendanceEP))
     p.referenceGP:SetText(tostring(rules.referenceGP or A.Rules.DefaultReferenceGP))
+    p.osFactor:SetText(tostring(A.Rules.OSFactor(rules)))
     p.onyxiaGP:SetText(tostring(rules.onyxiaGP or A.Rules.DefaultOnyxiaGP))
     p.reference:SetText(tostring(rules.referenceIlvl));p.loading=false
     p.status:SetText(editable and 'Guild settings / saved changes sync to the guild' or 'Guild settings / read only for your guild rank')
@@ -1151,8 +1153,8 @@ local function buildCompetition(p,width,height)
     p.status=label(p,'',inset,itemY+54,width-2*inset,14,C.gold)
     local columns={}
     local left=0
-    for i,def in ipairs({{'Character',.34},{'Main',.28},{'Priority',.16},{'Rank',.22}}) do
-        local w=i==4 and tableWidth-left or math.floor(tableWidth*def[2])
+    for i,def in ipairs({{'Character',.25},{'Main',.22},{'Bid',.13},{'Priority',.13},{'Rank',.27}}) do
+        local w=i==5 and tableWidth-left or math.floor(tableWidth*def[2])
         columns[i]={def[1],left,w};left=left+w
     end
     local header=box(p,inset,tableY,tableWidth,28,C.bg);S.CreateRosterHeading(header)
@@ -1164,7 +1166,7 @@ local function buildCompetition(p,width,height)
         for j,c in ipairs(columns)do row.cells[j]=label(row,'',c[2]+8,1,c[3]-16,12,C.text,'helper')end
         row.winnerBadge=label(row,'|TInterface\\RaidFrame\\ReadyCheck-Ready:16:16|t Winner',tableWidth-badgeWidth,1,badgeWidth-8,13,{.48,.93,.52,1},'helper')
         row.winnerBadge:SetJustifyH('RIGHT');row.winnerBadge:Hide()
-        row.rankWidth=columns[4][3]-16
+        row.rankWidth=columns[5][3]-16
         row.pick=CreateFrame('Button',nil,row);row.pick:SetAllPoints(row)
         row.pick:SetScript('OnClick',function()
             if row.character then A.Safe(function() A.Loot.Assign(assert(p.manageSession()),row.character) end) end
@@ -1177,7 +1179,8 @@ local function buildCompetition(p,width,height)
     p.slider:SetScript('OnValueChanged',function(_,v)if not p.updating then p.offset=math.floor(v+.5);U.RefreshLootView(p,p.offer)end end)
     p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta)if not p.offer then return end;p.offset=math.max(0,(p.offset or 0)-delta*3);U.RefreshLootView(p,p.offer)end)
     p.count=label(p,'',inset,height-71,tableWidth-224,12,C.muted)
-    p.join=button(p,'+  Bid',rightEdge(196),height-54,196,34,function()A.Safe(function()A.Group.SendBid(p.offer)end)end,true,16)
+    p.join=button(p,'+  Main Spec',rightEdge(344),height-54,168,34,function()A.Safe(function()A.Group.SendBid(p.offer)end)end,true,15)
+    p.offspec=button(p,'OS  Offspec',rightEdge(168),height-54,168,34,function()A.Safe(function()A.Group.SendBid(p.offer,true)end)end,false,15)
     p.confirm=button(p,'Confirm',rightEdge(212),height-54,212,34,function()
         A.Safe(function()
             local session=not p.archive and A.Group.OwnSession(p.offer);assert(session,'This award is no longer pending.')
@@ -1223,12 +1226,15 @@ function U.RefreshLootView(p,offer)
     if winnerKey then status=status..'   /   Winner: '..charLabel(offer.w) end
     if picking and selected then
         status=status..'   /   Selected: '..charLabel(selected)..'   /   '..quote.cost..' GP'
-        if quote.rule=='unpriced' then status=status..' (no pricing rule)'
+        if quote.osFactor~=nil then status=status..' (OS)'
+        elseif quote.rule=='unpriced' then status=status..' (no pricing rule)'
         elseif quote.rule=='onyxia' then status=status..' (fixed)'
         elseif quote.cost==0 then status=status..' (quality x'..quote.qualityFactor..', slot x'..quote.slotFactor..')' end
     end
     if offer.s=='bidding' and offer.price then status=status..'   /   '..offer.price end
-    if confirmed and offer.gp~=nil then status=status..'   /   '..offer.gp..' GP' end
+    if confirmed and offer.gp~=nil then
+        status=status..'   /   '..offer.gp..' GP'..(offer.os and offer.os[offer.w] and ' (OS)' or '')
+    end
     p.status:SetText(status)
     local ranks={[7]='Guild Master',[6]='Officer',[5]='Carry',[4]='Core Raider',[3]='Raider',[2]='Member',[1]='Newbie',[0]='Alt'}
     -- Keep bid snapshots and their priority order intact. A manual recipient
@@ -1255,15 +1261,26 @@ function U.RefreshLootView(p,offer)
         local r=extra and index==1 and extra or bidAt(index-(extra and 1 or 0))
         row:SetShown(r~=nil)
         local won=index==winnerIndex
-        row.winnerBadge:SetShown(won);row.cells[4]:SetWidth(row.rankWidth-(won and row.winnerBadge:GetWidth()+8 or 0))
-        row.character=r and r[1];row.pick:SetShown(not not (r and picking))
+        row.winnerBadge:SetShown(won);row.cells[5]:SetWidth(row.rankWidth-(won and row.winnerBadge:GetWidth()+8 or 0))
+        row.character=r and r[1];row.pick:SetShown(not not (r and picking and r[4]~='waiting'))
         local selectedRow=picking and selected and row.character==selected
         row.bg:SetVertexColor(unpack(selectedRow and {.24,.20,.09,1} or i%2==0 and C.bg or C.row))
-        if r then local values={charLabel(r[1]),r[2],r[3] and fmt(r[3]) or '—',r[4]=='waiting' and 'Pending' or r[4]=='alt' and 'Alt' or ranks[r[5]] or '—'};for j,v in ipairs(values)do row.cells[j]:SetText(v)end end
+        if r then
+            local spec=r==extra and '—' or offer.os and offer.os[r[1]] and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
+            local rank=r[4]=='waiting' and 'Pending' or r[4]=='alt' and 'Alt' or ranks[r[5]] or '—'
+            local values={charLabel(r[1]),r[2],spec,r[3] and fmt(r[3]) or '—',rank}
+            for j,v in ipairs(values)do row.cells[j]:SetText(v)end
+        end
     end
-    p.count:SetText(bidCount..(picking and ' interested / click a row or choose Other raider' or ' interested players / sorted by loot priority'))
+    local osCount=0
+    for _,r in ipairs(offer.r) do if offer.os and offer.os[r[1]] then osCount=osCount+1 end end
+    local totals=(#offer.r-osCount)..' MS  /  '..osCount..' OS'
+    if #waiting>0 then totals=totals..'  /  '..#waiting..' pending' end
+    p.count:SetText(totals..(picking and '   •   Click a row or choose Other raider' or bidding and '   •   Type - to withdraw' or ''))
     p.updating=true;p.slider:SetMinMaxValues(0,maxOffset);p.slider:SetValue(p.offset);p.slider:EnableMouse(maxOffset>0);p.slider:SetAlpha(maxOffset>0 and 1 or .35);p.updating=false
     p.join:SetShown(bidding);enabled(p.join,bidding)
+    local allowOS=bidding and A.Group.SupportsOS(offer)
+    p.offspec:SetShown(not not allowOS);enabled(p.offspec,allowOS)
     local own=not p.archive and A.Group.OwnSession(offer)
     local afterBids=picking or own
     p.confirm:SetShown(not not afterBids);enabled(p.confirm,not not own)
@@ -1367,7 +1384,9 @@ function U.BuildLoot(parent)
             if self.entry.state then GameTooltip:AddLine(self.entry.state,.85,.85,.85) end
             GameTooltip:AddLine(date('%d.%m.%Y %H:%M',self.entry.time)..(self.entry.delta and (' / '..fmt(self.entry.delta)..' GP') or ''),1,.82,.3)
             local price=self.entry.pricing
-            if price and price.rule=='onyxia' then
+            if price and price.osFactor~=nil then
+                GameTooltip:AddLine('Offspec: '..price.msCost..' GP x '..price.osFactor..' = '..price.cost..' GP',.5,.75,1)
+            elseif price and price.rule=='onyxia' then
                 GameTooltip:AddLine('Head of Onyxia / fixed price: '..price.cost..' GP',.8,.8,.8)
             elseif price and price.rule=='unpriced' then
                 GameTooltip:AddLine('No pricing rule / 0 GP',.8,.8,.8)

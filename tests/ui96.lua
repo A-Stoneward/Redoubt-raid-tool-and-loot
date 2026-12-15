@@ -58,7 +58,7 @@ return function(A,rid)
     local f=edit:GetParent();bottom=math.max(bottom,-f.point[#f.point]+f.h)
  end
  assert(bottom < -p.status.point[#p.status.point],'settings overlap')
- assert(p.onyxiaGP:GetText()=='30')
+ assert(p.onyxiaGP:GetText()=='30' and p.osFactor:GetText()=='0.25')
  U.Show('Consumables')
  local page=U.pages.Consumables
  page.moveIcons.scripts.OnClick()
@@ -94,6 +94,17 @@ return function(A,rid)
  local function x(f)return assert(f.point[#f.point-1]) end
  assert(row.startLoot.caption:GetText()=='Start bidding' and row.bank.caption:GetText()=='Guild Bank' and row.disenchant.caption:GetText()=='Disenchant')
  assert(x(row.startLoot)+row.startLoot.w<=x(row.disenchant) and x(row.disenchant)+row.disenchant.w<=x(row.bank))
+ local card=U.lootTabPanel.card
+ local offer={id='test',r={{'Alpha','A',1,'main',2},{'Beta','B',5,'main',2}},os={Beta=true},
+    s='bidding',i='item:16868',w='',e=A.Compat.Now()+10,owner=A.Compat.Actor(),price='75 GP MS / 19 GP OS'}
+ A.Group.offers.test=offer
+ U.RefreshLootView(card,offer)
+ assert(card.join:IsShown() and card.offspec:IsShown() and x(card.join)+card.join.w<=x(card.offspec))
+ assert(card.rows[1].cells[3].txt:find('Main Spec') and card.rows[2].cells[3].txt:find('Offspec'))
+ assert(card.rows[2].cells[5].txt=='Member' and card.count.txt:find('1 MS  /  1 OS'))
+ offer.s='awarded';offer.w='Beta';offer.gp=19
+ U.RefreshLootView(card,offer)
+ assert(not card.offspec:IsShown() and card.rows[2].winnerBadge:IsShown() and card.status.txt:find('19 GP %(OS%)'))
  assert(A.ToolsUI.panels.audit and A.ToolsUI.panels.invite and U.lootSlider)
  print('PASS: original shell, 9 pages including Tools; earned attendance EP visible, no summary')
 end

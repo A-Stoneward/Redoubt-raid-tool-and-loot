@@ -51,7 +51,7 @@ local function make(i,source,saved)
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
  local oldClient=mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
-    or arg[1]=='release101' and previous and i==22
+    or (arg[1]=='release101' or arg[1]=='release102') and previous and i==22
  local dir=source or oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
  A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
@@ -184,8 +184,8 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
-if arg[1]=='release101' then
- assert(loadfile('tests/release101.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
+if arg[1]=='release101' or arg[1]=='release102' then
+ assert(loadfile('tests/'..arg[1]..'.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
  return
 end
 if arg[1]=='release98' then

@@ -132,12 +132,19 @@ function L.CanConfirm(s)
         and s.raid==A.Data().activeRaid and same(s.owner,C.Actor()) and L.IsML() and L.Sessions(A.Data())[s.id]==s and A.Access.CanEdit(A.Data())
 end
 local function warn(s,phase)
-    local text=L.WarningText(phase,s.link,A.Rules.PriceText(s.prices),s.winner,s.gp,s.endsAt-s.startedAt)
+    local text=L.WarningText(phase,s.link,A.Rules.PriceText(s.prices,s.osFactor),s.winner,s.gp,s.endsAt-s.startedAt)
     local relay=IsInRaid and IsInRaid() and not (public(call(UnitIsGroupLeader,'player')) or public(call(UnitIsGroupAssistant,'player')))
     if relay and A.Group and A.Group.registered then A.Group.RequestLootWarning(s,phase,text) else L.Announce(text) end
 end
 function L.WarningText(phase,link,price,winner,gp,duration)
-    if phase=='open' then return 'Loot: '..link..' / '..price..' — '..(duration or A.Rules.DefaultBidSeconds)..' seconds. Type + to bid.' end
+    if phase=='open' then
+        local hint=price:find(' GP OS',1,true) and 'Type + for MS, os for OS.' or 'Type + to bid.'
+        local tail=' / '..price..' — '..(duration or A.Rules.DefaultBidSeconds)..' seconds. '..hint
+        local msg='Loot: '..link..tail
+        if #msg>255 then msg='Loot: '..(link:match('%[(.-)%]') or 'Item')..tail end
+        if #msg>255 then msg='Loot: '..(C.Item(link) or 'Item')..tail end
+        return msg
+    end
     if phase=='close' then return 'Bidding closed: '..link end
     assert(phase=='win' and winner and gp,'Confirmed award required.')
     return 'Winner: '..C.CharacterLabel(winner)..' — '..link..' / '..gp..' GP'
@@ -159,6 +166,7 @@ function L.Start(link,bag,slot,drop)
     local started=now()
     local s={id=id,owner=C.Actor(),raid=d.activeRaid,item=item.item,link=item.link,guid=item.guid,startedAt=started,endsAt=started+A.Rules.BidSeconds(d),status='bidding',bids={}}
     s.prices=A.Rules.OfferPrices(d,info)
+    s.osFactor=A.Rules.OSFactor(A.Rules.Get(d))
     assert((IsInRaid and IsInRaid()) or (IsInGroup and IsInGroup()),'Join a party or raid first.')
     d.lootSessions=d.lootSessions or {};d.nextLootID=id+1;d.lootSessions[id]=s
     if A.Sync then A.Sync.TouchLoot(d,id) end
@@ -270,22 +278,45 @@ end
 local function priced(s,c)
     return c and C.ValidClass(c.class) and (not s.prices or s.prices.ALL or s.prices[c.class])
 end
-local function remember(s,name,guid)
+-- Keep the original boolean bid map and five-column rows for older readers.
+-- A sparse set records offspec for both confirmed and unresolved characters.
+local function markOS(s,name,on)
+    if on then
+        s.osBids=s.osBids or {};s.osBids[name]=true
+    elseif s.osBids then
+        s.osBids[name]=nil
+        if not next(s.osBids) then s.osBids=nil end
+    end
+end
+local function remember(s,name,guid,os)
+    markOS(s,name,os)
     s.waitingBids=s.waitingBids or {}
     s.waitingBids[name]=C.Text(guid) or true
 end
 local function forget(s,name,main,guid)
     local k=C.FullNameKey(name)
     for x,g in pairs(s.waitingBids or {}) do
-        if C.FullNameKey(x)==k or (guid and g==guid) then s.waitingBids[x]=nil end
+        if C.FullNameKey(x)==k or (guid and g==guid) then s.waitingBids[x]=nil;markOS(s,x,false) end
     end
     for x in pairs(s.bids) do
-        if C.FullNameKey(x)==k or (main and A.Data().characters[x]==main) then s.bids[x]=nil end
+        if C.FullNameKey(x)==k or (main and A.Data().characters[x]==main) then s.bids[x]=nil;markOS(s,x,false) end
     end
 end
 function L.WaitingNames(s)
     local list={};for n in pairs(s.waitingBids or {}) do list[#list+1]=n end
     table.sort(list);return list
+end
+local function byPriority(os,x,y,xRole,yRole,xRank,yRank,xPr,yPr)
+    if os and os[x]~=os[y] then return not os[x] end
+    if xRole~=yRole then return xRole=='main' end
+    if xRank~=yRank then return xRank>yRank end
+    if xPr~=yPr then return xPr>yPr end
+    return x:lower()<y:lower()
+end
+local function orderRows(s)
+    table.sort(s.finalBids,function(x,y)
+        return byPriority(s.osBids,x[1],y[1],x[4],y[4],x[5],y[5],x[3],y[3])
+    end)
 end
 -- Promote only after the current group, guild note, rank, class and announced price agree.
 -- An unresolved character is never a Main and never contributes a made-up priority.
@@ -298,12 +329,14 @@ function L.ResolveBids(s)
             local guid=type(g)=='string' and g or nil
             local row=C.MatchMember(n,roster,guid) or (not guid and C.ChatMember(n,roster))
             local c=row and L.Candidate(A.Data(),row.name,roster,guild,guid)
-            if c and C.ValidClass(c.class) and not priced(s,c) then
+            if (row and row.otherGuild) or (c and C.ValidClass(c.class) and not priced(s,c)) then
                 -- A confirmed, ineligible class will never resolve to a valid bid.
-                s.waitingBids[n]=nil;changed=true
+                s.waitingBids[n]=nil;markOS(s,n,false);changed=true
             elseif priced(s,c) then
-                s.waitingBids[n]=nil
-                for other in pairs(s.bids) do if other~=c.character and A.Data().characters[other]==c.main then s.bids[other]=nil end end
+                local os=s.osBids and s.osBids[n]
+                s.waitingBids[n]=nil;markOS(s,n,false)
+                forget(s,c.character,c.main,guid)
+                markOS(s,c.character,os)
                 s.bids[c.character]=true;changed=true
                 if s.finalBids then
                     for i=#s.finalBids,1,-1 do local r=s.finalBids[i];if r[2]==c.main or not s.bids[r[1]] then table.remove(s.finalBids,i) end end
@@ -313,6 +346,7 @@ function L.ResolveBids(s)
         end
     end
     if not next(s.waitingBids) then s.waitingBids=nil end
+    if changed and s.finalBids then orderRows(s) end
     return changed
 end
 function L.Ranked(s)
@@ -323,10 +357,7 @@ function L.Ranked(s)
         if priced(s,c) and not seen[c.main] then rows[#rows+1]=c;seen[c.main]=true end
     end
     table.sort(rows,function(a,b)
-        if a.role~=b.role then return a.role=='main' end
-        if a.rank~=b.rank then return a.rank>b.rank end
-        if a.pr~=b.pr then return a.pr>b.pr end
-        return a.character:lower()<b.character:lower()
+        return byPriority(s.osBids,a.character,b.character,a.role,b.role,a.rank,b.rank,a.pr,b.pr)
     end);return rows
 end
 -- Freeze the displayed priority before GP is charged, even after bidders leave the group.
@@ -337,27 +368,50 @@ function L.BidRows(s,ranked)
 end
 function L.Bid(message,sender,guid)
     message=C.Text(message);sender=C.Text(sender);if not message or not sender or not A.db then return end
-    message=message:match('^%s*(.-)%s*$');if message~='+' and message~='-' and message~='−' then return end
+    message=message:match('^%s*(.-)%s*$'):lower()
+    local os=message=='os'
+    if not os and message~='+' and message~='-' and message~='−' then return end
     local d=A.Data();local s=L.Active(d);if not s or now()>=s.endsAt then return end
+    if os and s.osFactor==nil then return end
     local offered=A.Group and A.Group.ActiveOffer();if offered and not same(offered.owner,C.Actor()) then return end
     if not A.Access.CanEdit(d) or not L.IsML() or d.activeRaid~=s.raid then return end
     L.SyncRoster(d)
     if #sender>200 or sender:find('[%c|]') then return end
     guid=C.Text(guid)
     local roster=L.Roster();local row=C.MatchMember(sender,roster,guid) or (not guid and C.ChatMember(sender,roster))
+    if row and row.otherGuild then return end
     local who=row and row.name or sender
     local c=row and L.Candidate(d,who,roster,nil,guid)
     forget(s,sender,c and c.main,guid)
     if who~=sender then forget(s,who,c and c.main,guid) end
-    if message=='+' then
-        if priced(s,c) then s.bids[c.character]=true
+    if message=='+' or os then
+        if priced(s,c) then s.bids[c.character]=true;markOS(s,c.character,os)
         elseif c and C.ValidClass(c.class) then A.Print('No GP price for '..C.CharacterLabel(who).."'s class.")
-        else remember(s,who,guid) end
+        else remember(s,who,guid,os) end
     end
     L.ResolveBids(s)
     s.bidSnapshot=L.BidRows(s)
     if A.Group then A.Group.Publish(s) end
     if A.UI and A.UI.lootTabShown then A.UI.RefreshLootTab() end
+end
+-- Check actual eligibility, not just row position: a player may have left
+-- the raid. An offline raider still in the roster remains eligible.
+local function selectedPrice(s,c,price)
+    if not (s.osBids and s.osBids[c.character]) then return price end
+    assert(s.bids[c.character] and s.osFactor~=nil,'Offspec bid not confirmed.')
+    local os=s.osBids
+    for name in pairs(s.waitingBids or {}) do
+        assert(os[name],'Waiting for a main spec bid to resolve.')
+    end
+    local roster,guild
+    for name in pairs(s.bids) do
+        if not os[name] then
+            if not roster then roster,guild=L.Roster(),guildRosterData() end
+            local other=L.Candidate(A.Data(),name,roster,guild)
+            assert(not priced(s,other),'Main spec bids have priority over offspec.')
+        end
+    end
+    return A.Rules.BidQuote(price,s.osFactor)
 end
 function L.Assign(s,character)
     local d=L.Require(s);assert(d.activeRaid==s.raid,'This raid has ended.');assert(L.IsML(),'Only the Master Looter can select the winner.')
@@ -369,6 +423,7 @@ function L.Assign(s,character)
     local quote
     if s.prices then quote=s.prices.ALL or s.prices[c.class];assert(quote,'No announced price for this class.')
     else local info,err=C.GPItem(s.link);assert(info,err);quote=A.Rules.Quote(d,info,c.class) end
+    quote=selectedPrice(s,c,quote)
     s.winner,s.main,s.quote,s.gp=nil,nil,nil,nil
     s.choice={character=c.character,main=c.main,guid=c.guid,quote=quote};s.status='pending';s.error=nil
     notify(s)
@@ -383,6 +438,7 @@ function L.Finish(s)
     for _,r in ipairs(s.bidSnapshot or {}) do
         if s.bids[r[1]] and not names[r[1]] then s.finalBids[#s.finalBids+1]=r end
     end
+    if #s.finalBids>#ranked then orderRows(s) end
     s.bidSnapshot=nil
     s.status='review'
     if ranked[1] and not next(s.waitingBids or {}) then
@@ -426,8 +482,13 @@ function L.Claim(id)
             if offer.sid==s.id and same(offer.owner,s.owner) and offer.s=='bidding' then
                 -- The previous ML publishes bids to the group before closing.
                 -- Revalidate every candidate locally. Displayed PR never authorizes GP.
-                if offer.r then s.bids={};for _,r in ipairs(offer.r) do if type(r[1])=='string' then s.bids[r[1]]=true end end end
-                for _,name in ipairs(offer.waiting or {}) do remember(s,name) end
+                if offer.r then
+                    s.bids={};s.waitingBids=nil;s.osBids=nil
+                    for _,r in ipairs(offer.r) do
+                        s.bids[r[1]]=true;markOS(s,r[1],s.osFactor and offer.os and offer.os[r[1]])
+                    end
+                end
+                for _,name in ipairs(offer.waiting or {}) do remember(s,name,nil,s.osFactor and offer.os and offer.os[name]) end
                 L.ResolveBids(s);s.bidSnapshot=L.BidRows(s);break
             end
         end
@@ -448,13 +509,13 @@ function L.Confirm(s)
     if s.eventID then return false end
     assert(L.CanConfirm(s),'Only the Master Looter responsible for this session may confirm its winner.')
     local winner,main,quote=L.Selection(s)
-    L.SyncRoster(d)
+    L.SyncRoster(d);L.ResolveBids(s)
     local guid=s.choice and s.choice.guid
     local roster=L.Roster();local guild=guildRosterData()
     local current,why=L.Candidate(d,winner,roster,guild,guid)
     assert(current and current.main==main and priced(s,current),why or 'Recipient or price changed; review the award.')
     local price=s.prices and (s.prices.ALL or s.prices[current.class])
-    assert(not price or (price.slot==quote.slot and price.cost==quote.cost),'Recipient price changed; select the winner again.')
+    assert(not price or A.Journal.Equal(selectedPrice(s,current,price),quote),'Recipient price changed; select the winner again.')
     local raider=matchOffline(winner,roster,guid)
     local member=C.MatchMember(winner,guild,(raider and raider.guid) or guid)
     if not member then

@@ -235,7 +235,7 @@ function G.Snapshot(d,s)
     end
     return {id=offerID(s),sid=s.id,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
         w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),gp=s.eventID and s.gp or nil,owner=s.owner,
-        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices)}
+        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.osFactor),os=s.osBids}
 end
 -- Combine the guild ledger with received bids not yet synchronized to it.
 -- Only index the archive again when its identity, sequence or active raid changes.
@@ -300,7 +300,7 @@ function G.SendCorpse(d,id,r,e)
 end
 local function fastOpenPacket(d,s)
     local k=raidScope(d,s.raid);if not k or k~=G.CurrentScope() then return end
-    local price=A.Rules.PriceText(s.prices);if not plain(price,180) then return end
+    local price=A.Rules.PriceText(s.prices,s.osFactor);if not plain(price,180) then return end
     return table.concat({'O7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),price,G.nonce},'|')
 end
 function G.FastOpen(d,s)
@@ -422,6 +422,15 @@ local function fastMessage(msg,sender)
     end
 end
 
+-- One flag per displayed row, including unresolved bids. The complete mask
+-- travels with every delta: a dropped bid update cannot swap MS and OS.
+local function specMask(os,rows,waiting)
+    if not os then return end
+    local bits={}
+    for _,r in ipairs(rows) do bits[#bits+1]=os[r[1]] and '1' or '0' end
+    for _,n in ipairs(waiting) do bits[#bits+1]=os[n] and '1' or '0' end
+    return table.concat(bits)
+end
 function G.Publish(s,replay)
     if s.directDrop then return end
     local d=A.Data();local k=raidScope(d,s.raid)
@@ -438,7 +447,8 @@ function G.Publish(s,replay)
     local token='loot-'..string.format('%.0f',s.id)..'-'..s.startedAt
     local rows=s.finalBids or (s.status=='bidding' and s.bidSnapshot) or (previous and s.status~='bidding' and previous.rows) or A.Loot.BidRows(s)
     local _,_,quality=C.ItemDetails(s.link or s.item)
-    local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices),given=s.deliveredAt~=nil}
+    local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices,s.osFactor),given=s.deliveredAt~=nil}
+    state.specs=specMask(s.osBids,rows,state.waiting)
     local sig=B.Encode(state)
     local full=replay or not previous or s.status~='bidding'
     if replay or not previous or previous.signature~=sig or (s.status=='bidding' and full) then
@@ -456,18 +466,23 @@ function G.Publish(s,replay)
         state.at=wire.at;state.v=wire.v
         G.published[s]={signature=sig,token=token,sent=G.clock,rows=rows,status=s.status,gp=s.gp,winner=s.winner,
             fullAt=full and G.clock or previous.fullAt,base=full and wire.v or previous.base,baseRows=full and rows or previous.baseRows}
+        state.os=A.Model.Copy(s.osBids)
         state.owner=C.Actor();state.id=key(state.owner)..':'..token;G.offers[state.id]=state
         if not previous and s.status=='bidding' then local best=G.ActiveOffer();openVisible(best or state) end
         refresh()
     end
 end
-function G.SendBid(o)
+function G.SupportsOS(o)
+    return o and o.price and o.price:find(' GP OS',1,true)~=nil
+end
+function G.SendBid(o,offspec)
     o=o or G.offers[G.current];local active=G.ActiveOffer()
     assert(o and active and o.id==active.id,'This loot competition has closed.')
     local channel=G.Channel();assert(channel,'Join the group first.')
     local send=(C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage;assert(send,'Group chat unavailable.')
-    local ok,result=pcall(send,'+',channel)
-    assert(ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0),'Unable to send + to group chat.')
+    assert(not offspec or G.SupportsOS(o),'Offspec bidding is unavailable for this session.')
+    local ok,result=pcall(send,offspec and 'os' or '+',channel)
+    assert(ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0),'Unable to send bid to group chat.')
 end
 local statuses={bidding=true,pending=true,review=true,cancelled=true,delivered=true,awarded=true,undone=true}
 -- Only one designated raid announcer forwards the owner's validated result.
@@ -636,6 +651,17 @@ function G.Accept(p,sender)
         if type(p.waiting)~='table' or #p.waiting>200 then return end
         for _,n in ipairs(p.waiting) do if not plain(n) or seen[n] then return end;seen[n]=true;waiting[#waiting+1]=n end
     end
+    local os
+    if p.specs~=nil then
+        if not G.SupportsOS(p) or type(p.specs)~='string' or #p.specs~=#rows+#waiting or p.specs:find('[^01]') then return end
+        os={}
+        for i=1,#p.specs do
+            if p.specs:sub(i,i)=='1' then
+                local n=i<=#rows and rows[i][1] or waiting[i-#rows]
+                os[n]=true
+            end
+        end
+    end
     local id=key(sender)..':'..p.id
     local current=G.CurrentScope()
     if p.scope~=current then
@@ -656,8 +682,8 @@ function G.Accept(p,sender)
     if old and old.s=='awarded' and (p.s=='bidding' or p.s=='review' or p.s=='pending') then
         -- A close snapshot may be overtaken by the compact result. Keep its
         -- validated bidder list for this exact session without reopening bidding.
-        if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and #rows>#old.r then
-            old.r=rows;refresh()
+        if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and #rows>=#old.r then
+            old.r=rows;old.os=os;old.waiting=waiting;refresh()
         end
         return
     end
@@ -672,7 +698,7 @@ function G.Accept(p,sender)
     local show=not old and p.s=='bidding' and p.e>now() and p.e<=horizon
     if not old and not show and (p.s=='bidding' or p.e>horizon) then return end
     if G.remoteRaid and G.remoteRaid.scope==current then G.remoteRaid.seen=now() end
-    G.offers[id]={id=id,scope=p.scope,owner=sender,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
+    G.offers[id]={id=id,scope=p.scope,owner=sender,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
     if p.s=='bidding' then
         G.offers[id].base=baseVersion or p.v;G.offers[id].baseRows=baseRows or rows
     end

@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.1'
+A.version='1.0.2'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -81,7 +81,9 @@ Decay applies once per shared account, including offline players. Fractional poi
 Existing rank priorities are retained, then Prio, then character name.
 Attendance EP is set in Settings (default 10), once per Main per raid. Only Guild Master, Officer and Officer Alt can change EP/GP.
 Loot sessions: Ctrl+Shift+Left Click a bag item. Settings controls bidding time (5-300 seconds; default 15). The ML counts down the last 5 seconds in group chat. The announcement includes the GP price.
-Raid / Active Loot Session shows competitions from this raid only. Type + or - in raid/party chat.
+Raid / Active Loot Session shows competitions from this raid only. Type + for main spec, os for offspec or - to withdraw.
+Main spec always outranks offspec. Changing your bid replaces the previous one. Offspec costs 25% by default (Settings: OS factor).
+The announced price is fixed at the start of bidding. Offspec GP is rounded to the nearest whole point.
 After End Raid, click an awarded item in Award History to see its session, bidders and winner.
 The timer announces bidding closed. The ML can select a bidder or another eligible raider. Confirm announces the winner and charges GP once.
 Cancel, Reassign and Undo GP are available to the session owner in the tab.

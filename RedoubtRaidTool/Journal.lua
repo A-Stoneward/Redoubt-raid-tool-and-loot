@@ -39,7 +39,7 @@ end
 J.Equal=equal
 -- Only bid fields may be patched. Financial and lifecycle transitions always
 -- carry the complete session; original v3 envelopes remain byte-for-byte valid.
-local bidFields={bids=true,waitingBids=true,bidSnapshot=true}
+local bidFields={bids=true,waitingBids=true,bidSnapshot=true,osBids=true}
 local function mapDiff(a,b)
     local changes={}
     for k,v in pairs(b or {}) do if not a or a[k]~=v then changes[k]=v end end
@@ -80,6 +80,7 @@ function J.BidDiff(a,b)
     for k in pairs(b) do if not bidFields[k] and a[k]==nil then return end end
     local p={guid=b.guid,raid=b.raid}
     p.b=mapDiff(a.bids,b.bids);p.w=mapDiff(a.waitingBids,b.waitingBids)
+    p.os=mapDiff(a.osBids,b.osBids)
     p.r=J.RowDiff(a.bidSnapshot,b.bidSnapshot)
     if (a.waitingBids==nil)~=(b.waitingBids==nil) then p.hasWaiting=b.waitingBids~=nil end
     if (a.bidSnapshot==nil)~=(b.bidSnapshot==nil) then p.hasRows=b.bidSnapshot~=nil end
@@ -95,6 +96,10 @@ function J.PatchBid(s,p,writer)
     assert(s and s.status=='bidding' and s.guid==p.guid and s.raid==p.raid and C.FullNameKey(s.owner)==writer,'Missing matching bid baseline.')
     local out={};for k,v in pairs(s) do out[k]=v end
     if p.b then out.bids=patchMap(s.bids,p.b) end
+    if p.os then
+        local os=patchMap(s.osBids,p.os)
+        out.osBids=next(os) and os or nil
+    end
     if p.w or p.hasWaiting~=nil then out.waitingBids=patchMap(s.waitingBids,p.w);if p.hasWaiting==false then out.waitingBids=nil end end
     if p.r then out.bidSnapshot=J.PatchRows(s.bidSnapshot,p.r) end
     if p.hasRows==false then out.bidSnapshot=nil elseif p.hasRows and not out.bidSnapshot then out.bidSnapshot={} end

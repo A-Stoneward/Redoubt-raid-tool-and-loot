@@ -75,6 +75,13 @@ local function optional(v,fn) if v~=nil then fn(v) end end
 local function boolean(v) assert(type(v)=='boolean','Invalid checkbox in backup.') end
 local function count(t) local n=0;for _ in pairs(t) do n=n+1 end;return n end
 function B.ValidateBidders(d,s)
+    if s.osFactor~=nil then A.Rules.OSFactor(s) end
+    if s.osBids then
+        assert(s.osFactor~=nil and s.prices,'Offspec bids require an announced price.')
+        for name,flag in pairs(tab(s.osBids)) do
+            assert(flag==true and (s.bids[name] or s.waitingBids and s.waitingBids[name]),'Invalid offspec bidder.')
+        end
+    end
     for character,bid in pairs(s.bids) do str(character);assert(d.characters[character] and bid==true,'Invalid loot bid.') end
     if s.waitingBids then
         for name,guid in pairs(tab(s.waitingBids)) do
@@ -91,6 +98,17 @@ function B.ValidateBidders(d,s)
             seen[r[1]]=true
         end
     end end
+end
+-- A frozen OS award must match an original class price, even after a
+-- character has left the guild or the guild has edited its GP settings.
+local function checkBidPrice(s,who,q)
+    local os=s.osBids and s.osBids[who]
+    if not os then assert(q.osFactor==nil,'Unexpected offspec discount.');return end
+    assert(s.bids[who] and q.osFactor==s.osFactor,'Offspec factor changed.')
+    for _,price in pairs(s.prices) do
+        if A.Journal.Equal(A.Rules.BidQuote(price,s.osFactor),q) then return end
+    end
+    error('Offspec GP does not match the announced price.')
 end
 function B.Validate(bundle,allowPendingStart,step)
     tab(bundle);assert(bundle.format=='RedoubtRaidTool','Unsupported backup format.')
@@ -277,16 +295,21 @@ function B.Validate(bundle,allowPendingStart,step)
                 local c=tab(s.choice);str(c.character);str(c.main)
                 assert(s.status=='pending' and not s.eventID and not s.winner and d.characters[c.character] and d.players[c.main],'Invalid proposed recipient.')
                 tab(c.quote);A.Rules.ValidateQuote(c.quote,c.quote.cost,s.item)
+                checkBidPrice(s,c.character,c.quote)
             end
             if s.winner then
                 str(s.winner);str(s.main);assert(d.characters[s.winner] and d.players[s.main],'Invalid loot winner Main.')
                 num(s.gp,0,100000000);A.Rules.ValidateQuote(s.quote,s.gp,s.item)
+                checkBidPrice(s,s.winner,s.quote)
             end
             if (s.status=='pending' and not s.choice) or s.status=='delivered' or s.status=='awarded' or s.status=='undone' then assert(s.winner,'Loot winner missing.') end
             optional(s.deliveredAt,num)
             if s.eventID then
                 local e=events[s.eventID]
                 assert(e and e.kind=='loot' and e.lootSession==id and e.main==s.main and e.character==s.winner and e.item==s.item and e.delta==s.gp and e.raid==s.raid,'Loot commit does not match its event.')
+                if s.quote.osFactor~=nil or (e.pricing and e.pricing.osFactor~=nil) then
+                    assert(A.Journal.Equal(e.pricing,s.quote),'Offspec receipt does not match its event.')
+                end
                 assert(s.status=='awarded' or s.status=='undone','Committed loot has invalid state.')
             elseif s.status=='awarded' or s.status=='undone' then error('Committed loot event missing.') end
             optional(s.undoEvent,function(eventID)

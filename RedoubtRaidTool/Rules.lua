@@ -6,6 +6,7 @@ R.DefaultWipeEP=-10
 R.DefaultAttendanceEP=10
 R.DefaultReferenceGP=100
 R.DefaultOnyxiaGP=30
+R.DefaultOSFactor=.25
 R.DefaultBidSeconds=15;R.MinBidSeconds=5;R.MaxBidSeconds=300
 R.Slots={
     {'twoHand','2H weapons',2.4},{'rangedHunter','Ranged / Hunter',2},
@@ -27,7 +28,7 @@ local function finite(value,min,max)
     return type(value)=='number' and value==value and value>=min and value<=max
 end
 function R.Defaults()
-    local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=100,referenceGP=R.DefaultReferenceGP,onyxiaGP=R.DefaultOnyxiaGP,attendanceEP=R.DefaultAttendanceEP,bidSeconds=R.DefaultBidSeconds,wipeEP=R.DefaultWipeEP}
+    local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=100,referenceGP=R.DefaultReferenceGP,onyxiaGP=R.DefaultOnyxiaGP,osFactor=R.DefaultOSFactor,attendanceEP=R.DefaultAttendanceEP,bidSeconds=R.DefaultBidSeconds,wipeEP=R.DefaultWipeEP}
     for key,value in pairs(R.DefaultBossEP) do rules.bossEP[key]=value end
     for _,slot in ipairs(R.Slots) do rules.gpFactors[slot[1]]=slot[3] end
     for k,v in pairs(defaultQuality) do rules.qualityFactors[k]=v end
@@ -52,12 +53,18 @@ local function onyxiaGP(value)
     assert(finite(value,0,100000000) and value%1==0,'Head of Onyxia: enter a whole number from 0 to 100000000.')
     return value
 end
+function R.OSFactor(rules)
+    if rules.osFactor==nil then return R.DefaultOSFactor end
+    assert(finite(rules.osFactor,0,1),'OS factor: enter a number from 0 to 1.')
+    return rules.osFactor
+end
 function R.Validate(rules)
     assert(type(rules)=='table' and type(rules.bossEP)=='table' and type(rules.gpFactors)=='table','Neplatne nastaveni EP / GP.')
     assert(finite(rules.referenceIlvl,1,1000) and rules.referenceIlvl%1==0,'Reference item level: cele cislo 1-1000.')
     assert(rules.attendanceEP==nil or R.ValidAttendanceEP(rules.attendanceEP),'Attendance EP: enter a whole number from 0 to 10000.')
     referenceGP(rules.referenceGP)
     onyxiaGP(rules.onyxiaGP)
+    R.OSFactor(rules)
     local seconds=rules.bidSeconds
     assert(seconds==nil or (finite(seconds,R.MinBidSeconds,R.MaxBidSeconds) and seconds%1==0),'Bidding duration: enter 5-300 whole seconds.')
     local wipe=rules.wipeEP
@@ -89,6 +96,7 @@ function R.Save(database,rules)
     result.attendanceEP=rules.attendanceEP or R.DefaultAttendanceEP
     result.referenceGP=referenceGP(rules.referenceGP)
     result.onyxiaGP=onyxiaGP(rules.onyxiaGP)
+    result.osFactor=R.OSFactor(rules)
     for _,key in ipairs(R.BossFlags) do result.bossEP[key]=rules.bossEP[key] end
     for _,slot in ipairs(R.Slots) do result.gpFactors[slot[1]]=R.SlotFactor(rules,slot[1]) end
     for k,v in pairs(rules.qualityFactors or defaultQuality) do if defaultQuality[k] then result.qualityFactors[k]=v end end
@@ -175,8 +183,25 @@ function R.Quote(database,info,class)
     return {mode='formula',rule=classes and 'tier1' or nil,itemLevel=level,referenceIlvl=rules.referenceIlvl,referenceGP=baseGP,slot=slot,slotFactor=factor,
         quality=quality,qualityFactor=qualityFactor,cost=cost}
 end
+local function osCost(cost,factor)
+    return math.floor(cost*factor+.5)
+end
+-- Keep the announced class quote immutable. Encode the final charge as a
+-- fixed formula so 1.0.0/1.0.1 readers can validate and replay an OS win too.
+function R.BidQuote(q,factor)
+    if factor==nil then return q end
+    local cost=osCost(q.cost,factor)
+    local f=q.slot=='none' and 0 or 1
+    return {mode='formula',slot=q.slot,quality=q.quality,itemLevel=q.itemLevel,referenceIlvl=q.itemLevel,
+        slotFactor=f,qualityFactor=f,referenceGP=cost,cost=cost,msCost=q.cost,osFactor=factor}
+end
 function R.ValidateQuote(quote,cost,item,class)
     assert(type(quote)=='table' and quote.mode=='formula','Neplatny vypocet GP v historii.')
+    if quote.osFactor~=nil then
+        local factor=R.OSFactor(quote)
+        assert(not class and not quote.rule and finite(quote.msCost,0,100000000) and quote.msCost%1==0
+            and cost==osCost(quote.msCost,factor) and quote.referenceGP==cost,'Invalid offspec price.')
+    else assert(quote.msCost==nil,'Missing offspec factor.') end
     if quote.rule=='onyxia' then
         assert(onyxia(item) and quote.slot=='head' and quote.quality==4 and quote.qualityFactor==1 and quote.slotFactor==1
             and quote.itemLevel==60 and quote.referenceIlvl==60 and quote.referenceGP==cost,'Invalid Head of Onyxia price.')
@@ -215,9 +240,16 @@ function R.OfferPrices(db,info)
     assert(first,'No GP price for this item type. Check GP settings or record it manually.')
     return same and {ALL=first} or quotes
 end
-function R.PriceText(quotes)
+function R.PriceText(quotes,factor)
     if not quotes then return end
-    if quotes.ALL then return quotes.ALL.cost..' GP' end
+    local function price(gp)
+        if factor==nil then return gp..' GP' end
+        return gp..' GP MS / '..osCost(gp,factor)..' GP OS'
+    end
+    if quotes.ALL then return price(quotes.ALL.cost) end
+    if quotes.HUNTER and quotes.HUNTER.slot=='rangedHunter' and quotes.WARRIOR then
+        return 'Hunter: '..price(quotes.HUNTER.cost)..'; Others: '..price(quotes.WARRIOR.cost)
+    end
     local groups,order={},{}
     for _,c in ipairs(A.Compat.Classes) do
         local q=quotes[c]
@@ -226,7 +258,7 @@ function R.PriceText(quotes)
             table.insert(groups[q.cost],c:sub(1,1)..c:sub(2):lower())
         end
     end
-    local parts={};for _,gp in ipairs(order) do parts[#parts+1]=table.concat(groups[gp],'/')..': '..gp..' GP' end
-    if #order==1 then return order[1]..' GP' end
+    local parts={};for _,gp in ipairs(order) do parts[#parts+1]=table.concat(groups[gp],'/')..': '..price(gp) end
+    if #order==1 then return price(order[1]) end
     return table.concat(parts,'; ')
 end
