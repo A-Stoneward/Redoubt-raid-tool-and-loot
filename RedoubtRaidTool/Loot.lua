@@ -799,6 +799,7 @@ function L.TradeResult(...)
 end
 function L.Init()
     if L.frame then return end
+    A.ItemPrice.Init()
     local f=CreateFrame('Frame');L.frame=f
     for _,event in ipairs({'CHAT_MSG_RAID','CHAT_MSG_RAID_LEADER','CHAT_MSG_PARTY','CHAT_MSG_PARTY_LEADER','TRADE_SHOW','TRADE_PLAYER_ITEM_CHANGED','TRADE_TARGET_ITEM_CHANGED','TRADE_ACCEPT_UPDATE','TRADE_CLOSED','TRADE_REQUEST_CANCEL','UI_INFO_MESSAGE','BAG_UPDATE_DELAYED'}) do pcall(f.RegisterEvent,f,event) end
     f:SetScript('OnEvent',function(_,event,...)
@@ -840,7 +841,7 @@ function L.Init()
         if GameTooltip and GameTooltip.SetBagItem then hooksecurefunc(GameTooltip,'SetBagItem',function(tooltip,bag,slot)
             if not A.db then return end
             local item=L.BagItem(bag,slot);if not item or not item.guid then return end
-            for _,s in ipairs(L.List(A.Data())) do if s.guid==item.guid and awaitingTrade(s) then tooltip:AddLine('Redoubt: '..C.CharacterLabel(s.winner)..' / '..s.gp..' GP / pending trade',.9,.75,.4);tooltip:Show();break end end
+            for _,s in ipairs(L.List(A.Data())) do if s.guid==item.guid and awaitingTrade(s) then A.ItemPrice.Pending(tooltip,s);break end end
         end) end
     end
 end

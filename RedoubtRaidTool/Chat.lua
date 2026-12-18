@@ -9,7 +9,7 @@ local function once(db,id,msg)
     -- Group and journal delivery can be minutes apart. Keep the receipt until logout.
     t[id]=true;A.Print(msg)
 end
-local function author(d,e)return e.actorMain or A.Model.AuthorMain(d,e.actor) or C.CharacterLabel(e.actor) end
+local function author(d,e)return A.Model.DisplayMain(d,e.actorMain or A.Model.AuthorMain(d,e.actor)) or C.CharacterLabel(e.actor) end
 local function dropKey(id,v)return 'drop:'..string.format('%.0f',id)..':'..v.sourceGUID..':'..v.item end
 function H.Drop(d,id,v)
     if not v.mlCapture or not v.sourceGUID or not A.Drops.Eligible(v.quality) then return end
@@ -92,7 +92,7 @@ function H.Applied(d,transactions,first)
     end
 end
 function H.PointLine(d,e)
-    return ('%s / %s / %s %s%.2f / %s'):format(author(d,e),e.main,e.currency:upper(),
+    return ('%s / %s / %s %s%.2f / %s'):format(author(d,e),A.Model.DisplayMain(d,e.main),e.currency:upper(),
         (e.undoLoot or e.delta<0) and '-' or '+',math.abs(e.delta),e.reason)
 end
 function H.Manual(d,e)

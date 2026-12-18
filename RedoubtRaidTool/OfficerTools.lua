@@ -42,7 +42,7 @@ function O.LPad(s,w)
     return string.rep(' ',w-#s)..s
 end
 function O.MainName(d,key)
-    local p=key and d.players[key];return p and (p.name or key) or key or '?'
+    return A.Model.DisplayMain(d,key) or '?'
 end
 function O.After(seconds,fn)
     if C_Timer and C_Timer.After then C_Timer.After(seconds,fn) else fn() end

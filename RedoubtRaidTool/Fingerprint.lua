@@ -70,7 +70,11 @@ local function task(p)
         local rows={};for _,key in ipairs(sorted(p.cache.blocks)) do rows[#rows+1]=key..p.cache.blocks[key] end
         local root=X.Hash(B.Encode({'Redoubt content history',2,p.g.scope,p.g.season,p.n,table.concat(rows)}))
         p.cache.n=p.n;p.cache.root=root;p.root=root
-        if p.audit then A.Print('Local history check complete: '..p.n..' records; '..(next(p.bad) and 'damaged records found.' or 'all verified.'));p.audit=nil end
+        if p.audit then
+            if not next(p.bad) then p.g.needsProjection=true;A.Sync.rebuildAt=0 end
+            A.Print('Local history check complete: '..p.n..' records; '..(next(p.bad) and 'damaged records found.' or 'all verified.'))
+            p.audit=nil
+        end
     end
 end
 function P.Work()
@@ -103,7 +107,7 @@ function P.Audit()
     local p=P.p;if p.audit then return end
     -- Do not lose the old verified receipt for unrelated rows in a normal sync.
     -- An explicit audit intentionally discards it and checks actual stored bodies.
-    p.g.historyFingerprint=nil;P.Attach(p.g,true);P.p.audit=true
+    p.g.startup=nil;p.g.historyFingerprint=nil;P.Attach(p.g,true);P.p.audit=true
     A.FullHistory.epoch=A.FullHistory.epoch+1
     A.Print('Checking local history in the background.')
 end

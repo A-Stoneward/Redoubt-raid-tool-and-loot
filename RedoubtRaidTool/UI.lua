@@ -924,7 +924,7 @@ function U.RefreshAttendance()
             S.CreateRosterRow(row,{{'',0,270},{'',270,184},{'',454,76}});p.rows[i]=row
         end
         row:ClearAllPoints();row:SetPoint('TOPLEFT',math.floor((i-1)/20)*546,-((i-1)%20)*rh);row:SetHeight(rh);row.checkbox:SetHeight(rh)
-        row.character=member.character;row.name:SetText(charLabel(member.character));row.main:SetText(member.pug and 'PUG' or main or 'No Main')
+        row.character=member.character;row.name:SetText(charLabel(member.character));row.main:SetText(member.pug and 'PUG' or A.Model.DisplayMain(A.Data(),main) or 'No Main')
         row.name:SetTextColor(A.Compat.ClassColor(member.class or d.classes[member.character]));row:Show()
         row.checkbox.check:SetShown(p.draft[member.character]);enabled(row.checkbox,not done)
     end
@@ -1148,7 +1148,7 @@ local function buildCompetition(p,width,height)
     p.icon=p:CreateTexture(nil,'ARTWORK');p.icon:SetSize(42,42);p.icon:SetPoint('TOPLEFT',inset,-itemY)
     p.item=label(p,'',76,itemY+2,width-96,18,C.gold);p.owner=label(p,'',76,itemY+27,width-96,12,C.muted)
     local itemHover=CreateFrame('Frame',nil,p);itemHover:SetSize(width-2*inset,50);itemHover:SetPoint('TOPLEFT',inset,4-itemY);itemHover:EnableMouse(true)
-    itemHover:SetScript('OnEnter',function(self)if p.offer then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(p.offer.i);GameTooltip:Show()end end)
+    itemHover:SetScript('OnEnter',function(self)if p.offer then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');A.ItemPrice.Hyperlink(GameTooltip,p.offer.i,p.offer);GameTooltip:Show()end end)
     itemHover:SetScript('OnLeave',function()GameTooltip:Hide()end)
     p.status=label(p,'',inset,itemY+54,width-2*inset,14,C.gold)
     local columns={}
@@ -1268,7 +1268,7 @@ function U.RefreshLootView(p,offer)
         if r then
             local spec=r==extra and '—' or offer.os and offer.os[r[1]] and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
             local rank=r[4]=='waiting' and 'Pending' or r[4]=='alt' and 'Alt' or ranks[r[5]] or '—'
-            local values={charLabel(r[1]),r[2],spec,r[3] and fmt(r[3]) or '—',rank}
+            local values={charLabel(r[1]),A.Model.DisplayMain(A.Data(),r[2]),spec,r[3] and fmt(r[3]) or '—',rank}
             for j,v in ipairs(values)do row.cells[j]:SetText(v)end
         end
     end
@@ -1378,9 +1378,9 @@ function U.BuildLoot(parent)
         row:SetScript('OnEnter',function(self)
             if not self.entry then return end
             GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
-            if GameTooltip.SetHyperlink then GameTooltip:SetHyperlink(self.itemLink) else GameTooltip:SetText(self.itemName) end
+            if GameTooltip.SetHyperlink then A.ItemPrice.Hyperlink(GameTooltip,self.itemLink) else GameTooltip:SetText(self.itemName) end
             if self.entry.raidName then GameTooltip:AddLine(self.entry.raidName..(self.entry.source and (' / '..self.entry.source) or ''),1,.82,.3) end
-            if self.entry.character then GameTooltip:AddLine(charLabel(self.entry.character)..(self.entry.main and (' / '..self.entry.main) or ''),1,1,1) end
+            if self.entry.character then GameTooltip:AddLine(charLabel(self.entry.character)..(self.entry.main and (' / '..A.Model.DisplayMain(A.Data(),self.entry.main)) or ''),1,1,1) end
             if self.entry.state then GameTooltip:AddLine(self.entry.state,.85,.85,.85) end
             GameTooltip:AddLine(date('%d.%m.%Y %H:%M',self.entry.time)..(self.entry.delta and (' / '..fmt(self.entry.delta)..' GP') or ''),1,.82,.3)
             local price=self.entry.pricing
@@ -1446,7 +1446,7 @@ function U.RefreshLoot()
         local data=list[U.lootOffset+i]
         if data then
             local e=data.entry;row.database=db;row.entry=e;row.itemName=data.name;row.itemLink=data.link;row:Show()
-            local values={data.when,charLabel(e.character),e.main or '—',data.name,e.delta~=nil and fmt(e.delta) or '—'}
+            local values={data.when,charLabel(e.character),A.Model.DisplayMain(A.Data(),e.main) or '—',data.name,e.delta~=nil and fmt(e.delta) or '—'}
             for j,v in ipairs(values) do row.cells[j]:SetText(v) end
             row.icon:SetTexture(data.icon)
             local c=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality or data.quality]
@@ -1933,6 +1933,10 @@ function U.BuildGuild(parent)
         row:SetScript('OnEnter',function(self)
             if not self.data then return end
             GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(self.data.main)
+            if self.data.key then GameTooltip:AddLine('Account ID: '..self.data.key,1,.82,.3) end
+            if self.data.noteOnly then GameTooltip:AddLine('Officer Note only; no points account yet.',1,.82,.3) end
+            if self.data.duplicate then GameTooltip:AddLine('Similar account names. Check the exact ID.',1,.5,.25) end
+            if self.data.previous then GameTooltip:AddLine('Stored characters: '..table.concat(self.data.previous,', '),.8,.8,.8,true) end
             for _,character in ipairs(self.data.characters) do
                 local class=character.class and (character.class:sub(1,1):upper()..character.class:sub(2):lower()) or '?'
                 GameTooltip:AddLine(charLabel(character.character)..' / '..class..' / '..character.rank,1,1,1,true)
@@ -1944,7 +1948,18 @@ function U.BuildGuild(parent)
         U.guildRows[i]=row
     end
     U.guildEmpty=label(p,'',32,90,PAGE_WIDTH-64,15,C.muted);U.guildEmpty:SetJustifyH('CENTER')
-    U.guildCount=label(p,'',20,L.contentHeight-30,PAGE_WIDTH-160,13,C.muted)
+    U.guildCount=label(p,'',20,L.contentHeight-30,PAGE_WIDTH-675,13,C.muted)
+    local y=L.contentHeight-38
+    label(p,'Search',PAGE_WIDTH-640,y+7,68,13,C.muted)
+    U.guildSearch=input(p,PAGE_WIDTH-574,y,220,30,'')
+    U.guildSearch:SetScript('OnTextChanged',function() U.guildOffset=0;U.RefreshGuild() end)
+    U.guildAccounts=button(p,'Show all accounts',PAGE_WIDTH-346,y,174,30,function()
+        U.accountView=not U.accountView and 'all' or nil;U.guildOffset=0;U.RefreshGuild()
+    end,false,13)
+    U.guildUnlinked=button(p,'Unlinked only',PAGE_WIDTH-164,y,144,30,function()
+        U.accountView=U.accountView=='unlinked' and 'all' or 'unlinked';U.guildOffset=0;U.RefreshGuild()
+    end,false,13)
+    U.guildUnlinked:Hide()
     local slider=CreateFrame('Slider',nil,p);U.guildSlider=slider
     slider:SetSize(18,GUILD_PAGE_SIZE*42);slider:SetPoint('TOPRIGHT',-20,-48);slider:SetOrientation('VERTICAL')
     fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
@@ -1960,7 +1975,13 @@ function U.BuildGuild(parent)
 end
 function U.RefreshGuild()
     if not U.guildRows or not A.db then return end
-    local rows=A.Model.GuildRows(A.Data(),A.GuildMembers(),true)
+    local directory=A.MainDirectory
+    local ready=A.guildComplete and A.Sync.bound and not directory.rx and
+        (A.Sync.notesScanned or directory.observed or (directory.metrics and (directory.metrics.wait=='complete' or directory.metrics.wait=='same directory')))
+    local rows=A.Model.AccountRows(A.Data(),A.GuildMembers(),U.accountView,U.guildSearch:GetText(),ready)
+    U.guildAccounts.caption:SetText(U.accountView and 'Guild members' or 'Show all accounts')
+    U.guildUnlinked:SetShown(U.accountView~=nil)
+    U.guildUnlinked.caption:SetText(U.accountView=='unlinked' and 'All accounts' or 'Unlinked only')
     for _,row in ipairs(rows) do row.addon=A.Versions.Status(row) end
     table.sort(rows,function(a,b)
         local av,bv=guildSortValue(a,U.guildSort),guildSortValue(b,U.guildSort)
@@ -1973,7 +1994,8 @@ function U.RefreshGuild()
     for i,row in ipairs(U.guildRows) do
         local data=rows[U.guildOffset+i];row.data=data
         if data then
-            row:Show();row.cells[2]:SetText(data.main);row.cells[3]:SetText(data.rank)
+            row:Show();row.cells[2]:SetText((data.duplicate and '|cffff9040! |r' or '')..data.main)
+            row.cells[3]:SetText(data.noteOnly and 'Note only' or data.rank)
             row.cells[5]:SetText(fmt(data.ep));row.cells[6]:SetText(fmt(data.gp));row.cells[7]:SetText(fmt(data.pr))
             row.cells[8]:SetText(data.addon==1 and '|TInterface\\RaidFrame\\ReadyCheck-Ready:18|t' or data.addon==-1 and '|TInterface\\RaidFrame\\ReadyCheck-NotReady:18|t' or '—')
             row.primary.character=data.mainCharacter;A.Compat.ApplyClassIcon(row.primary.icon,data.mainCharacter and data.mainCharacter.class)
@@ -1993,14 +2015,14 @@ function U.RefreshGuild()
             row.more:SetText(#data.alts>maxAlts and ('+'..(#data.alts-maxAlts)) or '')
         else row:Hide() end
     end
-    U.guildEmpty:SetText(#rows==0 and 'No guild members available. Waiting for the guild roster.' or '')
+    U.guildEmpty:SetText(#rows==0 and ((U.accountView or U.guildSearch:GetText()~='') and 'No matching accounts.' or 'Waiting for the guild roster.') or '')
     U.updatingGuildSlider=true
     U.guildSlider:SetMinMaxValues(0,math.max(0,#rows-GUILD_PAGE_SIZE));U.guildSlider:SetValue(U.guildOffset)
     U.guildSlider:EnableMouse(#rows>GUILD_PAGE_SIZE);U.guildSlider:SetAlpha(#rows>GUILD_PAGE_SIZE and 1 or .35)
     U.updatingGuildSlider=false
     local sortLabel=U.guildSort=='pr' and 'Prio' or U.guildSort:sub(1,1):upper()..U.guildSort:sub(2)
     if U.view=='Guild' and U.frame and U.frame:IsVisible() then A.MainDirectory.Visible(rows) end
-    U.guildCount:SetText(string.format('%d-%d / %d players  /  %s: %s  /  Click a column header to sort',#rows>0 and U.guildOffset+1 or 0,math.min(U.guildOffset+GUILD_PAGE_SIZE,#rows),#rows,sortLabel,U.guildDescending and 'descending' or 'ascending'))
+    U.guildCount:SetText(string.format('%d-%d / %d  /  %s: %s',#rows>0 and U.guildOffset+1 or 0,math.min(U.guildOffset+GUILD_PAGE_SIZE,#rows),#rows,sortLabel,U.guildDescending and 'descending' or 'ascending'))
 end
 function U.Create()
     if U.frame then return end
@@ -2135,7 +2157,7 @@ function U.Create()
         local row=CreateFrame('Button',nil,hist);row:SetPoint('TOPLEFT',18,-(98+(i-1)*HISTORY_ROW_HEIGHT));row:SetSize(PAGE_WIDTH-64,HISTORY_ROW_HEIGHT);row.bg=fill(row,C.bg);U.historyBands[i]=row
         row:SetScript('OnClick',function(self) if self.folderID then U.ToggleHistoryGroup(self.folderID) end end)
         row:SetScript('OnEnter',function(self)
-            if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.item);GameTooltip:Show() end
+            if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');A.ItemPrice.Hyperlink(GameTooltip,self.item);GameTooltip:Show() end
         end)
         row:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
         row.open=label(row,'+',PAGE_WIDTH-116,4,36,18,C.gold);row.open:SetJustifyH('RIGHT')
@@ -2397,10 +2419,10 @@ local function historyEventText(row,authors,db,items)
             end
             reason='Loot award: '..cached.art;link=cached.link;search=cached.name..' '..e.item
         end
-        detail=e.main..' / '..e.currency:upper()..' '..((e.delta>0 or (e.delta==0 and not e.boss)) and '+' or '')..fmt(e.delta)..' / '..reason
+        detail=A.Model.DisplayMain(db,e.main)..' / '..e.currency:upper()..' '..((e.delta>0 or (e.delta==0 and not e.boss)) and '+' or '')..fmt(e.delta)..' / '..reason
         if e.before and e.after then detail=detail..' / '..fmt(e.before)..' -> '..fmt(e.after) end
     end
-    return date('%d.%m.%Y %H:%M:%S',e.time)..'  |  '..(e.actorMain or authors[A.Compat.NameKey(e.actor)] or charLabel(e.actor) or 'Unknown')..'  |  '..detail,link,search
+    return date('%d.%m.%Y %H:%M:%S',e.time)..'  |  '..(A.Model.DisplayMain(db,e.actorMain or authors[A.Compat.NameKey(e.actor)]) or charLabel(e.actor) or 'Unknown')..'  |  '..detail,link,search
 end
 function U.RefreshHistory()
     if not U.historySearch or not A.db then return end
@@ -2424,8 +2446,8 @@ function U.RefreshHistory()
             local text,link,search=historyEventText(row,authors,d,items)
             if groupMatch or text:lower():find(query,1,true) or (search and search:lower():find(query,1,true)) then
                 if row.kind=='decay' then
-                    blocks[#blocks+1]={order=row.event.id,rows={{text=text,decay=true}}};events=events+1
-                else matches[#matches+1]={text=text,item=link};if folder.outside then groupOrder=math.max(groupOrder,row.event.id) end end
+                    blocks[#blocks+1]={order=row.order,rows={{text=text,decay=true}}};events=events+1
+                else matches[#matches+1]={text=text,item=link};if folder.outside then groupOrder=math.max(groupOrder,row.order) end end
             end
         end
         if (#matches>0 or (not folder.outside and (not folder.finish or folder.hasPointChanges))) and (groupMatch or #matches>0) then
@@ -2445,7 +2467,7 @@ function U.RefreshHistory()
         local index=U.historyOffset+i;local entry=list[index];local band=U.historyBands[i]
         local item=entry and entry.item
         if band.item~=item and GameTooltip:IsOwned(band) then
-            if item then GameTooltip:SetHyperlink(item) else GameTooltip:Hide() end
+            if item then A.ItemPrice.Hyperlink(GameTooltip,item) else GameTooltip:Hide() end
         end
         band.item=item;row:SetText(entry and entry.text or '');band.folderID=entry and entry.folderID
         band:SetShown(entry~=nil);band.open:SetShown(band.folderID~=nil)

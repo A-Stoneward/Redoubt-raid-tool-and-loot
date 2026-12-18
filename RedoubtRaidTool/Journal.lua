@@ -14,8 +14,8 @@ function J.ID(d,nextID)
     local id=tick*stride+owner
     assert(id<9007199254740990,'Guild history ID limit reached.');clocks[k]=tick;return id
 end
-function J.State(d,step)
-    local t={};for _,k in ipairs(fields)do t[k]=M.Copy(d[k],step) end
+function J.State(d,step,skipLedger)
+    local t={};for _,k in ipairs(fields)do if not skipLedger or k~='ledger' then t[k]=M.Copy(d[k],step) end end
     for _,r in pairs(t.raids)do r.members=nil;r.participants=nil;r.breakUntil=nil end
     return t
 end

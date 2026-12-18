@@ -182,10 +182,38 @@ function M.MainPoints(d,main,currency,delta,reason,actor,stamp,guild,undo)
             and main==undo.main and currency=='gp' and delta==-undo.gp,'Loot reversal does not match the award.')
     else assert(delta~=0,'Zmena bodu nesmi byt nula.') end
     local key
-    for candidate,p in pairs(d.players) do
-        if candidate:lower()==main:lower() or (p.name or candidate):lower()==main:lower() then
-            assert(not key,'Nejednoznacny Main; existuje vice uctu se stejnym jmenem.')
-            key=candidate
+    if undo then
+        key=assert(d.players[undo.main] and undo.main,'Original loot account is missing.')
+    else
+        local candidates={}
+        for candidate,p in pairs(d.players) do
+            if candidate:lower()==main:lower() or (p.name or candidate):lower()==main:lower() then
+                candidates[#candidates+1]=candidate
+            end
+        end
+        key=candidates[1]
+        if #candidates>1 then
+            if guild==nil and A.Compat.GuildMembers then
+                local roster,complete=A.Compat.GuildMembers();guild=complete and roster or {}
+            end
+            -- Only current confirmed links decide. Offline alts count, old character links do not.
+            local links,active={},{}
+            for _,r in ipairs(M.GuildRows(d,guild)) do
+                if r.key and not r.pending then
+                    local names={}
+                    for _,char in ipairs(r.characters) do names[#names+1]=char.character end
+                    links[r.key]=table.concat(names,', ')
+                end
+            end
+            table.sort(candidates)
+            local details={}
+            for _,id in ipairs(candidates) do
+                if links[id] then active[#active+1]=id end
+                local p=d.players[id]
+                details[#details+1]=id..' ('..(p.name or id)..'; '..p.ep..' EP / '..p.gp..' GP; '..(links[id] or 'unconfirmed')..')'
+            end
+            assert(#active==1,'Ambiguous Main: '..table.concat(details,'; ')..'. No EP/GP changed.')
+            key=active[1]
         end
     end
     -- A manual command names the account, not the raid character. Check a
@@ -483,6 +511,12 @@ end
 function M.Priority(ep,gp)
     return ep/math.max(M.MIN_GP,gp)
 end
+-- Presentation only. Never change an account key or an event for a spelling change.
+local mainLabels=setmetatable({},{__mode='k'})
+function M.DisplayMain(d,key)
+    local p=key and d.players[key]
+    return (mainLabels[d] and mainLabels[d][key]) or (p and p.name) or key
+end
 function M.Standings(d,names)
     local rows={}
     if not names then names={}; for name in pairs(d.characters) do names[#names+1]=name end end
@@ -491,7 +525,7 @@ function M.Standings(d,names)
         local key=d.characters[name]; local p=key and d.players[key]
         if p and not seen[name] then
             seen[name]=true
-            rows[#rows+1]={character=name,player=p.name or key,key=key,rank=p.rank,priority=d.ranks[p.rank] or 0,ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp),class=d.classes[name]}
+            rows[#rows+1]={character=name,player=M.DisplayMain(d,key),key=key,rank=p.rank,priority=d.ranks[p.rank] or 0,ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp),class=d.classes[name]}
         end
     end
     table.sort(rows,function(a,b)
@@ -504,12 +538,20 @@ end
 -- Public history is a read-only projection; full raid state remains restorable.
 function M.ActivityHistory(d)
     local rows,raidFor,gapFor,active,lastRaid={},{},{},nil,0
+    local position={}
     local changedRaids={}
     -- Old manual EP/GP entries did not store a raid ID. Reconstruct association
     -- from ledger order (not timestamps, which can overlap), without rewriting it.
-    for _,e in ipairs(d.ledger) do
+    for i,e in ipairs(d.ledger) do
+        position[e.id]=i
         if e.kind=='raidStart' then active=e.id;lastRaid=e.id end
         raidFor[e.id]=e.raid or (not e.syncExplicitScope and active);gapFor[e.id]='outside:'..lastRaid
+        -- A decay is its own milestone, never part of either outside time range.
+        if e.kind=='decay' then
+            raidFor[e.id]=nil
+            lastRaid='decay:'..e.id
+            gapFor[e.id]='milestone:'..e.id
+        end
         if raidFor[e.id] and (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) then changedRaids[raidFor[e.id]]=true end
         if e.kind=='raidEnd' then active=nil end
     end
@@ -546,7 +588,8 @@ function M.ActivityHistory(d)
             recorded[e.id]=nil
         end
     end
-    return rows,changedRaids
+    for _,row in ipairs(rows) do row.order=position[row.event.id or row.event.boss] end
+    return rows,changedRaids,position
 end
 -- Rebuild legacy materialized end times only from actual recorded raidEnd events.
 function M.RepairRaidEnds(d)
@@ -557,10 +600,10 @@ function M.RepairRaidEnds(d)
 end
 function M.HistoryFolders(d)
     local folders,byID={},{}
-    local activity,changedRaids=M.ActivityHistory(d)
+    local activity,changedRaids,position=M.ActivityHistory(d)
     local ends={};for _,e in ipairs(d.ledger) do if e.kind=='raidEnd' and e.raid then ends[e.raid]=ends[e.raid] or e.time end end
     for id,raid in pairs(d.raids) do
-        local folder={id=id,name=raid.name,pendingStart=raid.pendingStart,time=raid.start,finish=ends[id] or raid.finish,owner=raid.owner,ongoing=not raid.pendingStart and not raid.finish,order=id,rows={},hasPointChanges=changedRaids[id] or false}
+        local folder={id=id,name=raid.name,pendingStart=raid.pendingStart,time=raid.start,finish=ends[id] or raid.finish,owner=raid.owner,ongoing=not raid.pendingStart and not raid.finish,order=position[id] or 0,rows={},hasPointChanges=changedRaids[id] or false}
         byID[id]=folder;folders[#folders+1]=folder
     end
     for _,row in ipairs(activity) do
@@ -569,7 +612,7 @@ function M.HistoryFolders(d)
             local id=row.gapID
             folder=byID[id]
             if not folder then
-                folder={id=id,outside=true,name='Outside raids',time=row.event.time,finish=row.event.time,order=row.event.id,rows={}}
+                folder={id=id,outside=true,name='Outside raids',time=row.event.time,finish=row.event.time,order=row.order,rows={}}
                 byID[id]=folder;folders[#folders+1]=folder
             else
                 folder.time=math.min(folder.time,row.event.time);folder.finish=math.max(folder.finish,row.event.time)
@@ -577,7 +620,7 @@ function M.HistoryFolders(d)
         end
         folder.rows[#folder.rows+1]=row
     end
-    -- Ledger IDs preserve session boundaries even when timestamps coincide.
+    -- Replay position, not the writer-specific ID, also orders equal timestamps.
     table.sort(folders,function(a,b) return a.order>b.order end)
     return folders,byID
 end
@@ -608,6 +651,18 @@ local function noteAccount(d,byPlayer,member,directory)
     if account==false then return nil,'Conflicting player names' end
     return account or note
 end
+local function refreshLabels(d,guild,byPlayer,directory)
+    local labels={}
+    for _,member in ipairs(guild or {}) do
+        local note=M.MemberMain(d,member,directory)
+        local id=note and (d.players[note] and note or byPlayer[playerKey(note)])
+        if id and playerKey(d.players[id].name or id)==playerKey(note) then
+            if labels[id]==nil then labels[id]=note
+            elseif labels[id]~=note then labels[id]=false end
+        end
+    end
+    mainLabels[d]=labels
+end
 function M.SyncRaid(d,roster,guild,actor,stamp,complete)
     local available=M.Directory(d);local directory=available or {}
     local byPlayer,stored,liveGuild,byGUID={},{exact={},full={}},{exact={},full={}},{}
@@ -622,6 +677,7 @@ function M.SyncRaid(d,roster,guild,actor,stamp,complete)
         if byPlayer[normalized] and byPlayer[normalized]~=key then byPlayer[normalized]=false
         elseif byPlayer[normalized]~=false then byPlayer[normalized]=key end
     end
+    refreshLabels(d,guild,byPlayer,directory)
     local members,seen,index={},{},{}
     raidIdentities[d]=index
     for _,entry in ipairs(roster) do
@@ -691,6 +747,7 @@ function M.GuildRows(d,guild,displayOnly)
         local name=playerKey(player.name or key)
         if byPlayer[name] and byPlayer[name]~=key then byPlayer[name]=false elseif byPlayer[name]~=false then byPlayer[name]=key end
     end
+    refreshLabels(d,guild,byPlayer,directory)
     local groups,seen={},{}
     for _,member in ipairs(guild or {}) do
         local identity=A.Compat.NameKey(member.name)
@@ -699,7 +756,7 @@ function M.GuildRows(d,guild,displayOnly)
             local character,conflict=lookupIdentity(byCharacter,member.name)
             local account=not conflict and noteAccount(d,byPlayer,member,directory)
             local key=account and d.players[account] and account
-            local main=key and d.players[key].name or account
+            local main=key and M.DisplayMain(d,key) or account
             local groupKey=key and ('player:'..key) or (main and ('note:'..playerKey(main)))
             local pending=not groupKey
             groupKey=groupKey or ('pending:'..identity)
@@ -742,6 +799,42 @@ function M.GuildRows(d,guild,displayOnly)
         return a.primary.character<b.primary.character
     end)
     return rows
+end
+-- Extend only the Guild page's copy of the roster. A missing link is not proof of departure.
+function M.AccountRows(d,guild,mode,query,ready)
+    local rows=M.GuildRows(d,guild,true)
+    if mode=='all' or mode=='unlinked' then
+        local linked,history,counts={},{},{}
+        for _,row in ipairs(rows) do if row.key then linked[row.key]=true end end
+        for char,key in pairs(d.characters) do
+            local list=history[key] or {};history[key]=list;list[#list+1]=char
+        end
+        for key,p in pairs(d.players) do
+            local name=playerKey(p.name or key);counts[name]=(counts[name] or 0)+1
+            if not linked[key] then
+                rows[#rows+1]={key=key,main=M.DisplayMain(d,key),unlinked=true,
+                    rank=ready and 'No guild link' or 'Unverified',rankIndex=math.huge,
+                    characters={},alts={},primary={character=key},ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp)}
+            end
+        end
+        for _,row in ipairs(rows) do
+            if row.key then
+                row.duplicate=(counts[playerKey(row.main)] or 0)>1
+                row.previous=history[row.key];if row.previous then table.sort(row.previous) end
+            elseif not row.pending then row.noteOnly=true end
+        end
+    end
+    query=(query or ''):lower()
+    local filtered={}
+    for _,row in ipairs(rows) do
+        if mode~='unlinked' or row.unlinked then
+            local match=query=='' or row.main:lower():find(query,1,true) or (row.key or ''):lower():find(query,1,true)
+            if not match then for _,c in ipairs(row.characters) do if c.character:lower():find(query,1,true) then match=true;break end end end
+            if not match then for _,c in ipairs(row.previous or {}) do if c:lower():find(query,1,true) then match=true;break end end end
+            if match then filtered[#filtered+1]=row end
+        end
+    end
+    return filtered
 end
 function M.RaidRows(d,members)
     local names,rows={},{}

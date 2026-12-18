@@ -126,6 +126,9 @@ tierSlot('feet',      279040,279041,279042)
 local function onyxia(item)
     return item=='item:18422' or item=='item:18423'
 end
+local function melee(loc)
+    return loc=='INVTYPE_WEAPON' or loc=='INVTYPE_WEAPONMAINHAND' or loc=='INVTYPE_WEAPONOFFHAND' or loc=='INVTYPE_2HWEAPON'
+end
 local function classSlot(loc)
     return loc=='INVTYPE_RELIC' or loc=='INVTYPE_RANGED' or loc=='INVTYPE_RANGEDRIGHT' or loc=='INVTYPE_THROWN'
 end
@@ -178,6 +181,7 @@ function R.Quote(database,info,class)
     end
     local qualityFactor=R.QualityFactor(rules,quality)
     local factor=R.SlotFactor(rules,slot)
+    if class=='HUNTER' and not classes and melee(info.equipLoc) then factor=.2 end
     local baseGP=referenceGP(rules.referenceGP)
     local cost=R.Calculate(level,rules.referenceIlvl,factor,quality,qualityFactor,baseGP)
     return {mode='formula',rule=classes and 'tier1' or nil,itemLevel=level,referenceIlvl=rules.referenceIlvl,referenceGP=baseGP,slot=slot,slotFactor=factor,
@@ -225,7 +229,7 @@ function R.OfferPrices(db,info)
         for class in pairs(allowed) do quotes[class]=price end
         return quotes
     end
-    if not classSlot(info.equipLoc) or (info.equipLoc~='INVTYPE_RELIC' and info.subclassID==19) then
+    if not melee(info.equipLoc) and (not classSlot(info.equipLoc) or (info.equipLoc~='INVTYPE_RELIC' and info.subclassID==19)) then
         return {ALL=R.Quote(db,info)}
     end
     local quotes,first,same={},nil,true
@@ -247,7 +251,7 @@ function R.PriceText(quotes,factor)
         return gp..' GP MS / '..osCost(gp,factor)..' GP OS'
     end
     if quotes.ALL then return price(quotes.ALL.cost) end
-    if quotes.HUNTER and quotes.HUNTER.slot=='rangedHunter' and quotes.WARRIOR then
+    if quotes.HUNTER and quotes.WARRIOR then
         return 'Hunter: '..price(quotes.HUNTER.cost)..'; Others: '..price(quotes.WARRIOR.cost)
     end
     local groups,order={},{}

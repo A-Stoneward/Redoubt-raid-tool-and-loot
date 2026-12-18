@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.2'
+A.version='1.0.3'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -132,6 +132,7 @@ function A.SyncRaid(requestGuild,observeNotes)
     if observed and A.Sync then A.Sync.PublishNotes(A.Data(),observed,online)
     elseif complete and (requestGuild or observeNotes) and A.MainDirectory.observed then A.MainDirectory.Observe(A.Data(),nil) end
     if complete then A.Data().guildSnapshot=A.Model.Copy(guild) end
+    A.guildComplete=complete
     A.currentGuildMembers=complete and guild or A.Data().guildSnapshot or guild
     local raidRoster=A.RaidRoster()
     A.currentRaidMembers=A.Model.SyncRaid(A.Data(),raidRoster,guild,A.Compat.Actor(),A.Compat.Now(),complete)
@@ -183,8 +184,8 @@ local function commandGuild()
 
     -- Use current guild membership with the officer-maintained identity directory.
     A.Compat.RequestGuildRoster()
-    local guild=A.Compat.GuildMembers() -- MainPoints takes an optional loot undo after this argument.
-    return guild
+    local guild,complete=A.Compat.GuildMembers()
+    return complete and guild or {}
 end
 function A.Command(raw)
     if not A.db then A.Print('Databaze neni inicializovana.'); return false end
@@ -296,7 +297,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
             end
             for _,profile in pairs(A.db.profiles) do
                 profile.activeRaid=nil -- 0.9.6 guild pointer is never a local binding
-                A.Model.RepairRaidEnds(profile)
+                if not (profile.guildSync and profile.guildSync.startup) then A.Model.RepairRaidEnds(profile) end
                 if profile.rules then A.Rules.Validate(profile.rules) end
             end
         end)

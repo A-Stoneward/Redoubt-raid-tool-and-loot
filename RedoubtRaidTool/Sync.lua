@@ -196,29 +196,38 @@ local function closeGaps()
     end
     if not next(open) then S.store.openReceipts=nil end
 end
-local function resetIndex()
+local function resetIndex(head)
     if S.displayView then S.displayChanged=true end
     S.store.displayMains={};S.displayView=nil;N.Changed()
     S.notes={};S.noteRefs={};S.noteClock=0;S.notesByGUID=nil
     S.streams={};S.head={};S.high={};S.maxClock=0;S.lastEntry=nil
     local proofs=S.store.noteProofs or {};S.store.noteProofs={}
-    local eligible={}
+    local eligible,valid={},true
     for id,e in pairs(S.store.entries)do
         if not (S.store.damaged and S.store.damaged[id]) then
         indexNotes(e)
         if not S.lastEntry or J.Compare(S.lastEntry,e)then S.lastEntry=e end
-        local b=e.body;local t=S.streams[b.pk] or {};S.streams[b.pk]=t;t[b.seq]=id
+        local b=e.body;local t=S.streams[b.pk] or {};S.streams[b.pk]=t
+        if head and (t[b.seq] or b.seq<1 or b.seq%1~=0) then valid=false end
+        t[b.seq]=id
         if not S.high[b.pk] or b.seq>S.high[b.pk].n then S.high[b.pk]={n=b.seq,id=id} end
         eligible[#eligible+1]=e
         S.maxClock=math.max(S.maxClock,b.clock)
         end
     end
     -- Reconstruct a real contiguous prefix even if a SavedVariables row vanished.
-    table.sort(eligible,J.Compare)
     S.store.openReceipts=nil
-    for _,e in ipairs(eligible) do
-        if linked(e,S.head,S.store.entries) then S.head[e.body.pk]={n=e.body.seq,id=e.id}
-        else S.store.openReceipts=S.store.openReceipts or {};S.store.openReceipts[e.id]=true end
+    local total=0
+    if head then for _,h in pairs(S.high) do total=total+h.n end end
+    if head and valid and total==#eligible and J.Equal(head,S.high) then
+        S.head=head
+    else
+        head=nil
+        table.sort(eligible,J.Compare)
+        for _,e in ipairs(eligible) do
+            if linked(e,S.head,S.store.entries) then S.head[e.body.pk]={n=e.body.seq,id=e.id}
+            else S.store.openReceipts=S.store.openReceipts or {};S.store.openReceipts[e.id]=true end
+        end
     end
     -- Same trust boundary as saved verified journal entries. Keep only the
     -- still-referenced, previously verified directory proofs outside the journal.
@@ -231,6 +240,7 @@ local function resetIndex()
         if not (S.store.damaged or {})[r.entry.id] then applyLink(k,r) end
     end
     S.digest=nil;S.historyOrder=nil
+    return head~=nil
 end
 -- Replay everything that is stored. A record whose own history is still
 -- incomplete (an open receipt) is included only while the result stays a
@@ -352,6 +362,7 @@ function S.Bind()
             d.guildSync={v=3,season=A.season,guild=g,entries={}}
         elseif old.season~=A.season or old.v~=3 then return false end
         S.store=d.guildSync
+        local started=H.CPU()
         if not R.Ready(d) then return false end
         -- The old signature was outside the hashed body. Never rewrite body,
         -- ID, sequence, dependencies, author or balances during this migration.
@@ -369,29 +380,45 @@ function S.Bind()
         end
         for id,env in pairs(S.store.entries) do if not (S.store.damaged and S.store.damaged[id]) and env.body.g~=scope then return false end end
         S.store.scope=scope
-        S.eventIndex=nil;resetIndex()
+        S.eventIndex=nil;S.held=nil
+        A.HistoryFingerprint.Attach(S.store)
+        local restored,ref,head,patch=pcall(A.Startup.Restore,d,R.run)
+        if not restored then ref,head=nil,nil end
+        local fast=resetIndex(head)
+        if fast then
+            -- A restored snapshot is private: keep live writes independent of it.
+            for i in pairs(patch) do
+                if type(i)=='number' then d.ledger[i]=M.Copy(ref.ledger[i]) end
+            end
+            for key in pairs(patch.state) do
+                if key=='raids' then
+                    for id in pairs(patch.state.raids) do
+                        local old=d.raids[id];local raid=M.Copy(ref.raids[id])
+                        raid.members,raid.participants,raid.breakUntil=old.members,old.participants,old.breakUntil
+                        d.raids[id]=raid
+                    end
+                else d[key]=M.Copy(ref[key]) end
+            end
+        else ref=nil;M.RepairRaidEnds(d) end
         A.db.journalIdentities=nil;A.db.journalTrust=nil
-        -- A materialized row, including one whose actor happens to be the
-        -- logged-in alt, is never proof that this client created it. At login
-        -- compare the complete projection, not just the length of the ledger.
+        -- Without a clean local receipt always reconstruct from the original entries.
         if d.pendingSetup then for _,env in pairs(S.store.entries)do
             if type(env)=='table' and type(env.body)=='table' and type(env.body.op)=='table' and env.body.op.restore then d.pendingSetup=nil;break end
         end end
-        local ref
-        if not S.store.damaged and next(S.store.entries) then
+        if not fast and not S.store.damaged and next(S.store.entries) then
             local ok,state=pcall(projectAll,S.store.entries)
             if ok then ref=state;if not S.store.openReceipts then S.store.needsProjection=nil end else S.store.needsProjection=true end
         end
         ref=ref or ((S.store.damaged or S.store.needsProjection) and J.State(d)) or M.New()
         S.touched=nil;S.created={};S.count=#ref.ledger;S.canonical=ref
-        local visible=J.State(ref);J.AddSetup(visible,d.pendingSetup);S.meta=J.Meta(visible)
+        local visible=fast and ref or J.State(ref);J.AddSetup(visible,d.pendingSetup);S.meta=J.Meta(visible)
         if S.store.damaged then
             -- Keep the local view read-only until exact original records are available.
         elseif S.store.legacy or S.store.restore then
             -- Preserve old unsigned installations for an explicit officer restore.
             -- Do not silently mint a signed baseline under the first officer to log in.
             archive(d,'Unsigned legacy profile or pending restore.');S.store.legacy=nil;S.store.restore=nil;adopt(d,ref)
-        elseif mismatch(d,ref) then
+        elseif not fast and mismatch(d,ref) then
             archive(d,'Local history differs from the history journal.');adopt(d,ref)
         elseif R.run and (R.run.fixed>0 or R.run.restored>0) and not J.Equal(d.lootSessions,visible.lootSessions) then
             -- Correct frozen PR in the materialized view too. No new ledger events.
@@ -410,7 +437,8 @@ function S.Bind()
         S.echo={};S.echoAt=nil;S.echoJob=nil;S.seedRecent=true
         S.liveTail=nil;S.liveEcho=nil;S.liveSeen={};S.liveKeys={}
         S.awardRepeat={};if A.AwardDisplay then A.AwardDisplay.Prune(d) end
-        S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};H.Reset(io);A.HistoryFingerprint.Attach(S.store);A.Versions.Reset(scope)
+        S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};H.Reset(io);A.Versions.Reset(scope)
+        S.startupMode=fast and 'cached' or 'replay';S.startupMs=H.CPU()-started
         S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;N.Bind(directoryIO);if A.Group then A.Group.RefreshBinding(d) end
     end
     return true
@@ -706,7 +734,7 @@ function S.PrepareRestore(old,stage)
     S.Flush()
     local state=J.State(stage);J.Validate(state)
     local env=prepare({restore=state})
-    assert(not S.store.damaged,'Finish journal recovery before restoring a backup.');stage.guildSync=M.Copy(S.store);stage.guildSync.historyFingerprint=nil;R.Remember(stage.guildSync,env);stage.guildSync.entries[env.id]=env;stage.guildSync.broadcast=env.id
+    assert(not S.store.damaged,'Finish journal recovery before restoring a backup.');stage.guildSync=M.Copy(S.store);stage.guildSync.startup=nil;stage.guildSync.historyFingerprint=nil;R.Remember(stage.guildSync,env);stage.guildSync.entries[env.id]=env;stage.guildSync.broadcast=env.id
 end
 local function finite(n)return type(n)=='number' and n>=1 and n<=9007199254740991 and n%1==0 end
 local function envelope(env,checked)
@@ -1404,7 +1432,7 @@ function S.HistoryStatus()
     local gaps=0;for _ in pairs(missingParents()) do gaps=gaps+1 end
     local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: sync with a member who has the missing records.' or ''
     local status=H.run and (' | '..A.SyncDebug.Brief(H.run)) or (H.last and (' | '..H.last) or '')
-    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..status..recovery..(S.projectError and S.projectError.epoch==A.FullHistory.epoch and (' | last replay error: '..S.projectError.reason) or '')..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
+    return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..(' | startup: %s %.1f ms'):format(S.startupMode,S.startupMs)..status..recovery..(S.projectError and S.projectError.epoch==A.FullHistory.epoch and (' | last replay error: '..S.projectError.reason) or '')..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
 function S.RefreshHistory()
     if not S.registered or not S.Bind() then return S.HistoryStatus() end
@@ -1510,7 +1538,7 @@ function S.Init()
     f:SetScript('OnEvent',function(_,event,...)
         local ok,err
         local start=H.Enabled() and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
-        elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush() end)
+        elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush();A.Startup.Save(S) end)
         else S.members=nil;S.rankRetry=nil
             if event~='GUILD_ROSTER_UPDATE' then S.lastHello=nil;S.firstRoster=nil
             end -- Core coalesces roster events and supplies fresh rows via UseRoster.
