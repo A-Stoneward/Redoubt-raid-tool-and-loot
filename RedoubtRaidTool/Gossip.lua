@@ -144,12 +144,12 @@ function G.Raw(m,peer,ch)
             -- The author's own rebroadcast repairs every listener at once. A peer
             -- that asks again did not receive it and gets a direct copy.
             local k=id..peer
-            if G.told[k] and t-G.told[k]<300 then H().io.entry(e,peer,2)
+            if G.told[k] and t-G.told[k]<300 then H().io.entry(e,peer,2,nil,true)
             else
                 G.told[k]=t
                 if not G.sent[id] or t-G.sent[id]>=30 then G.sent[id]=t;H().io.entry(e,nil,1) end
             end
-        else H().io.entry(e,peer,2) end
+        else H().io.entry(e,peer,2,nil,true) end
     end
     return true
 end
@@ -199,6 +199,7 @@ function G.Tick()
                 table.sort(candidates)
                 local peer=candidates[math.random(#candidates)]
                 G.stats.requests=G.stats.requests+1;G.expect[peer]=t;w.askedAt=t;w.at=t+w.wait*(.8+math.random()*.4);w.wait=math.min(w.wait*2,120)
+                A.SyncTrace.Background(pk10,have+1,math.min(best,have+8))
                 H().io.raw('HG|'..pk10..'|'..('%.0f'):format(have+1)..'|'..('%.0f'):format(math.min(best,have+8)),peer)
                 break -- one request per second; the shared send budget is small
             end

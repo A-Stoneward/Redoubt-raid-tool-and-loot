@@ -17,7 +17,7 @@ function F.Changed(id)
     F.epoch=(F.epoch or 0)+1
 end
 local P=A.HistoryFingerprint
-local D=A.SyncDebug
+local D,T=A.SyncDebug,A.SyncTrace
 local waitFor={open='history summary',page='list of record IDs',get='requested records',data='peer receipt / write',check='final confirmation of matching databases'}
 local peerState={verify='verifying records',rebuild='rebuilding history',done='complete',audit='auditing history',ready='ready',failed='rejected record or sync'}
 local function send(c,k,p,tag,priority)
@@ -48,6 +48,7 @@ local function send(c,k,p,tag,priority)
         priority=-1;tag=tag or k
     end
     local j=H.io.packet(p,c.peer,priority or 2,tag and ('F:'..c.run..':'..c.peer..':'..p.side..':'..tag))
+    T.Queued(c,k,j,p)
     if j and fp and not c.initiator then c.fpJob=j end
     if j and not c.initiator and c.debugPeer and fp then
         j.fpTrace=true;D.Handshake('serve',c.peer,c.run,'queued')
@@ -59,8 +60,9 @@ end
 -- queued writes. A passive peer may be serving somebody else's manual sync.
 local function full(c)return c.initiator and not c.pullOnly or not c.initiator and c.accept end
 local function plan(c,key,total)
-    if not full(c) or not num(total,20000000) or total==0 then return end
+    if not num(total,20000000) or total==0 then return end
     if c.initiator and H.run and H.run.debug then local x=D.Peer(H.run,c.peer);x.planAt=x.planAt or now() end
+    if not full(c) then return end
     local m=c[key] or {done=key=='inMeter' and (c.gotCount or 0) or 0};c[key]=m
     if key=='outMeter' and not m.ids then m.ids={} end
     if not m.nextAt or not m.active then m.nextAt=now()+15 end
@@ -184,6 +186,7 @@ function F.Select(r,p)
     D.First(r,p);D.Wait(r,p,'history summary')
     c.fast=true;c.pullOnly=r.mode=='login'
     if c.pullOnly then r.fpLogin=true end
+    T.Attach(c)
     probe(c)
 end
 local function line(c,ok)
@@ -294,6 +297,7 @@ local function take(c,o,checked)
     local e=o.e;if type(e)~='table' or not hex(e.id,64) or type(e.body)~='table' or not hex(e.body.pk,64) or type(e.body.by)~='string' then return end
     local s=A.Sync;local id=e.id
     if c.initiator and not c.want[id] then return end
+    T.In(e,c.peer,c,'history')
     if c.got[id] then if not c.initiator and not o.batch then ack(c) end;return end
     if not c.initiator and not c.accept then return end
     if c.initiator or c.debugPeer then
@@ -310,16 +314,26 @@ local function take(c,o,checked)
     if c.debugPeer then c.pendingVerify=c.pendingVerify or {};c.pendingVerify[id]=true end
     local task=H.io.verify('fa:'..c.run..':'..c.peer..':'..id,function() s.FullCheck(e,checked) end,function()
         if closed(c) then return end
+        if c.trace then
+            T.Mark(c,'verified')
+            if c.trace.checking then c.trace.checking[id]=nil end
+        end
         local start=c.stats and H.CPU();local kind,err=s.FullPut(e)
+        if err then T.Result(e,'rejected',c,'conflict')
+        elseif kind then T.Result(e,kind=='add' and 'added' or 'repaired',c) end
         if start then c.stats.putUs=(c.stats.putUs or 0)+math.floor((H.CPU()-start)*1000+.5) end
         if err then fail(c,'conflict',id);return end
         if c.pendingVerify then c.pendingVerify[id]=nil end
-        stored(c,id);c.want[id]=nil;c.at=now()
+        stored(c,id);c.want[id]=nil;c.at=now();T.Timer(c,'record stored')
         if kind then c.progress=now();c[kind]=c[kind]+1
             if c.initiator and H.run then H.run.rx=H.run.rx+1;H.run.applied=now();H.run.usefulAt=now();D.Put(H.run,c.peer);D.Step(H.run,c.peer,'verified record written',true) end
         end
         if not c.initiator and not o.batch then ack(c) end
-    end,function(err) if not closed(c) then fail(c,D.Code(err),id) end end)
+    end,function(err)
+        if c.trace and c.trace.checking then c.trace.checking[id]=nil end
+        if not closed(c) then T.Result(e,'rejected',c,D.Code(err));fail(c,D.Code(err),id) end
+    end)
+    if task and c.trace then c.trace.checking=c.trace.checking or {};c.trace.checking[id]=true end
     if task and c.stats then task.measure=c.stats;task.enqueued=now() end
 end
 local function rebuild(c)
@@ -487,6 +501,8 @@ local function receivedBatch(c,o)
     if c.batchRx[o.token] then return end
     local verified=setmetatable({},{__mode="k"})
     local rows=o.b85 and A.Compact84.Unbatch85(o.b85,o.len,slice,verified) or o.b84 and A.Compact84.Unbatch(o.b84,o.len,slice) or (o.single and {o.single} or A.Wire.DecodeRecords(Z.Unpack(o.z,o.len,slice),slice))
+    T.Mark(c,'unpacked')
+    if c.trace then c.trace.batchRows=#rows end
     local ids,seen={},{}
     for _,e in ipairs(rows) do
         if type(e)~='table' or not hex(e.id,64) or type(e.body)~='table' or not hex(e.body.pk,64) or not num(e.body.seq,10000000) or seen[e.id] then fail(c,'rows');return end
@@ -647,6 +663,7 @@ local function onFast(c,o,k)
         local tx=c.tx;local b=tx and tx.flight[o.token]
         if b then
             if c.stats and b.flushed then c.stats.ackMs=(c.stats.ackMs or 0)+math.floor((now()-b.flushed)*1000+.5) end
+            if c.trace then c.trace.lastAck=b.token end
             confirmed(c,b.ids);tx.flight[o.token]=nil;c.at=now();c.progress=now()
             for _,id in ipairs(b.ids) do if c.give then c.give[id]=nil end end
             if c.initiator then
@@ -756,13 +773,13 @@ local function processWatch(c,t)
 end
 -- Only a chunk explicitly scoped to this peer, attempt and direction
 -- can keep a handshake alive. Older peers still make progress on decoded packets.
-function F.Part(peer,run,side)
+function F.Part(peer,run,side,own)
     if not run then return end
     local c=F.watch[peer]
-    if c and c.run==run and side~='r' then c.at=now();touch(c.inMeter) end
+    if c and c.run==run and side~='r' then c.at=now();T.Timer(c,own and 'own TX fragment' or 'peer RX fragment');touch(c.inMeter) end
     local r=H.run;local target=r and r.selected[peer]
     if target and target.run==run and side~='i' and not target.retired and (r.mode~='full' or r.active==peer) then
-        target.at=now();r.usefulAt=now();touch(target.inMeter)
+        target.at=now();T.Timer(target,own and 'own TX fragment' or 'peer RX fragment');r.usefulAt=now();touch(target.inMeter)
     end
 end
 function F.Tick(t)
@@ -793,6 +810,7 @@ function F.Raw(m,p,ch)
             c={run=run,peer=p,fast=true,add=0,repair=0,got={},want={}};F.watch[p]=c
         end
         if not c.fast then return true end
+        c.accept=mode=='F';T.Attach(c);T.Timer(c,'fingerprint request')
         if c.offered and c.offered~=root and c.suffix then
             pauseMeters(c)
             c.suffix=nil;c.finishedStream=nil;c.tx=nil;c.receiveRange=nil;c.noTail=true
@@ -806,7 +824,7 @@ function F.Raw(m,p,ch)
         if not P.View() and A.Versions.Sequential(p) and (not c.notReadyAt or now()-c.notReadyAt>5) then
             c.notReadyAt=now();send(c,'busy',{},'busy',1)
         end
-        c.at=now();c.accept=mode=='F';c.offered=root
+        c.at=now();c.offered=root
         if not P.View() then c.reply=true else summary(c) end
         return true
     end
@@ -832,7 +850,7 @@ function F.Handle(o,p,assemblyStart)
         if D.Enabled() and o.side=='r' and (o.k=='heads' or o.k=='equal' or o.k=='summary') then D.Handshake('local',p,o.run,'inactive') end
         return
     end
-    c.at=now()
+    c.at=now();T.Timer(c,'peer RX message')
     local k=o.k
     if c.initiator and (k=='equal' or k=='heads' or k=='summary') then c.hasAnswer=true end
     if k=='received' and c.initiator then
@@ -1179,6 +1197,7 @@ function F.Run(r,finish)
     -- One active peer per outgoing full run. Discovery and live events stay independent.
     local v=P.View();local root=healthy(v) and v.root or nil
     local function retire(c)
+        T.Freeze(c,not c.failed and c.same~=nil)
         c.retired=true;pauseMeters(c)
         if A.Sync.CloseHistoryPeer then A.Sync.CloseHistoryPeer(c) end
         if c.firstSend then send(c,'bye',nil,'bye',1) end
@@ -1218,12 +1237,14 @@ function F.Run(r,finish)
             c=fresh(c);c.passes=(c.passes or 0)+1
         end
         r.active=c.peer;r.chosen=true;r.push=true;r.selectedAt=r.selectedAt or t;r.usefulAt=t
+        T.Attach(c)
         c.started=true;c.start=t;c.at=t;c.fast=true;local x=D.Peer(r,c.peer)
         x.selectedAt=x.selectedAt or t;D.Step(r,c.peer,'selected for comparison')
         if c.advertised and root and c.advertised==root and root==r.advertised then
             x.answerAt=x.answerAt or x.found
             c.confirmedRoot=root;c.same=F.epoch;c.retired=true;r.active=nil
             D.Step(r,c.peer,'matching discovery fingerprint',true)
+            T.Freeze(c,true)
         else probe(c) end
         return
     end

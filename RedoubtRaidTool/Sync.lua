@@ -3,7 +3,7 @@ local _,A=...
 -- but keep the Season 2 journal format, writer streams and fingerprints intact.
 local S={prefix='RRT_J10S'..A.season,clock=0,serial=0};A.Sync=S
 local B,C,M,J,X=A.Backup,A.Compat,A.Model,A.Journal,A.HistoryHash
-local H,R=A.HistorySync,A.JournalStorage
+local H,R,T=A.HistorySync,A.JournalStorage,A.SyncTrace
 local io={};local N=A.MainDirectory;local directoryIO={}
 local function currentEntry(e)
     return type(e)=='table' and type(e.body)=='table' and e.body.proto==9 and e.body.season==A.season
@@ -336,12 +336,12 @@ local function adopt(d,verified)
     local bids=localBidsFor(d,verified);S.eventIndex=nil;S.canonical=J.State(verified);J.AddSetup(verified,d.pendingSetup);J.Apply(d,verified);S.meta=J.Meta(d);S.count=#d.ledger;S.touched={};keepLocalBids(d,bids)
 end
 local function mismatch(d,verified)
-    if #d.ledger~=#verified.ledger then return true end
-    for i,e in ipairs(d.ledger)do if not J.Equal(e,verified.ledger[i])then return true end end
+    if #d.ledger~=#verified.ledger then return T.Review(('row count %d -> %d'):format(#d.ledger,#verified.ledger)) end
+    for i,e in ipairs(d.ledger)do if not J.Equal(e,verified.ledger[i])then return T.Difference(d.ledger,verified.ledger,i) end end
     for k,p in pairs(d.players)do local v=verified.players[k]
-        if p.ep~=(v and v.ep or 0) or p.gp~=(v and v.gp or 50)then return true end
+        if p.ep~=(v and v.ep or 0) or p.gp~=(v and v.gp or 50)then return T.Balance(k,p,v) end
     end
-    for k,p in pairs(verified.players)do if not d.players[k] and (p.ep~=0 or p.gp~=50) then return true end end
+    for k,p in pairs(verified.players)do if not d.players[k] and (p.ep~=0 or p.gp~=50) then return T.Balance(k,nil,p) end end
     return false
 end
 function S.Bind()
@@ -361,7 +361,7 @@ function S.Bind()
         local old=d.guildSync;if not old then
             d.guildSync={v=3,season=A.season,guild=g,entries={}}
         elseif old.season~=A.season or old.v~=3 then return false end
-        S.store=d.guildSync
+        S.store=d.guildSync;T.review=nil;T.served=nil
         local started=H.CPU()
         if not R.Ready(d) then return false end
         -- The old signature was outside the hashed body. Never rewrite body,
@@ -540,10 +540,11 @@ local function receiveCorpse(p,row)
         if A.UI and A.UI.RefreshLoot then A.UI.RefreshLoot() end
     end
 end
-local function entry(e,target,priority,trace)
+local function entry(e,target,priority,trace,background)
     if not currentEntry(e) then return end
     if S.store.damaged and S.store.damaged[e.id] then return end
     local j=packet({t='entry',e=e,trace=trace},target,(not target and math.min(priority or 1,-1.5) or priority),'E:'..(target or '*')..':'..e.id)
+    if j and background and target and A.SyncDebug.Enabled() then j.background=true end
     if j and not target then j.repairable=e.id;A.SyncDebug.RecordEvent("queued",e.id,j.id.." / "..j.n.." parts") end
 end
 local function verifyJob(key,fn,done,failed)
@@ -820,13 +821,14 @@ local function workOne(stop)
             S.verifying[task.id]=nil;table.remove(q,1)
             if ok then if task.done then task.done() else stage(task.env,task.peer,true) end
             else
+                if task.env then T.Result(task.env,'rejected',nil,A.SyncDebug.Code(err)) end
                 if task.failed then task.failed(err) end
                 if task.fromInbox then clearInbox(task.id) end
                 if H.run and task.env and H.run.sources and H.run.sources[task.id] then H.run.rejectCode=A.SyncDebug.Code(err);H.run.rejected=task.id;H.run.badPeers=H.run.badPeers or {};H.run.badPeers[task.peer]=true end
                 report(err)
             end
     end
-    local cost=H.CPU()-start;H.FrameTime(cost)
+    local cost=H.CPU()-start;H.FrameTime(cost,'verify + store',#q+1)
     if H.Enabled() then S.verifyPeak=math.max(S.verifyPeak or 0,cost);S.verifyCPU=(S.verifyCPU or 0)+cost end
 end
 function S.Work()
@@ -1099,6 +1101,7 @@ local function handle(obj,peer,row,ch,first)
         if H.Enabled() and X.ValidHex(obj.e.id,64) and not S.store.entries[obj.e.id] and not H.metrics[obj.e.id] then
             H.metrics[obj.e.id]={first=first or now(),received=now()}
         end
+        T.In(obj.e,peer,nil,ch=='GUILD' and 'live' or A.Gossip.Expecting(peer) and 'background' or 'whisper')
         H.Received(obj.e,peer,ch)
         if obj.trace and officer(row) then H.Mark(obj.e.id,peer,obj.trace) end
         stage(obj.e,peer)
@@ -1134,6 +1137,7 @@ function S.Receive(prefix,message,ch,peer)
     if row.online==false and now()>=(S.rosterAskAt or 0) then
         S.rosterAskAt=now()+(C.RequestGuildRoster() and 30 or 5)
     end
+    local originalBytes=#message;T.Packet('RX',message,peer)
     local op=message:sub(1,3)
     seenRoute(peer,address,op=='FV?' or op=='FV!' or op=='RV?' or op=='RV!')
     if raidPrefix then
@@ -1222,6 +1226,7 @@ function S.Receive(prefix,message,ch,peer)
         if (liveJournal and live>=16) or (not liveJournal and n>=64) then return end
         t={n=total,p={},c=0,bytes=0,ch=ch,peer=peer,id=id,live=liveJournal,at=now(),first=now()};S.rx[k]=t end
     if t.n~=total or t.ch~=ch then return end
+    T.Fragment(t,historyRun,historySide,originalBytes)
     if t.p[part] and t.p[part]~=s then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil;return end
     if not t.p[part] then t.wireBytes=(t.wireBytes or 0)+#message; if S.rxBytes+#s>(t.live and 17 or 16)*1024*1024 then return end;S.rxBytes=S.rxBytes+#s;t.p[part]=s;t.c=t.c+1;t.bytes=t.bytes+#s
         if not mainChunk and total>4 and ch=='WHISPER' then A.FullHistory.Part(peer,historyRun,historySide) end
@@ -1242,6 +1247,7 @@ function S.Receive(prefix,message,ch,peer)
         if type(obj)~='table' or obj.season~=A.season then return end
         if historyRun and (obj.t~='fa' or obj.run~=historyRun or obj.side~=historySide) then return end
         if mainChunk~=(obj.t=='m9') or mainRun and mainRun~=obj.run then return end
+        T.Assembled(t,obj)
         handle(obj,peer,row,ch,t.first)
         if liveJournal then S.liveFinished[k]=now();if obj.t=="entry" and obj.e then A.SyncDebug.RecordEvent("assembled",obj.e.id,id.." / "..total.." parts") end end
     end
@@ -1281,6 +1287,7 @@ local function transmit()
         else S.sendAfter=now()+2 end
         return
     end
+    T.Packet('TX',item.m,item.target,job)
     N.Sent(item.m);H.IO(item.target,#item.m);S.diag.tx=S.diag.tx+1
     if job then
         if job.measure then
@@ -1295,7 +1302,7 @@ local function transmit()
             end
         end
         if job.progressMeter and job.progressMeter.active then job.progressMeter.touched=now() end
-        if job.syncSide and job.target and job.n>4 then A.FullHistory.Part(job.target,job.run,job.syncSide=='i' and 'r' or 'i') end
+        if job.syncSide and job.target and job.n>4 then A.FullHistory.Part(job.target,job.run,job.syncSide=='i' and 'r' or 'i',true) end
         if job.syncSide=='i' and H.run and H.run.selected[job.target or ''] and job.run==H.run.selected[job.target].run and job.n>4 then H.run.usefulAt=now() end
         job.i=job.i+1;if job.i>job.n then
         S.jobs[job.tag or job]=nil
@@ -1328,6 +1335,7 @@ function S.Pump(t)
     S.outPending=S.queue[1]~=nil or next(S.jobs)~=nil
 end
 function S.CloseHistoryReply(c)
+    T.Served(c)
     for k,j in pairs(S.jobs) do if j.target==c.peer and j.run==c.run and j.syncSide=='r' then S.jobs[k]=nil end end
 end
 function S.CloseHistoryPeer(c)
@@ -1351,10 +1359,17 @@ function S.StopHistoryRun(r)
         end
     end
 end
+local function lap(start,name)
+    if start then
+        local t=H.CPU();T.TickStep(name,t-start);return t
+    end
+end
 function S.Tick()
+    local mark=H.run and H.run.debug and H.CPU()
     if not S.Bind() or not S.registered then S.inactive=true;return end
     if S.inactive then S.inactive=nil;S.lastHello=nil end
     S.Flush()
+    mark=lap(mark,'bind + flush')
     if not S.repairAt or now()>=S.repairAt then
         S.repairAt=now()+2
         for id,j in pairs(S.liveSent) do if now()-j.finished>120 then S.liveSent[id]=nil end end
@@ -1374,7 +1389,7 @@ function S.Tick()
     if not S.lastHello or now()-S.lastHello>=60 then
         S.lastHello=now()
         for k,t in pairs(S.liveFinished) do if now()-t>120 then S.liveFinished[k]=nil end end
-        for k,t in pairs(S.rx)do if now()-(t.at or now())>120 then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil end end
+        for k,t in pairs(S.rx)do if now()-(t.at or now())>120 then T.Incomplete(t);S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil end end
         for k,t in pairs(S.pending) do if now()-t>=15 then S.pending[k]=nil end end
         for k,t in pairs(S.gapSent) do if now()-t>=8 then S.gapSent[k]=nil end end
         for id,t in pairs(S.liveSeen) do if C.Now()-t>90 then S.liveSeen[id]=nil end end
@@ -1384,21 +1399,27 @@ function S.Tick()
         N.rosterRetry=now()+2
         local rows,complete=C.GuildMembers();if complete then S.UseRoster(rows) end
     end
+    mark=lap(mark,'roster + fragment cleanup')
     N.Tick(S.firstRoster)
+    mark=lap(mark,'main directory')
     if S.rebuildAt and now()>=S.rebuildAt then
         if not S.projectJob and not next(S.verifying) and not next(S.staged) then
             S.rebuildAt=nil;if S.store.needsProjection then S.FullRebuild() end
         end
     end
-    resumeInbox(now());H.Tick();A.Versions.Tick(raw,S.firstRoster or H.login)
+    resumeInbox(now());mark=lap(mark,'rebuild + inbox')
+    H.Tick();mark=lap(mark,'history + background')
+    A.Versions.Tick(raw,S.firstRoster or H.login)
     if S.indexAt and now()>=S.indexAt then S.indexAt=nil;closeGaps() end
     for tag,v in pairs(S.awardRepeat) do if now()>=v.at and not S.jobs[tag] then
         S.awardRepeat[tag]=nil;if A.Access.CanEdit(S.d) then displayJob(v.body,tag) end
     end end
     for k,t in pairs(S.timers)do if now()>=t.at then S.timers[k]=nil;t.fn()end end
+    mark=lap(mark,'timers + indexes')
     if S.applyAt and now()>=S.applyAt then
         S.applyAt=nil;apply()
     end
+    mark=lap(mark,'apply records')
     if S.displayChanged then
         S.displayChanged=nil
         local u=A.UI
@@ -1412,6 +1433,7 @@ function S.Tick()
             if u.view=='Guild' then u.RefreshGuild() elseif u.view=='Raid' then u.Refresh() end
         end
     end
+    lap(mark,'roster + UI refresh')
     if not S.frame and S.outPending then S.Pump(now()) end
 end
 function S.MainStatus()
@@ -1500,7 +1522,7 @@ function S.FullRebuild()
         local meta=J.Meta(visible,step)
         if store~=S.store or db~=S.d or epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then return end
         local bids=localBidsFor(db,visible);J.Apply(db,visible);keepLocalBids(db,bids);S.canonical=projected;S.eventIndex=nil;S.meta=meta;S.count=#db.ledger;S.touched={}
-        S.dirty=false;store.needsProjection=nil;S.projectError=nil;A.HistorySections.nextArchive=true
+        S.dirty=false;store.needsProjection=nil;S.projectError=nil;T.Projected();A.HistorySections.nextArchive=true
         if next(S.staged) then S.applyAt=now()+.15 end
         if A.UI then A.UI.Refresh() end
     end)
@@ -1537,14 +1559,14 @@ function S.Init()
     for _,ev in ipairs({'CHAT_MSG_ADDON','GUILD_ROSTER_UPDATE','PLAYER_LOGIN','PLAYER_LOGOUT','PLAYER_GUILD_UPDATE'})do f:RegisterEvent(ev)end
     f:SetScript('OnEvent',function(_,event,...)
         local ok,err
-        local start=H.Enabled() and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
+        local start=(H.Enabled() or A.SyncDebug.Enabled()) and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
         elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush();A.Startup.Save(S) end)
         else S.members=nil;S.rankRetry=nil
             if event~='GUILD_ROSTER_UPDATE' then S.lastHello=nil;S.firstRoster=nil
             end -- Core coalesces roster events and supplies fresh rows via UseRoster.
             return
         end
-        if start then H.FrameTime(H.CPU()-start) end
+        if start then H.FrameTime(H.CPU()-start,event) end
         if not ok then report(err)end
     end)
     local elapsed=0;f:SetScript('OnUpdate',function(_,dt)
@@ -1552,17 +1574,28 @@ function S.Init()
         local fp=A.HistoryFingerprint.p
         if (A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey) or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending() then
             S.workBudget=H.run and H.run.mode=='full' and dt<.034 and not (InCombatLockdown and InCombatLockdown()) and 3 or 1.3
-            local ok,err=pcall(A.Perf.Run,'work',S.Work);if not ok then report(err) end end
-        if N.work and N.work[1] then A.Perf.Run('mains',N.Work) end
+            local start=H.run and H.run.debug and H.CPU()
+            local phase=start and (S.verifyQueue[1] and 'verify queue' or S.projectJob and 'project history' or A.FullHistory.tasks[1] and 'history codec' or 'fingerprint / sections')
+            local ok,err=pcall(A.Perf.Run,'work',S.Work)
+            if start then H.FrameTime(H.CPU()-start,phase,#S.verifyQueue) end
+            if not ok then report(err) end end
+        if N.work and N.work[1] then
+            local start=H.run and H.run.debug and H.CPU()
+            A.Perf.Run('mains',N.Work)
+            if start then H.FrameTime(H.CPU()-start,'main directory work',#N.work) end
+        end
         elapsed=elapsed+dt
         if elapsed>=.08 then
             elapsed=0
-            local start=H.Enabled() and H.CPU();local ok,err=pcall(A.Perf.Run,'tick',S.Tick);if start then H.FrameTime(H.CPU()-start) end;if not ok then report(err) end
+            local start=(H.Enabled() or A.SyncDebug.Enabled()) and H.CPU();local ok,err=pcall(A.Perf.Run,'tick',S.Tick);if start then H.FrameTime(H.CPU()-start,'sync tick') end;if not ok then report(err) end
             if H.run and H.run.mode=='full' then local good,why=pcall(H.Watchdog);if not good then report(why) end end
         end
         if S.outPending then local t=now()
             if t>=(S.sendAfter or 0) and (not S.lastSend or t-S.lastSend>=.1-1e-8) then
-                local ok,err=pcall(A.Perf.Run,'send',S.Pump,t);if not ok then report(err) end
+                local start=H.run and H.run.debug and H.CPU()
+                local ok,err=pcall(A.Perf.Run,'send',S.Pump,t)
+                if start then H.FrameTime(H.CPU()-start,'send packet',#S.queue) end
+                if not ok then report(err) end
             end
         end
     end)

@@ -2,16 +2,37 @@
 return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
  local e,d,R=a.env,a.Data(),a.Rules
  local groups={{'HUNTER','MAGE','DRUID'},{'PALADIN','ROGUE','PRIEST'},{'WARRIOR','SHAMAN','WARLOCK'}}
- for _,def in ipairs({{279024,'chest',36},{279028,'shoulders',27},{279031,'head',36},
-                      {279034,'hands',27},{279037,'legs',36},{279040,'feet',21}}) do
+ local guild={rules=a.Model.Copy(R.Get(d))}
+ guild.rules.referenceIlvl,guild.rules.referenceGP=70,50
+ local expected={head=50,shoulders=38,hands=38,feet=30,chest=53,legs=53}
+ for _,def in ipairs({{279024,'chest',44},{279028,'shoulders',31},{279031,'head',41},
+                      {279034,'hands',31},{279037,'legs',44},{279040,'feet',25}}) do
     for j,classes in ipairs(groups) do
         local key='item:'..(def[1]+j-1)
         local quotes=R.OfferPrices(d,{item=key,quality=3,itemLevel=1,equipLoc=''})
+        local prices=R.OfferPrices(guild,{item=key,quality=4,itemLevel=65,equipLoc=''})
         local count=0;for _ in pairs(quotes) do count=count+1 end;assert(count==3)
         for _,class in ipairs(classes) do
+            local gp=expected[def[2]]
+            assert(prices[class].cost==gp,key..' at ilvl 70 / 50 GP')
+            R.ValidateQuote(prices[class],gp,key,class)
             local q=quotes[class]
-            assert(q and q.cost==def[3] and q.slot==def[2] and q.itemLevel==65 and q.quality==4,key)
+            assert(q and q.cost==def[3] and q.slot==def[2] and q.itemLevel==((q.slot=='legs' or q.slot=='chest') and 72 or 70) and q.quality==4,key)
             R.ValidateQuote(q,q.cost,key,class)
+            local old=a.Model.Copy(q);old.tierReward=nil;old.rule='tier1';old.itemLevel=65
+            old.cost=R.Calculate(65,old.referenceIlvl,old.slotFactor,old.quality,old.qualityFactor,old.referenceGP)
+            R.ValidateQuote(old,old.cost,key,class)
+            if def[2]=='shoulders' then assert(old.cost==27 and q.cost==31) end
+            local tampered=a.Model.Copy(q);tampered.itemLevel=71
+            tampered.cost=R.Calculate(71,100,q.slotFactor,4)
+            assert(not pcall(R.ValidateQuote,tampered,tampered.cost,key,class))
+            local peer=chars[22].Rules
+            if chars[22].version=='1.0.3' then
+                local frozen=peer.Quote(chars[22].Data(),{item=key,quality=4,itemLevel=70},class)
+                assert(frozen.cost==old.cost);R.ValidateQuote(frozen,frozen.cost,key,class)
+                peer.ValidateQuote(q,q.cost,key,class)
+                peer.ValidateQuote(prices[class],gp,key,class)
+            end
         end
     end
  end
@@ -45,10 +66,18 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
         return v and v.status=='bidding' and c.Rules.PriceText(v.prices)==gp..' GP' and
             ((i>20 and #c.Group.TabSessions()==0) or (i<=20 and (c.Group.TabSessions()[1] or {}).sid==sid))
     end)end)
+    if id==279030 or id==279026 then
+        local tip={lines={},callbacks={}}
+        function tip:HookScript(k,f) self.callbacks[k]=f end
+        function tip:AddLine(line) self.lines[#self.lines+1]=line end
+        function tip:GetItem()return 'Simulation',link end
+        e.GameTooltip=tip;a.ItemPrice.Init();tip.callbacks.OnTooltipSetItem(tip)
+        assert(tip.lines[1]==(id==279030 and 'Redoubt: MS 38 GP / OS 10 GP' or 'Redoubt: MS 53 GP / OS 13 GP'))
+    end
     if change then R.Save(d,cfg) end
     a.Loot.Bid('+',names[2]);ticks(math.max(0,s.endsAt-clock()+.2))
     a.Loot.Finish(s);a.Loot.Assign(s,names[2]);a.Loot.Confirm(s)
-    assert(s.eventID and s.gp==gp and s.quote.rule==rule and not a.Loot.Confirm(s))
+    assert(s.eventID and s.gp==gp and (s.quote.tierReward and 'tier1' or s.quote.rule)==rule and not a.Loot.Confirm(s))
     total=total+gp
     wait('award '..id..' / '..gp..' GP',function()return all(function(c)
         local db=c.Data();local v=db.lootSessions[sid]
@@ -61,9 +90,18 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
     end)end)
     return sid
  end
+ -- Replay an actual old-format receipt alongside newly priced awards.
+ local orig=R.Quote
+ if chars[22].version=='1.0.3' then
+    R.Quote=chars[22].Rules.Quote
+    award(279036,27,'tier1')
+    R.Quote=orig
+ end
  local zero=award(999900,0,'unpriced',true)
  award(999901,0,'unpriced')
- local token=award(279030,27,'tier1')
+ R.Save(d,guild.rules)
+ local token=award(279030,38,'tier1')
+ local chest=award(279026,53,'tier1')
  local first=award(18422,30,'onyxia',false,true)
  local second=award(18423,45,'onyxia')
  a.Model.EndRaid(d,names[1],clock());a.Sync.Commit(d)
@@ -73,7 +111,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
  end,140)
  local function check(db)
     local s=db.lootSessions
-    assert(s[zero].gp==0 and s[token].gp==27 and s[first].gp==30 and s[second].gp==45)
+    assert(s[zero].gp==0 and s[token].gp==38 and s[chest].gp==53 and s[first].gp==30 and s[second].gp==45)
     assert(db.players[main[2]].gp==total and db.rules.onyxiaGP==45)
  end
  check(a.Backup.Read(a.Backup.Create(d,{},'Guild',clock())).database)

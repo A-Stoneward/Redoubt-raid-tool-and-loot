@@ -1391,7 +1391,7 @@ function U.BuildLoot(parent)
             elseif price and price.rule=='unpriced' then
                 GameTooltip:AddLine('No pricing rule / 0 GP',.8,.8,.8)
             elseif price then
-                if price.rule=='tier1' then GameTooltip:AddLine('Tier 1 reward / '..price.slot,.8,.8,.8) end
+                if price.tierReward or price.rule=='tier1' then GameTooltip:AddLine('Tier 1 reward / '..price.slot,.8,.8,.8) end
                 GameTooltip:AddLine('Calculated GP / ilvl '..price.itemLevel..' / reference '..price.referenceIlvl..' / base '..(price.referenceGP or A.Rules.DefaultReferenceGP)..' GP',.8,.8,.8)
                 GameTooltip:AddLine('Slot x'..price.slotFactor..' / quality x'..price.qualityFactor,.8,.8,.8)
             end

@@ -98,6 +98,10 @@ local function some(s,pat) for _,v in ipairs(s) do if v:find(pat,1,true) then re
 local function ticks(n)for _=1,math.ceil(n/frame) do step() end end
 local function history(c,id) local n=0;for _,g in ipairs(c.Model.HistoryFolders(c.Data())) do for _,row in ipairs(g.rows) do if row.event.id==id then n=n+1 end end end;return n end
 local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then local j=assert(c.Sync.jobs['E:*:'..eid]);return j.direct or j.id,eid end end end end
+if arg[1]=='trace104' then
+ assert(loadfile('tests/trace104.lua'))()(chars,make,names,main,ticks,clock)
+ return
+end
 -- RRT_PREVIOUS points at the released 0.9.8 addon for the Season 1 simulation.
 local migrating=arg[1]=='season2' or arg[1]=='mixed98' or arg[1]=='upgrade100'
 for i=1,#names do chars[i]=make(i,migrating and (assert(previous)..'/') or nil) end

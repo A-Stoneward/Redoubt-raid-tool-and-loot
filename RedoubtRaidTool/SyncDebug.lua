@@ -23,11 +23,17 @@ end
 function D.Toggle()
     ui().syncDebug=not D.Enabled()
     local r=A.HistorySync.run
-    if r then r.debug=D.Enabled();for _,x in pairs(r.observed) do x.steps=r.debug and (x.steps or {}) or nil end end
+    if r then
+        r.debug=D.Enabled()
+        if r.debug then A.SyncTrace.Start(r) else r.trace=nil end
+        for _,c in pairs(r.selected) do
+            c.trace=nil;if r.debug and c.peer then A.SyncTrace.Attach(c) end
+        end
+        for _,x in pairs(r.observed) do x.steps=r.debug and (x.steps or {}) or nil end end
 end
 local why={hash='record content does not match ID',invalid='invalid record',auth='waiting for author verification',
     conflict='history conflict',audit='invalid journal index',rebuild='could not rebuild history',rows='invalid history summary',
-    peer='peer reported failure; no details',idle='no protocol reply for 110 s',stuck='no progress for 140 s',limit='session time limit',
+    peer='peer reported failure; no details',idle='no protocol reply for 110 s',stuck='no comparison progress for 140 s',loginNoWrite='no applied records for 240 s (login)',limit='session time limit',
     replyMissing='no fingerprint or transfer reply after retry',offline='peer no longer compatible or available',legacy='older protocol cannot confirm complete integrity',
     missing='both peers lack a valid original',damaged='unresolved damaged history',localBusy='local history not ready',
     localQueue='fingerprint still in local send queue after 45 s',loginIdle='no traffic for 45 s',loginStuck='no progress for 100 s',discover='discovery timed out',interrupted='local sync restarted'}
@@ -95,7 +101,7 @@ function D.TraceMessage(m,p,ch)
     end
     return true
 end
-function D.Start(r) r.debug=D.Enabled();r.observed={} end
+function D.Start(r) r.debug=D.Enabled();r.observed={};A.SyncTrace.Start(r) end
 function D.Peer(r,p)
     local x=r.observed[p]
     if not x then x={peer=p,remote=version(p),sent=0,localIn=0,localPut=0,steps=r.debug and {} or nil};r.observed[p]=x end
@@ -159,15 +165,20 @@ function D.Live(r)
         ('Discovery: guild send %s; first reply %s; compatible %d/%d; roster probes visited %d/%s'):format(ago(r.broadcastAt),ago(r.first),n,count(r.peers),math.max(0,(r.pos or 1)-1),r.probes and #r.probes or '?'),
         ('Local: history tick returned %s; guild bound %s; channel registered %s; roster rows %d; fingerprint %s'):format(ago(r.tickOK),tostring(s.bound==true and not s.inactive),tostring(not not s.registered),#(s.members or {}),not fp and 'not loaded' or fp.invalidKey and 'invalid' or fp.root and fp.root:sub(1,12) or ('building (unchecked %d; remaining blocks %d)'):format(count(fp.unknown),count(fp.dirty))),
         ('Queues: outbound %d raw / %d jobs; incoming assemblies %d; content checks %d; unknown roster senders %d; throttled %d times this run; last send failure %s'):format(#(s.queue or {}),count(s.jobs),count(s.rx),#(s.verifyQueue or {}),(diag.unknown or 0)-(r.unknownAtStart or 0),r.throttles or 0,r.sendFailure or 'none'),
-        ('Transfer: %d received / %d sent records; %d bytes / %d packets with selected peers; last progress %s'):format(r.rx,r.tx,r.bytes,r.parts,ago(r.usefulAt))
+        ('Transfer: %d received / %d sent records; %d bytes / %d packets with selected peers; last progress %s'):format(A.SyncTrace.Received(r),r.tx,r.bytes,r.parts,ago(r.usefulAt))
     }
+    if r.debug and not r.finalResult then
+        local p=r.active or (r.mode=='login' and next(r.selected))
+        if p then lines[#lines+1]=A.SyncTrace.Detail(r.selected[p],r.observed[p]) end
+        lines[#lines+1]=A.SyncTrace.Total(r)
+    end
     if job then lines[#lines+1]=('Local history audit: %d/%d'):format(job.i-1,#job.ids) end
     if r.fault then lines[#lines+1]='Last local error: '..r.fault..' ('..ago(r.faultAt)..')' end
     local keys={};for p in pairs(r.peers) do keys[#keys+1]=p end;table.sort(keys)
     for i=1,math.min(40,#keys) do
         local p=keys[i];local c=r.selected[p];local x=r.observed[p] or {}
-        local state=not c and (A.Versions.Allows(p) and 'not selected' or 'not compatible') or c.failed and (c.failure or 'failed') or c.confirmedRoot and 'fingerprint confirmed' or not c.started and r.order and 'queued' or c.same and 'matched' or c.fast and not c.openAt and not c.remote and 'waiting for local fingerprint' or c.pulled and not r.push and 'waiting for other partners' or x.wait or 'discovered'
-        lines[#lines+1]=('%s %s | %s | last reply: %s (%s) | records sent/received/written: %d/%d/%d'):format(label(p),version(p),state,x.reply or 'discovery',ago(x.replyAt or x.found),x.sent or 0,x.localIn or 0,x.localPut or 0)
+        local state=not c and (A.Versions.Allows(p) and 'not selected' or 'not compatible') or c.failed and (c.failure or 'failed') or c.confirmedRoot and 'fingerprint confirmed' or not c.started and r.order and 'queued' or c.same and 'matched' or c.fast and not c.openAt and not c.remote and 'waiting for local fingerprint' or c.pulled and not r.push and 'waiting for other partners' or A.SyncTrace.State(c,x) or x.wait or 'discovered'
+        lines[#lines+1]=('%s %s | %s | last reply: %s (%s) | records sent/received/written: %d/%d/%d'):format(label(p),version(p),state,x.reply or 'discovery',ago(x.replyAt or x.found),x.sent or 0,c and A.SyncTrace.Received(r,c) or x.localIn or 0,x.localPut or 0)
     end
     if #keys>40 then lines[#lines+1]=('... %d more peers'):format(#keys-40) end
     return table.concat(lines,'\n')
@@ -181,13 +192,18 @@ function D.End(r,p,ok,reason)
     local x=p and D.Peer(r,p) or {};local at=clock()
     local lines={('%s %s | %s %s -> %s %s | %s at %s'):format(r.mode,r.id,A.Compat.CharacterLabel(A.Compat.Actor()),A.version,
         p and label(p) or '(discovery)',x.remote or '?',reason or (ok and 'complete' or 'partial'),delta(r,at))}
+    local c=p and r.selected[p]
+    if r.debug then
+        lines[#lines+1]=A.SyncTrace.Detail(c,x,ok)
+        lines[#lines+1]=A.SyncTrace.Total(r)
+    end
     if x.last then lines[#lines+1]='Last confirmed: '..x.last..' at '..delta(r,x.lastAt) end
     if x.reply then lines[#lines+1]='Last peer reply: '..x.reply..' at '..delta(r,x.replyAt) end
     local failure=A.Sync.projectError
     if not ok and failure and failure.epoch==A.FullHistory.epoch then lines[#lines+1]='Local history replay failed: '..failure.reason end
-    if not ok and x.wait then lines[#lines+1]='Waiting for: '..x.wait end
+    if not ok and not (c and c.trace) and x.wait and x.wait~='local content check' then lines[#lines+1]='Waiting for: '..x.wait end
     if x.remoteState then lines[#lines+1]='Peer last reported: '..x.remoteState end
-    if p then lines[#lines+1]=('Records: sent %s; peer received %s; peer wrote %s; locally received %s; locally wrote %s'):format(qty(x.sent),qty(x.peerIn),qty(x.peerPut),qty(x.localIn),qty(x.localPut)) end
+    if p then lines[#lines+1]=('Records: sent %s; peer received %s; peer wrote %s; locally received %s; locally wrote %s'):format(qty(x.sent),qty(x.peerIn),qty(x.peerPut),qty(c and A.SyncTrace.Received(r,c) or x.localIn),qty(x.localPut)) end
     if r.debug and p then
         local function at(v)return v and delta(r,v) or '-' end
         lines[#lines+1]=('Timeline: found %s; selected %s; discovery finished %s; fingerprint queued/sent/answered %s/%s/%s (%d sends); missing range known %s; first/last batch received %s/%s; first/last write %s/%s; longest write gap %.2fs'):format(at(x.found),at(x.selectedAt),at(r.discoveryDone),at(x.probeQueued),at(x.probeSent),at(x.answerAt),x.probes or 0,at(x.planAt),at(x.firstBatch),at(x.lastBatch),at(x.firstWrite),at(x.lastWrite),x.maxWriteGap or 0)
@@ -217,11 +233,20 @@ function D.Text()
         if cfg.syncDebugFailure and s:sub(1,#cfg.syncDebugFailure)==cfg.syncDebugFailure then a[1]='Last incomplete sync:\n'..s
         else a[#a+1]=s end
     end
-    if cfg.syncRunSnapshot then table.insert(a,1,cfg.syncRunSnapshot) end
+    if cfg.syncRunSnapshot then a[#a+1]=cfg.syncRunSnapshot end
     local inbound={}
     for p,c in pairs(A.FullHistory.watch or {}) do
         if #inbound>=40 then break end
         inbound[#inbound+1]=('%s %s | run %s | last request %s | %s | locally added %d, repaired %d'):format(label(p),version(p),c.run,ago(c.at),c.failed and (c.failure or 'failed') or c.auth and next(c.auth) and 'waiting for author' or c.check and 'final comparison' or c.reply and 'preparing summary' or 'waiting for next request',c.add or 0,c.repair or 0)
+    end
+    if D.Enabled() then
+        if A.SyncTrace.review then table.insert(a,1,A.SyncTrace.review) end
+        local n=0
+        for p,c in pairs(A.FullHistory.watch or {}) do
+            if n>=4 then break end
+            if c.trace then inbound[#inbound+1]=label(p)..' '..version(p)..' / '..A.SyncTrace.Detail(c);n=n+1 end
+        end
+        for _,v in ipairs(A.SyncTrace.served or {}) do a[#a+1]=v end
     end
     local traces={}
     for _,x in ipairs(cfg.syncHandshakeLog or {}) do

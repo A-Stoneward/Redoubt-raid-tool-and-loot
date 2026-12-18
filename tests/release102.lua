@@ -8,7 +8,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
  assert(not pcall(chars[2].Rules.Save,chars[2].Data(),cfg))
  local ranged=R.OfferPrices(d,{item='item:200',quality=4,itemLevel=100,equipLoc='INVTYPE_RANGED'})
  assert(R.BidQuote(ranged.HUNTER,.25).cost==50 and R.BidQuote(ranged.WARRIOR,.25).cost==5)
- for id,gp in pairs({[18422]=8,[279030]=7,[999901]=0}) do
+ for id,gp in pairs({[18422]=8,[279030]=8,[999901]=0}) do
     local item='item:'..id
     local q=R.Quote(d,{item=item,quality=4,itemLevel=1,equipLoc=''},'WARRIOR')
     local discounted=R.BidQuote(q,.25);R.ValidateQuote(discounted,gp,item)

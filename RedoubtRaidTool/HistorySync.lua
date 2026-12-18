@@ -9,7 +9,12 @@ local function ms(t)return math.floor(t*1000+.5) end
 function H.Enabled()return A.db and A.db.ui and A.db.ui.syncMeasurements end
 function H.CPU()return debugprofilestop and debugprofilestop() or os and os.clock and os.clock()*1000 or clock()*1000 end
 function H.Record(s)if H.Enabled() then H.lines=H.lines or {};table.insert(H.lines,1,s);H.lines[13]=nil end end
-function H.FrameTime(cost)if H.Enabled() and H.run then H.run.peak=math.max(H.run.peak,cost) end end
+function H.FrameTime(cost,operation,size)
+    if H.run and (H.Enabled() or H.run.debug) then
+        H.run.peak=math.max(H.run.peak,cost)
+        if H.run.debug then A.SyncTrace.Peak(operation or 'verification',cost,size) end
+    end
+end
 function H.Text()
     local lines={};for i,v in ipairs(H.lines or {}) do lines[i]=v end
     if H.Enabled() and H.buffSamples and H.buffSamples>0 then
@@ -62,6 +67,7 @@ local function finish(r,result)
         summary='full sync over, '..(result=='discovery timed out' and 'partial sync (discovery timed out)' or next(r.selected) and ('synced '..(r.completed or 0)..((r.completed==1) and ' database' or ' databases')) or 'no partners')
         if result=='partial' then summary=summary..', partial sync' end
     end
+    if r.debug and r.trace then H.Record(A.SyncTrace.Total(r)) end
     if r.mode=='login' and names[1] then
         D.End(r,names[1],result=='matched',result=='matched' and summary or (r.failure or 'incomplete'))
     elseif #names==0 then
@@ -69,7 +75,7 @@ local function finish(r,result)
     end
     r.finalResult=result;H.last=summary
     if r.mode=='full' and (r.debug or result=='discovery timed out' or #names>(r.completed or 0)) then D.Snapshot(r,'Last full sync ('..result..')') end
-    H.Record(('%s %d ms; first reply %s ms; last apply %s ms; RX/TX %d/%d transactions; %d bytes / %d packets; pending %d; peak step %.2f ms'):format(summary,ms(clock()-r.start),r.first and ms(r.first-r.start) or '-',r.applied and ms(r.applied-r.start) or '-',r.rx,r.tx,r.bytes,r.parts,gaps(A.Sync),r.peak))
+    H.Record(('%s %d ms; first reply %s ms; last apply %s ms; RX/TX %d/%d transactions; %d bytes / %d packets; pending %d; peak step %.2f ms'):format(summary,ms(clock()-r.start),r.first and ms(r.first-r.start) or '-',r.applied and ms(r.applied-r.start) or '-',A.SyncTrace.Received(r),r.tx,r.bytes,r.parts,gaps(A.Sync),r.peak))
     if r.mode=='login' then for p in pairs(r.selected) do H.io.packet({t='hd',run=r.id},p,2) end end
     H.run=nil
     if (r.mode=='login' and result=='matched') or (r.mode=='full' and result=='complete' and (r.completed or 0)>0) then
@@ -192,6 +198,7 @@ function H.Mark(id,peer,to,phase)
     elseif phase=='c' then H.io.raw('TA|c|'..id,dest) end
 end
 function H.Applied(e)
+    A.SyncTrace.Result(e,'added')
     local r=H.run
     if r then
         r.last=clock();r.progress=clock();r.applied=clock()
@@ -335,7 +342,7 @@ local function tick()
         if #pool==0 then pool=regular end
         if #pool==0 then finish(r,'no compatible reply');return end
         local p=pool[math.random(#pool)];r.selected[p]={}
-        r.chosen=true;r.selectedAt=t;r.usefulAt=t
+        r.chosen=true;r.selectedAt=t;r.discoveryDone=t;r.usefulAt=t;D.Peer(r,p).selectedAt=t
         if A.Versions.Fingerprint(p) then A.FullHistory.Select(r,p)
         else D.Step(r,p,'summary requested');D.Wait(r,p,'history summary');H.io.packet({t='hq',run=r.id,diag=r.debug and 1 or nil},p,1) end
     end
@@ -344,7 +351,9 @@ local function tick()
         -- without end. After four minutes without a stored record, close it;
         -- the background comparison continues with other members.
         if A.HistoryFingerprint.View() and t-math.max(r.applied or 0,r.selectedAt or r.start)>240 then
-            r.failure=D.Error('stuck');if A.Sync.StopHistoryRun then A.Sync.StopHistoryRun(r) end
+            r.failure=D.Error('loginNoWrite')
+            if r.debug then local _,c=next(r.selected);A.SyncTrace.Freeze(c) end
+            if A.Sync.StopHistoryRun then A.Sync.StopHistoryRun(r) end
             finish(r,'partial');return
         end
         A.FullHistory.Run(r,finish);return

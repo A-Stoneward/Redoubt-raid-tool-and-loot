@@ -106,8 +106,8 @@ end
 local equipSlots={INVTYPE_2HWEAPON='twoHand',INVTYPE_WEAPON='oneHand',INVTYPE_WEAPONMAINHAND='oneHand',INVTYPE_WEAPONOFFHAND='offHand',INVTYPE_HOLDABLE='offHand',
     INVTYPE_HEAD='head',INVTYPE_CHEST='chest',INVTYPE_ROBE='chest',INVTYPE_LEGS='legs',INVTYPE_SHIELD='shield',INVTYPE_SHOULDER='shoulders',
     INVTYPE_HAND='hands',INVTYPE_WAIST='waist',INVTYPE_FEET='feet',INVTYPE_FINGER='finger',INVTYPE_NECK='neck',INVTYPE_CLOAK='back',INVTYPE_WRIST='wrist',INVTYPE_TRINKET='trinket'}
--- Forever Tier 1 raid rewards are ilvl 65 epics. These are token IDs,
--- not the similarly named crafted pieces. Keep class gates in the offer.
+-- Price the epic reward, not the token. All three class sets share these levels.
+local rewardLevel={head=70,shoulders=70,hands=70,feet=70,chest=72,legs=72}
 local tierSlots,tierClasses={},{}
 local warden={HUNTER=true,MAGE=true,DRUID=true}
 local sentinel={PALADIN=true,ROGUE=true,PRIEST=true}
@@ -171,7 +171,7 @@ function R.Quote(database,info,class)
     local level,quality=info.itemLevel,info.quality
     if classes then
         assert(not class or classes[class],'This class cannot use this T1 token.')
-        level,quality=65,4
+        level,quality=rewardLevel[slot],4
     elseif classSlot(info.equipLoc) and not slot then error(err)
     elseif not slot or not qualityGroup[quality] then
         assert(type(info.equipLoc)=='string' and type(info.item)=='string' and info.item:match('^item:%d+$')
@@ -184,7 +184,9 @@ function R.Quote(database,info,class)
     if class=='HUNTER' and not classes and melee(info.equipLoc) then factor=.2 end
     local baseGP=referenceGP(rules.referenceGP)
     local cost=R.Calculate(level,rules.referenceIlvl,factor,quality,qualityFactor,baseGP)
-    return {mode='formula',rule=classes and 'tier1' or nil,itemLevel=level,referenceIlvl=rules.referenceIlvl,referenceGP=baseGP,slot=slot,slotFactor=factor,
+    -- Pre-1.0.4 clients require exactly 65 for rule='tier1'. Use the standard
+    -- formula with an optional marker so older peers replay the same receipt.
+    return {mode='formula',tierReward=classes and true or nil,itemLevel=level,referenceIlvl=rules.referenceIlvl,referenceGP=baseGP,slot=slot,slotFactor=factor,
         quality=quality,qualityFactor=qualityFactor,cost=cost}
 end
 local function osCost(cost,factor)
@@ -206,7 +208,12 @@ function R.ValidateQuote(quote,cost,item,class)
         assert(not class and not quote.rule and finite(quote.msCost,0,100000000) and quote.msCost%1==0
             and cost==osCost(quote.msCost,factor) and quote.referenceGP==cost,'Invalid offspec price.')
     else assert(quote.msCost==nil,'Missing offspec factor.') end
-    if quote.rule=='onyxia' then
+    if quote.tierReward~=nil then
+        local slot=tierSlots[item]
+        assert(quote.tierReward==true and not quote.rule and not quote.osFactor and slot and quote.slot==slot
+            and (not class or tierClasses[item][class]) and quote.quality==4 and quote.itemLevel==rewardLevel[slot],
+            'Invalid T1 reward price.')
+    elseif quote.rule=='onyxia' then
         assert(onyxia(item) and quote.slot=='head' and quote.quality==4 and quote.qualityFactor==1 and quote.slotFactor==1
             and quote.itemLevel==60 and quote.referenceIlvl==60 and quote.referenceGP==cost,'Invalid Head of Onyxia price.')
     elseif quote.rule=='tier1' then
