@@ -44,12 +44,29 @@ return function(A,rid)
  A.Instances={{name='UBRS',size=10,bosses={'General Drakkisath'}}}
  for _,file in ipairs({'Theme','BuffAlert','ToolsUI','UI'}) do assert(loadfile('RedoubtRaidTool/'..file..'.lua','t',E))('RRT',A) end
  local U=A.UI;U.Create()
+ U.frame:Hide();U.LootWarning('Group Loot')
+ local banner=U.lootWarning
+ assert(banner:IsVisible() and banner.mouse==false and banner.method.txt:find('Group Loot'))
+ U.LootWarning('Round Robin');assert(banner==U.lootWarning and banner.method.txt:find('Round Robin'))
+ U.LootWarning(nil);assert(not banner:IsVisible());U.frame:Show()
  assert(U.frame.w==1664 and U.frame.h==1000 and U.logo.w==136 and U.logo.h==136)
  assert(U.nav.Raid.w==224 and U.nav.Raid.h==68 and U.startButton.w==388 and U.startButton.h==50)
  assert(U.header.h==110 and A.db.ui.layout==3 and A.db.ui.position==nil)
  for _,tab in ipairs({'Raid','Guild','Loot','History','Consumables','Tools','Settings','Export','Import'}) do
   assert(U.pages[tab] and U.nav[tab],tab);U.Show(tab);assert(U.pages[tab]:IsVisible(),tab)
  end
+ local d=A.Data()
+ d.players.Departed={name='Departed',ep=0,gp=50,rank='Member'}
+ A.Sync.Dirty(d);A.Sync.Commit(d)
+ A.guildComplete=true;A.Safe=function(fn)fn();return true end
+ U.Show('Guild');U.accountView='unlinked';U.RefreshGuild()
+ local first=U.guildRows[1]
+ local dir=A.MainDirectory
+ dir.rx={};U.RefreshGuild();assert(first.data.rank=='Unverified' and not first.manage:IsShown())
+ dir.rx=nil;U.RefreshGuild();assert(first.manage:IsShown() and first.data.key=='Departed')
+ first.manage.scripts.OnClick()
+ assert(U.dialog.note.txt:find('Account ID: Departed') and U.dialog.confirm.caption.txt=='Remove')
+ U.dialog.cancel.scripts.OnClick();assert(d.players.Departed)
  U.Show('Settings')
  local p=U.pointSettings
  assert(p.attendanceEP:GetText()=='10' and p.referenceGP:GetText()=='100')

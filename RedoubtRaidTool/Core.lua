@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.4'
+A.version='1.0.5'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -78,7 +78,8 @@ Main lookup and EP/GP ignore letter case. Changes are recorded once for the shar
 Guild rank comes from the current guild roster. Browsing Guild never changes balances.
 Prio = EP / GP, with a minimum of 50 GP.
 Decay applies once per shared account, including offline players. Fractional points are retained.
-Existing rank priorities are retained, then Prio, then character name.
+Within each bid type, higher Prio wins; ties use character name. Guild rank and Main/Alt do not break ties.
+Officers can remove unused accounts or restore archived profiles under Guild > Show all accounts > Unlinked only.
 Attendance EP is set in Settings (default 10), once per Main per raid. Only Guild Master, Officer and Officer Alt can change EP/GP.
 Loot sessions: Ctrl+Shift+Left Click a bag item. Settings controls bidding time (5-300 seconds; default 15). The ML counts down the last 5 seconds in group chat. The announcement includes the GP price.
 Raid / Active Loot Session shows competitions from this raid only. Type + for main spec, os for offspec or - to withdraw.

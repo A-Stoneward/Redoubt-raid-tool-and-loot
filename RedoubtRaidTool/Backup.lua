@@ -120,6 +120,12 @@ function B.Validate(bundle,allowPendingStart,step)
     if d.rules then A.Rules.Validate(d.rules) end
     for _,key in ipairs({'players','characters','classes','ranks','ledger','raids'}) do tab(d[key]) end
     for key,p in pairs(d.players) do str(key);tab(p);str(p.name);str(p.rank);num(p.ep,0,100000000);num(p.gp,0,100000000) end
+    if d.retired then
+        for key,v in pairs(tab(d.retired)) do
+            A.Profiles.Validate(v)
+            assert(key==v.key and (v.action=='remove' or v.action=='archive' and d.players[key]),'Invalid archived profile.')
+        end
+    end
     for char,main in pairs(d.characters) do str(char);str(main);assert(d.players[main],'Character refers to an unknown Main.') end
     for char,class in pairs(d.classes) do str(char);assert(A.Compat.ValidClass(class),'Invalid class in backup.') end
     for rank,priority in pairs(d.ranks) do str(rank);integer(priority,0) end

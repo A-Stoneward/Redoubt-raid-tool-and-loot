@@ -1,7 +1,7 @@
 local _,A=...
 local J={};A.Journal=J
 local M,B,C=A.Model,A.Backup,A.Compat
-local fields={'schema','season','players','characters','classes','ranks','ledger','nextID','raids','rules','lastRaid','lootSessions','nextLootID','journalOrder'}
+local fields={'schema','season','players','characters','classes','ranks','ledger','nextID','raids','rules','lastRaid','lootSessions','nextLootID','journalOrder','retired'}
 local stride=4294967296
 function J.ID(d,nextID)
     if not A.db or d~=A.Data() then return nextID end
@@ -415,6 +415,7 @@ function J.Project(entries,start,step)
     for _,env in ipairs(order) do if step then step() end;
         local o=env.body.op
         if o.restore then d=M.Copy(o.restore,step);index()end
+        if o.profile then A.Profiles.Apply(d,o.profile,env.body.by) end
         for k,r in pairs(o.players or {})do
             local p=d.players[k] or {ep=0,gp=50};d.players[k]=p;p.rank=r.rank;p.name=r.name
         end
@@ -513,6 +514,7 @@ function J.Project(entries,start,step)
     if root or (not start) then M.RepairRaidEnds(d) end
     -- The active group is local state, never selected by history order.
     d.activeRaid=nil
+    if d.retired then A.Profiles.Prune(d,step) end
     d.journalOrder=1;J.Validate(d,true,step);return d
 end
 function J.Apply(d,s)

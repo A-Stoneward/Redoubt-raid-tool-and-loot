@@ -26,10 +26,11 @@ local function rosterKey(n) return C.RosterNameKey(n) end
 -- A typed Main name or any character name resolves to the shared Main account.
 function S.Resolve(d,name)
     name=O.Trim(C.Text(name) or '');if name=='' then return nil,'Empty name.' end
-    for key,p in pairs(d.players) do if same(key,name) or same(p.name or key,name) then return p.name or key end end
+    for key,p in pairs(d.players) do if not (d.retired and d.retired[key]) and (same(key,name) or same(p.name or key,name)) then return p.name or key end end
     local wanted=rosterKey(name)
     for character,main in pairs(d.characters) do
         if same(character,name) or (wanted and rosterKey(character)==wanted) then
+            if d.retired and d.retired[main] then return nil,'Profile archived.' end
             local p=d.players[main];return p and (p.name or main) or main
         end
     end
@@ -169,7 +170,7 @@ function S.Lines()
     lines[1]=('Standby list (%d)  /  %d%% of raid EP  /  automatic: %s'):format(#s.list,s.pct,s.auto and 'on' or 'off')
     if #s.list==0 then lines[#lines+1]='  (empty)' end
     for _,main in ipairs(s.list) do
-        local key;for k,p in pairs(d.players) do if same(p.name or k,main) or same(k,main) then key=k;break end end
+        local key;for k,p in pairs(d.players) do if not (d.retired and d.retired[k]) and (same(p.name or k,main) or same(k,main)) then key=k;break end end
         local p=key and d.players[key]
         lines[#lines+1]=('  %s%s%s'):format(O.Pad(main,24),p and ('EP '..O.Num(p.ep)..'  GP '..O.Num(p.gp)) or 'no account yet',S.InRaid(main) and '   (in the raid now: skipped)' or '')
     end

@@ -120,6 +120,25 @@ if multi then
  local bid=b.Model.StartRaid(b.Data(),'UBRS',names[11],clock());roster(b);assert(aid~=bid)
  for _,x in ipairs({{a,1,aid},{b,11,bid}}) do local c,i=x[1],x[2];local ns={};for j=i,i+9 do ns[#ns+1]=names[j] end;c.Model.Checkpoint(c.Data(),'Start',ns,names[i],clock());c.Sync.Commit(c.Data()) end
  wait('both runs / local binding',function()return all(function(c,i)local db=c.Data();return db.raids[aid] and db.raids[bid] and db.activeRaid==(i<=10 and aid or i<=20 and bid or nil) end) end)
+ if arg[1]=='parallel' then
+    -- A uses Group Loot, B uses ML, while three guild members are not in either raid.
+    local prev,shown={},{}
+    for i,c in ipairs(chars) do
+        prev[i]=c.env.GetLootMethod
+        if i<=10 or i>20 then c.env.GetLootMethod=function()return 'group' end end
+        c.UI={Refresh=function()end,LootWarning=function(method)shown[i]=method end}
+        c.Group.frame:OnEvent('PARTY_LOOT_METHOD_CHANGED')
+    end
+    ticks(.2)
+    for i,c in ipairs(chars) do
+        assert(shown[i]==(i<=10 and 'Group Loot' or nil))
+        c.env.GetLootMethod=function()return 'master' end -- ML name unavailable
+        c.Group.frame:OnEvent('PARTY_LOOT_METHOD_CHANGED')
+    end
+    ticks(.2);assert(not next(shown))
+    for i,c in ipairs(chars) do c.UI=nil;c.env.GetLootMethod=prev[i] end
+    print('PASS: Master Looter warning scoped to group A and cleared without an ML name')
+ end
  if arg[1]=='release100' then
     assert(loadfile('tests/release100.lua'))()(chars,names,main,switched,notes,aid,bid,clock,ticks,wait,all,link,make)
     return
@@ -188,8 +207,8 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
-if arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' then
- assert(loadfile('tests/'..arg[1]..'.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
+if arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
+ assert(loadfile('tests/'..arg[1]..'.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link,ranks)
  return
 end
 if arg[1]=='release98' then
@@ -213,7 +232,10 @@ for i,c in ipairs(chars) do
  end
 end
 for _,c in ipairs(chars) do for j=1,23 do local p=c.Data().players[main[j]];local expected=(j<20 and 10 or 0)+(faults and j==1 and c~=chars[23] and 1 or 0);assert((p and p.ep or 0)==expected,'attendance total '..j) end end
-if arg[1]=='ui96' then assert(loadfile('tests/ui96.lua'))()(a,rid);return end
+if arg[1]=='ui96' then
+ wait('officer notes ready',function()return not a.MainDirectory.rx and a.Sync.notesScanned end)
+ assert(loadfile('tests/ui96.lua'))()(a,rid);return
+end
 if faults then assert(not chars[23].Sync.store.entries[missing]);for _,v in pairs(blocked) do assert(v.hit) end end
 local assess={};for i=1,20 do assess[i]={character=names[i],bossKill=i~=20,topDamage=i==2} end
 a.BossChat.Confirm(d,'General Drakkisath',names[1],clock(),assess);a.Sync.Commit(d)

@@ -38,6 +38,20 @@ local function label(parent,text,x,y,w,size,color,role)
     f:SetPoint('TOPLEFT',x,-y); f:SetWidth(w); f:SetHeight((size or 12)+8); f:SetJustifyH('LEFT'); f:SetWordWrap(false)
     f:SetTextColor(unpack(color or (role=='section' and C.gold or C.text))); f:SetText(text or ''); return f
 end
+function U.LootWarning(method)
+    local f=U.lootWarning
+    if not method then if f then f:Hide() end;return end
+    if not f then
+        f=CreateFrame('Frame',nil,UIParent);U.lootWarning=f
+        f:SetFrameStrata('DIALOG');f:EnableMouse(false);f:SetSize(800,86);f:SetPoint('CENTER',0,125)
+        if UIParent.GetWidth then f:SetScale(math.min(1,UIParent:GetWidth()/820)) end
+        fill(f,{.12,0,0,.8})
+        local warning=label(f,'WARNING: MASTER LOOTER IS NOT ENABLED!',0,6,800,29,{1,.15,.12,1})
+        warning:SetJustifyH('CENTER')
+        f.method=label(f,'',0,47,800,19);f.method:SetJustifyH('CENTER')
+    end
+    f.method:SetText('Current loot method: '..method);f:Show()
+end
 local function button(parent,text,x,y,w,h,fn,accent,size)
     local b=CreateFrame('Button',nil,parent); b:SetSize(w,h or 30); b:SetPoint('TOPLEFT',x,-y)
     b.base=accent and C.red or C.row; b.bg=fill(b,b.base)
@@ -1239,9 +1253,10 @@ function U.RefreshLootView(p,offer)
     local ranks={[7]='Guild Master',[6]='Officer',[5]='Carry',[4]='Core Raider',[3]='Raider',[2]='Member',[1]='Newbie',[0]='Alt'}
     -- Keep bid snapshots and their priority order intact. A manual recipient
     -- outside that list gets a display-only row; they did not submit a bid.
+    local bids=A.Loot.DisplayBids(offer)
     local waiting=offer.waiting or {}
     local function bidAt(i)
-        local r=offer.r[i];if r then return r end
+        local r=bids[i];if r then return r end
         local name=waiting[i-#offer.r];if name then return {name,'—',nil,'waiting'} end
     end
     local bidCount=#offer.r+#waiting
@@ -1902,6 +1917,27 @@ local function guildCharacterTooltip(self)
     local class=entry.class and (entry.class:sub(1,1):upper()..entry.class:sub(2):lower()) or 'Unknown class'
     GameTooltip:AddLine(class..' / '..entry.rank,1,1,1);GameTooltip:Show()
 end
+local function manageProfile(row)
+    if not row.data or not row.data.unlinked or U.accountView~='unlinked' then return end
+    A.Safe(function()
+        local info=A.Profiles.Preview(row.data.key)
+        local restore=info.action=='restore'
+        local action=restore and 'Restore' or info.empty and 'Remove' or 'Archive'
+        local description=restore and 'Return this profile to active use with its original balances.'
+            or info.empty and 'Remove this empty profile from the guild database.'
+            or 'Archive this profile for the guild. History and balances are kept. You can restore it later.'
+        local last=info.last>0 and date('%d.%m.%Y %H:%M',info.last) or 'None'
+        local characters=#info.characters>0 and table.concat(info.characters,', ') or 'None'
+        local note=table.concat({'Account ID: '..info.key,'Main: '..info.name,
+            'EP: '..fmt(info.ep)..'     GP: '..fmt(info.gp),
+            'History events: '..info.records..'     Last activity: '..last,
+            'Characters: '..characters,'',description},'\n')
+        U.Dialog(action..' profile?',{},function()
+            A.Sync.ChangeProfile(info)
+            A.Print(info.key..': profile '..(restore and 'restored.' or info.empty and 'removed.' or 'archived.'))
+        end,note,math.min(24,9+math.ceil(#note/55)),action)
+    end)
+end
 function U.BuildGuild(parent)
     local p=box(parent,L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,C.panel);U.pages.Guild=p
     U.guildOffset=0;U.guildRows={};U.guildHeaders={};U.guildSort='rank';U.guildDescending=false
@@ -1929,6 +1965,8 @@ function U.BuildGuild(parent)
         row.primary=CreateFrame('Button',nil,row);row.primary:SetSize(32,32);row.primary:SetPoint('LEFT',16,0)
         row.primary.icon=row.primary:CreateTexture(nil,'ARTWORK');row.primary.icon:SetAllPoints()
         row.primary:SetScript('OnEnter',guildCharacterTooltip);row.primary:SetScript('OnLeave',function() GameTooltip:Hide() end)
+        row.manage=button(row,'Remove profile',guildColumns[4][2]+8,6,152,30,function() manageProfile(row) end,nil,13)
+        row.manage:Hide()
         row.more=label(row,'',guildColumns[4][2]+guildColumns[4][3]-30,11,26,13,C.muted)
         row:SetScript('OnEnter',function(self)
             if not self.data then return end
@@ -1979,6 +2017,7 @@ function U.RefreshGuild()
     local ready=A.guildComplete and A.Sync.bound and not directory.rx and
         (A.Sync.notesScanned or directory.observed or (directory.metrics and (directory.metrics.wait=='complete' or directory.metrics.wait=='same directory')))
     local rows=A.Model.AccountRows(A.Data(),A.GuildMembers(),U.accountView,U.guildSearch:GetText(),ready)
+    local manage=U.accountView=='unlinked' and ready and A.Access.CanEdit(A.Data())
     U.guildAccounts.caption:SetText(U.accountView and 'Guild members' or 'Show all accounts')
     U.guildUnlinked:SetShown(U.accountView~=nil)
     U.guildUnlinked.caption:SetText(U.accountView=='unlinked' and 'All accounts' or 'Unlinked only')
@@ -1993,6 +2032,8 @@ function U.RefreshGuild()
     U.guildTotal=#rows;U.guildOffset=math.max(0,math.min(U.guildOffset or 0,math.max(0,#rows-GUILD_PAGE_SIZE)))
     for i,row in ipairs(U.guildRows) do
         local data=rows[U.guildOffset+i];row.data=data
+        row.manage:SetShown(not not (manage and data and data.unlinked))
+        if data and data.unlinked then row.manage.caption:SetText(data.archived and 'Restore profile' or 'Remove profile') end
         if data then
             row:Show();row.cells[2]:SetText((data.duplicate and '|cffff9040! |r' or '')..data.main)
             row.cells[3]:SetText(data.noteOnly and 'Note only' or data.rank)
@@ -2492,7 +2533,7 @@ function U.JournalChanged(op)
     if not U.frame or not U.frame:IsVisible() then return end
     if U.view=='History' then U.RefreshHistory()
     elseif U.view=='Loot' and (op.loot or op.drops) then U.RefreshLoot()
-    elseif U.view=='Guild' and op.events then U.RefreshGuild()
+    elseif U.view=='Guild' and (op.events or op.profile) then U.RefreshGuild()
     elseif U.view=='Raid' then
         if U.lootTabShown then U.RefreshLootTab()
         elseif U.dropShown then U.RefreshDrop()

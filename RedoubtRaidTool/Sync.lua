@@ -208,6 +208,9 @@ local function resetIndex(head)
         indexNotes(e)
         if not S.lastEntry or J.Compare(S.lastEntry,e)then S.lastEntry=e end
         local b=e.body;local t=S.streams[b.pk] or {};S.streams[b.pk]=t
+        -- A pre-1.0.5 client can relay profile decisions but cannot apply them.
+        -- Its cached balances alone must not qualify as a complete projection.
+        if head and b.op and b.op.profile and not S.profileCache then valid=false end
         if head and (t[b.seq] or b.seq<1 or b.seq%1~=0) then valid=false end
         t[b.seq]=id
         if not S.high[b.pk] or b.seq>S.high[b.pk].n then S.high[b.pk]={n=b.seq,id=id} end
@@ -382,6 +385,7 @@ function S.Bind()
         S.store.scope=scope
         S.eventIndex=nil;S.held=nil
         A.HistoryFingerprint.Attach(S.store)
+        S.profileCache=type(S.store.startup)=='table' and S.store.startup.profileRules==1
         local restored,ref,head,patch=pcall(A.Startup.Restore,d,R.run)
         if not restored then ref,head=nil,nil end
         local fast=resetIndex(head)
@@ -420,6 +424,8 @@ function S.Bind()
             archive(d,'Unsigned legacy profile or pending restore.');S.store.legacy=nil;S.store.restore=nil;adopt(d,ref)
         elseif not fast and mismatch(d,ref) then
             archive(d,'Local history differs from the history journal.');adopt(d,ref)
+        elseif not fast and not J.Equal(d.retired,ref.retired) then
+            adopt(d,ref)
         elseif R.run and (R.run.fixed>0 or R.run.restored>0) and not J.Equal(d.lootSessions,visible.lootSessions) then
             -- Correct frozen PR in the materialized view too. No new ledger events.
             d.lootSessions=M.Copy(visible.lootSessions);d.rules=M.Copy(visible.rules)
@@ -618,6 +624,28 @@ local function emit(op)
         if not ok then report('Live chat: '..tostring(err)) end
     end
 end
+-- Profile decisions carry no balances, so late replay retains historical awards.
+function S.ChangeProfile(preview)
+    local d=A.Data()
+    A.Access.Require(d);S.Flush()
+    assert(S.d==d and not S.dirty and not d.pendingSetup and not S.projectJob
+        and not next(S.staged) and not next(S.verifying) and not S.store.openReceipts
+        and not S.store.needsProjection and not S.store.damaged and not A.db.pendingLocalHistoryClear,
+        'Finish history recovery before managing profiles.')
+    local info=A.Profiles.Preview(preview.key)
+    assert(J.Equal(info,preview) and J.Equal(d.players[info.key],S.canonical.players[info.key]),
+        'The profile changed. Review it again.')
+    local change={key=info.key,action=info.action,time=C.Now(),actor=C.Actor()}
+    A.Profiles.Validate(change,actor())
+    emit({profile=change})
+    for _,db in ipairs({d,S.canonical}) do
+        A.Profiles.Apply(db,change,actor());db.journalOrder=1
+        if change.action=='remove' then db.players[change.key]=nil end
+    end
+    local player=d.players[change.key]
+    S.meta.players[change.key]=player and {name=player.name,rank=player.rank} or nil
+    if A.SyncRaid then A.SyncRaid(false) end
+end
 -- The observation comes exclusively from a fresh, complete server roster.
 -- Emit one journal delta for the whole guild, including explicit clearances.
 function S.PublishNotes(d,observed)
@@ -744,6 +772,11 @@ local function envelope(env,checked)
         and type(b.by)=='string' and #b.by<=200 and finite(b.seq) and finite(b.clock) and type(b.deps)=='table'
         and ((type(b.op)=='table' and b.base==nil) or (b.op==nil and type(b.base)=='table')))
     assert(not (b.op and b.op.bidChanges) or b.v==4,'Bid delta requires journal v4.')
+    if b.op and b.op.profile then
+        assert(b.v==3,'Invalid profile operation.')
+        for k in pairs(b.op) do assert(k=='profile','Unexpected operation with profile change.') end
+        A.Profiles.Validate(b.op.profile,b.by)
+    end
     if b.v==5 or (b.op and b.op.mainNotes) then
         assert(b.v==5 and b.op and b.op.mainNotes,'Invalid Main directory version.')
         for k in pairs(b.op) do assert(k=='mainNotes','Invalid Main directory operation.') end

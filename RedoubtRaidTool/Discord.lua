@@ -68,7 +68,9 @@ local function describe(d,events)
 end
 local function standings(d)
     local rows={}
-    for main,p in pairs(d.players) do rows[#rows+1]={name=M.DisplayMain(d,main),ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp)} end
+    for main,p in pairs(d.players) do if not (d.retired and d.retired[main]) then
+        rows[#rows+1]={name=M.DisplayMain(d,main),ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp)}
+    end end
     table.sort(rows,function(a,b) if a.pr~=b.pr then return a.pr>b.pr end;return a.name<b.name end)
     local width=4;for _,r in ipairs(rows) do width=math.max(width,math.min(24,#r.name)) end
     local lines={('%-'..width..'s %8s %8s %6s'):format('Main','EP','GP','PR')}

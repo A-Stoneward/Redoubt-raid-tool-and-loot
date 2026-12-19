@@ -70,7 +70,7 @@ function P.Save(sync)
     -- Only save a view consistent with the accepted projection. In particular
     -- never promote pending bids or local-only player metadata to guild state.
     if not J.Equal(state,sync.canonical) then return end
-    g.startup={format=P.format,profile=A.db.profile,root=v.root,n=v.n,
+    g.startup={format=P.format,profileRules=1,profile=A.db.profile,root=v.root,n=v.n,
         head=A.Model.Copy(sync.head),checksum=check,patch=patch}
 end
 function P.Restore(d,repairs)

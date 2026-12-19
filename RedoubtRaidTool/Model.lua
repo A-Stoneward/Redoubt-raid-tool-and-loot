@@ -114,6 +114,7 @@ function M.AddPlayer(d,character,player,ep,gp,actor,stamp,rank,class)
     character,player,ep,gp=text(character),text(player),number(ep),number(gp)
     rank=text(rank or 'Raider')
     assert(not d.characters[character],'Postava uz existuje.')
+    assert(not (d.retired and d.retired[player]),'Profile retired.')
     assert(not d.players[player],'Hrac uz existuje; nova postava musi pouzit jeho sdileny ucet.')
     assert(ep>=0 and gp>=0,'EP a GP nesmi byt zaporne.')
     gp=math.max(M.MIN_GP,gp)
@@ -123,7 +124,7 @@ function M.AddPlayer(d,character,player,ep,gp,actor,stamp,rank,class)
 end
 function M.LinkCharacter(d,character,player,actor,stamp,class)
     character,player=text(character),text(player)
-    assert(d.players[player],'Hrac neexistuje.')
+    assert(d.players[player] and not (d.retired and d.retired[player]),'Hrac neexistuje.')
     assert(not d.characters[character],'Postava uz existuje; prelinkovani by zmenilo historii.')
     d.characters[character]=player; d.classes[character]=class
     if A.Sync then A.Sync.Dirty(d) end
@@ -131,7 +132,7 @@ end
 -- Membership is local raid evidence, not a persistent Main mapping. An old
 -- character link must remain available for history, never for awarding a PUG.
 local raidIdentities=setmetatable({},{__mode='k'})
-local function raidAccount(d,name)
+local function currentAccount(d,name)
     local index=raidIdentities[d]
     if index then
         local m=index[A.Compat.FullNameKey(name)]
@@ -143,6 +144,11 @@ local function raidAccount(d,name)
         return main and player and ((player.name or key):lower()==main:lower() or key:lower()==main:lower()) and key or false
     end
     return d.characters[name] or false
+end
+local function raidAccount(d,name)
+    local main,pug=currentAccount(d,name)
+    if d.retired and d.retired[main] then return false,pug end
+    return main,pug
 end
 function M.RecordLoot(d,character,item,reason,actor,stamp,quote,session,expectedMain,delivered)
     if A.Access then A.Access.Require(d) end
@@ -187,7 +193,7 @@ function M.MainPoints(d,main,currency,delta,reason,actor,stamp,guild,undo)
     else
         local candidates={}
         for candidate,p in pairs(d.players) do
-            if candidate:lower()==main:lower() or (p.name or candidate):lower()==main:lower() then
+            if not (d.retired and d.retired[candidate]) and (candidate:lower()==main:lower() or (p.name or candidate):lower()==main:lower()) then
                 candidates[#candidates+1]=candidate
             end
         end
@@ -299,7 +305,9 @@ function M.Decay(d,actor,stamp)
     for main,p in pairs(d.players) do
         local ep,gp=number(p.ep),number(p.gp)
         assert(ep>=0 and gp>=0,'Neplatny zustatek hrace.')
-        changes[#changes+1]={main=main,ep=ep,gp=gp,newEP=ep*.8,newGP=math.max(M.MIN_GP,gp*.8)}
+        if not (d.retired and d.retired[main]) then
+            changes[#changes+1]={main=main,ep=ep,gp=gp,newEP=ep*.8,newGP=math.max(M.MIN_GP,gp*.8)}
+        end
     end
     assert(#changes>0,'Zadni evidovani hraci pro decay.')
     table.sort(changes,function(a,b) return a.main<b.main end)
@@ -523,7 +531,7 @@ function M.Standings(d,names)
     local seen={}
     for _,name in ipairs(names) do
         local key=d.characters[name]; local p=key and d.players[key]
-        if p and not seen[name] then
+        if p and not (d.retired and d.retired[key]) and not seen[name] then
             seen[name]=true
             rows[#rows+1]={character=name,player=M.DisplayMain(d,key),key=key,rank=p.rank,priority=d.ranks[p.rank] or 0,ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp),class=d.classes[name]}
         end
@@ -644,11 +652,27 @@ local function lookupIdentity(index,name)
 end
 -- Both rosters use the same verified identity. Historical event recipients and
 -- the balances of the previous account do not follow a character that moves.
+local function playerIndex(d)
+    local index={}
+    for id,p in pairs(d.players) do
+        local name=playerKey(p.name or id)
+        if not (d.retired and d.retired[id]) then
+            if index[name]==nil then index[name]=id else index[name]=false end
+        end
+    end
+    -- A returning main with changed capitalization must not create a second account.
+    for id in pairs(d.retired or {}) do
+        local name=playerKey(d.players[id] and d.players[id].name or id)
+        if index[name]==nil then index[name]=id end
+    end
+    return index
+end
 local function noteAccount(d,byPlayer,member,directory)
     local note=M.MemberMain(d,member,directory)
     if not note then return nil,'Waiting for officer-confirmed Main' end
     local account=d.players[note] and note or byPlayer[playerKey(note)]
     if account==false then return nil,'Conflicting player names' end
+    if d.retired and d.retired[account or note] then return nil,'Profile archived' end
     return account or note
 end
 local function refreshLabels(d,guild,byPlayer,directory)
@@ -656,7 +680,7 @@ local function refreshLabels(d,guild,byPlayer,directory)
     for _,member in ipairs(guild or {}) do
         local note=M.MemberMain(d,member,directory)
         local id=note and (d.players[note] and note or byPlayer[playerKey(note)])
-        if id and playerKey(d.players[id].name or id)==playerKey(note) then
+        if id and d.players[id] and not (d.retired and d.retired[id]) and playerKey(d.players[id].name or id)==playerKey(note) then
             if labels[id]==nil then labels[id]=note
             elseif labels[id]~=note then labels[id]=false end
         end
@@ -665,18 +689,13 @@ local function refreshLabels(d,guild,byPlayer,directory)
 end
 function M.SyncRaid(d,roster,guild,actor,stamp,complete)
     local available=M.Directory(d);local directory=available or {}
-    local byPlayer,stored,liveGuild,byGUID={},{exact={},full={}},{exact={},full={}},{}
+    local byPlayer,stored,liveGuild,byGUID=playerIndex(d),{exact={},full={}},{exact={},full={}},{}
     for name in pairs(d.characters) do addIdentity(stored,name,name) end
     for _,g in ipairs(guild) do
         addIdentity(liveGuild,g.name,g)
         if g.guid then if byGUID[g.guid]==nil then byGUID[g.guid]=g else byGUID[g.guid]=false end end
     end
     if complete==nil then complete=#guild>0 end
-    for key,p in pairs(d.players) do
-        local normalized=playerKey(p.name or key)
-        if byPlayer[normalized] and byPlayer[normalized]~=key then byPlayer[normalized]=false
-        elseif byPlayer[normalized]~=false then byPlayer[normalized]=key end
-    end
     refreshLabels(d,guild,byPlayer,directory)
     local members,seen,index={},{},{}
     raidIdentities[d]=index
@@ -739,13 +758,9 @@ function M.GuildRole(rank)
 end
 function M.GuildRows(d,guild,displayOnly)
     local directory=(displayOnly and A.Sync and A.Sync.DisplayDirectory(d)) or M.Directory(d) or {}
-    local byCharacter,byPlayer={exact={},full={}},{ }
+    local byCharacter,byPlayer={exact={},full={}},playerIndex(d)
     for character in pairs(d.characters) do
         addIdentity(byCharacter,character,character)
-    end
-    for key,player in pairs(d.players) do
-        local name=playerKey(player.name or key)
-        if byPlayer[name] and byPlayer[name]~=key then byPlayer[name]=false elseif byPlayer[name]~=false then byPlayer[name]=key end
     end
     refreshLabels(d,guild,byPlayer,directory)
     local groups,seen={},{}
@@ -811,10 +826,25 @@ function M.AccountRows(d,guild,mode,query,ready)
         end
         for key,p in pairs(d.players) do
             local name=playerKey(p.name or key);counts[name]=(counts[name] or 0)+1
-            if not linked[key] then
-                rows[#rows+1]={key=key,main=M.DisplayMain(d,key),unlinked=true,
-                    rank=ready and 'No guild link' or 'Unverified',rankIndex=math.huge,
+            local archived=d.retired and d.retired[key]
+            if not linked[key] and (not archived or (mode=='unlinked' and A.Access.CanEdit(d))) then
+                rows[#rows+1]={key=key,main=M.DisplayMain(d,key),unlinked=true,archived=archived,
+                    rank=not ready and 'Unverified' or archived and 'Archived' or 'No guild link',rankIndex=math.huge,
                     characters={},alts={},primary={character=key},ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp)}
+            end
+        end
+        if mode=='unlinked' and d.retired and A.Access.CanEdit(d) then
+            local returning={}
+            for _,member in ipairs(guild) do
+                local note=M.MemberMain(d,member)
+                if note then returning[playerKey(note)]=true end
+            end
+            for key,v in pairs(d.retired) do
+                if not d.players[key] and returning[playerKey(key)] then
+                    rows[#rows+1]={key=key,main=key,unlinked=true,archived=v,
+                        rank=ready and 'Removed' or 'Unverified',rankIndex=math.huge,
+                        characters={},alts={},primary={character=key},ep=0,gp=M.MIN_GP,pr=0}
+                end
             end
         end
         for _,row in ipairs(rows) do

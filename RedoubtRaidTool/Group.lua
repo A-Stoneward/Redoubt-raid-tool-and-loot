@@ -832,10 +832,18 @@ function G.Lifecycle(event,cat,guid)
     closeScope(m.scope);m.left='local';G.departure=nil;G.leaveAt=nil;G.lostStamp=nil
     if A.UI and A.UI.Refresh then A.UI.Refresh() end
 end
+local function checkLootMethod(scope)
+    if scope==G.lootScope and (not scope or G.clock<(G.nextLootCheck or 0)) then return end
+    G.lootScope=scope;G.nextLootCheck=G.clock+2
+    local method=scope and A.Loot.OtherLootMethod() or nil
+    if method~=G.warnedMethod and A.UI and A.UI.LootWarning then
+        A.UI.LootWarning(method);G.warnedMethod=method
+    end
+end
 function G.Tick(dt)
     G.clock=G.clock+(dt or .1)
     if not G.lifeAt or G.clock>=G.lifeAt then G.lifeAt=G.clock+1;G.Lifecycle();if A.Chat then A.Chat.Tick() end end
-    if not G.Ready() then return end
+    if not G.Ready() then checkLootMethod(nil);return end
     if G.results and G.results[1] then G.PumpResult() end
     if G.fastWait then
         local w=G.fastWait
@@ -863,6 +871,7 @@ function G.Tick(dt)
         G.lastRunNotice=G.clock;enqueue({t='R',rid=rid,start=raid.start,host=raid.owner,name=raid.name,open=true},'raid-open')
     end
     local k=G.CurrentScope()
+    checkLootMethod(k)
     for id,w in pairs(G.waitingOffers or {}) do
         if w.packet.scope==k then G.waitingOffers[id]=nil;if G.Member(w.sender) then G.Accept(w.packet,w.sender) end
         elseif G.closedRaids[w.packet.scope] or G.clock-w.since>15 then G.waitingOffers[id]=nil end
@@ -922,9 +931,11 @@ function G.Init()
         elseif type(DisbandGroup)=='function' then hooksecurefunc('DisbandGroup',disband) end
     end
     local f=CreateFrame('Frame');G.frame=f;f:RegisterEvent('CHAT_MSG_ADDON')
-    for _,event in ipairs({'CHAT_MSG_SYSTEM','PARTY_LEADER_CHANGED','GROUP_LEFT','GROUP_JOINED','GROUP_ROSTER_UPDATE','UNIT_CONNECTION','PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','PLAYER_LOGOUT'}) do pcall(f.RegisterEvent,f,event) end
+    for _,event in ipairs({'PARTY_LOOT_METHOD_CHANGED','CHAT_MSG_SYSTEM','PARTY_LEADER_CHANGED','GROUP_LEFT','GROUP_JOINED','GROUP_ROSTER_UPDATE','UNIT_CONNECTION','PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','PLAYER_LOGOUT'}) do pcall(f.RegisterEvent,f,event) end
     f:SetScript('OnEvent',function(_,event,...)
         local ok,err
+        if event=='PARTY_LOOT_METHOD_CHANGED' or event=='PLAYER_ENTERING_WORLD' then G.nextLootCheck=nil end
+        if event=='PARTY_LOOT_METHOD_CHANGED' then return end
         if event=='CHAT_MSG_ADDON' then ok,err=pcall(G.Receive,...) else ok,err=pcall(G.Lifecycle,event,...) end
         if not ok then A.Print(err) end
     end)

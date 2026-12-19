@@ -100,18 +100,30 @@ function L.Require(s)
 end
 -- Some Forever groups distribute from the officer's bags without master-loot mode.
 -- When the client identifies a designated ML, only that character can host/confirm.
-function L.MasterUnit()
+function L.LootMethod()
     local method,party,raid=call(C_PartyInfo and C_PartyInfo.GetLootMethod)
     if public(method)==nil then method,party,raid=call(GetLootMethod) end
-    method=public(method)
+    return public(method),public(party),public(raid)
+end
+local function master(method)
+    return method=='master' or method==((Enum and Enum.LootMethod and Enum.LootMethod.Masterlooter) or 2)
+end
+local methods={[0]='Free for All',[1]='Round Robin',[3]='Group Loot',[4]='Need Before Greed',[5]='Personal Loot',
+    freeforall='Free for All',roundrobin='Round Robin',group='Group Loot',needbeforegreed='Need Before Greed',
+    personalloot='Personal Loot',personal='Personal Loot'}
+function L.OtherLootMethod()
+    local method=L.LootMethod()
+    if not master(method) then return methods[method] end
+end
+function L.MasterUnit()
+    local method,party,raid=L.LootMethod()
     if method==nil and public(call(IsInRaid)) and GetRaidRosterInfo then
         for i=1,math.min(40,public(call(GetNumGroupMembers)) or 0) do
             local ok,_,_,_,_,_,_,_,_,_,_,ml=pcall(GetRaidRosterInfo,i)
             if ok and public(ml) then return 'raid'..i end
         end
     end
-    if method~='master' and method~=((Enum and Enum.LootMethod and Enum.LootMethod.Masterlooter) or 2) then return end
-    raid,party=public(raid),public(party)
+    if not master(method) then return end
     if type(raid)=='number' and raid>0 then return 'raid'..raid end
     if party==0 then return 'player' end
     if type(party)=='number' and party>0 then return 'party'..party end
@@ -270,6 +282,7 @@ function L.Candidate(d,name,raidRoster,guildRoster,guid)
     if not character then return nil,why=='Ambiguous identity' and why or 'Main is missing; check the Officer Note or wait for Main sync' end
     local role=A.Model.GuildRole(member.rank);if role=='unknown' then return nil,'Unknown guild rank: '..tostring(member.rank) end
     local main=d.characters[character];local p=d.players[main]
+    if d.retired and d.retired[main] then return nil,'Profile archived.' end
     local note=A.Model.MemberMain(d,member)
     if not p or not note or ((p.name or main):lower()~=note:lower() and main:lower()~=note:lower()) then return nil,'Main changed or is unavailable; check the Officer Note or wait for Main sync' end
     local ranks={['guild master']=7,officer=6,carry=5,['core raider']=4,raider=3,member=2,newbie=1}
@@ -306,17 +319,22 @@ function L.WaitingNames(s)
     local list={};for n in pairs(s.waitingBids or {}) do list[#list+1]=n end
     table.sort(list);return list
 end
-local function byPriority(os,x,y,xRole,yRole,xRank,yRank,xPr,yPr)
+local function byPriority(os,x,y,xPr,yPr)
     if os and os[x]~=os[y] then return not os[x] end
-    if xRole~=yRole then return xRole=='main' end
-    if xRank~=yRank then return xRank>yRank end
     if xPr~=yPr then return xPr>yPr end
+    if x:lower()==y:lower() then return x<y end
     return x:lower()<y:lower()
 end
-local function orderRows(s)
-    table.sort(s.finalBids,function(x,y)
-        return byPriority(s.osBids,x[1],y[1],x[4],y[4],x[5],y[5],x[3],y[3])
+local function sortBids(rows,os)
+    table.sort(rows,function(x,y)
+        return byPriority(os,x[1],y[1],x[3] or -1,y[3] or -1)
     end)
+    return rows
+end
+function L.DisplayBids(offer)
+    -- Preserve the wire row indices, including for sessions opened by older hosts.
+    local rows={};for i,r in ipairs(offer.r) do rows[i]=r end
+    return sortBids(rows,offer.os)
 end
 -- Promote only after the current group, guild note, rank, class and announced price agree.
 -- An unresolved character is never a Main and never contributes a made-up priority.
@@ -346,7 +364,7 @@ function L.ResolveBids(s)
         end
     end
     if not next(s.waitingBids) then s.waitingBids=nil end
-    if changed and s.finalBids then orderRows(s) end
+    if changed and s.finalBids then sortBids(s.finalBids,s.osBids) end
     return changed
 end
 function L.Ranked(s)
@@ -357,7 +375,7 @@ function L.Ranked(s)
         if priced(s,c) and not seen[c.main] then rows[#rows+1]=c;seen[c.main]=true end
     end
     table.sort(rows,function(a,b)
-        return byPriority(s.osBids,a.character,b.character,a.role,b.role,a.rank,b.rank,a.pr,b.pr)
+        return byPriority(s.osBids,a.character,b.character,a.pr,b.pr)
     end);return rows
 end
 -- Freeze the displayed priority before GP is charged, even after bidders leave the group.
@@ -438,7 +456,7 @@ function L.Finish(s)
     for _,r in ipairs(s.bidSnapshot or {}) do
         if s.bids[r[1]] and not names[r[1]] then s.finalBids[#s.finalBids+1]=r end
     end
-    if #s.finalBids>#ranked then orderRows(s) end
+    if #s.finalBids>#ranked then sortBids(s.finalBids,s.osBids) end
     s.bidSnapshot=nil
     s.status='review'
     if ranked[1] and not next(s.waitingBids or {}) then
