@@ -600,8 +600,8 @@ function M.ActivityHistory(d)
     return rows,changedRaids,position
 end
 -- Rebuild legacy materialized end times only from actual recorded raidEnd events.
-function M.RepairRaidEnds(d)
-    for _,e in ipairs(d.ledger or {}) do if e.kind=='raidEnd' then
+function M.RepairRaidEnds(d,step)
+    for _,e in ipairs(d.ledger or {}) do if step then step() end;if e.kind=='raidEnd' then
         local r=d.raids[e.raid]
         if r then r.finish=r.finish or e.time;if d.activeRaid==e.raid then d.activeRaid=nil;d.lastRaid=e.raid end end
     end end

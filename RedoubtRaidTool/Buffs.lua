@@ -239,6 +239,35 @@ function B.ApplyProfile(states,class,profile)
     if blessing and states[blessing] then states.mightWisdom=states[blessing] end
     return states
 end
+-- Presence, not the list of peers running Redoubt, determines the setup.
+local function providers()
+    local counts={}
+    for _,unit in ipairs(N.Units()) do
+        if B.Presence(unit) then
+            local ok,name,class,id=pcall(UnitClass,unit)
+            local key=ok and C.ClassToken(class,name,id)
+            if key then counts[key]=(counts[key] or 0)+1 end
+        end
+    end
+    return counts
+end
+local needs={mark='DRUID',int='MAGE',fort='PRIEST',spirit='PRIEST',shadow='PRIEST',kings='PALADIN',mightWisdom='PALADIN'}
+function B.ForSetup(raw,counts)
+    -- Reports stay unfiltered on the wire and in the local cache. Re-evaluate
+    -- the alternative blessing even if no aura changed when someone left.
+    local t={}
+    for k,v in pairs(raw) do t[k]=v end
+    for k,class in pairs(needs) do
+        if not counts[class] then t[k]=state('A','No '..class:lower()..' in instance') end
+    end
+    if counts.PALADIN==1 then
+        local k,m=t.kings.code,t.mightWisdom.code
+        local skip=m=='Y' or (k=='N' and m=='U')
+        t[skip and 'kings' or 'mightWisdom']=state('A','One paladin: one suitable blessing is enough')
+        if k=='N' and m=='N' then t.oneBlessing=true end
+    end
+    return t
+end
 local function weaponSlot(slot,has,expiration)
     has=public(has);expiration=public(expiration)
     if has==true or has==1 then
@@ -382,6 +411,7 @@ function B.Share()
     local values=localCheck(class,profile,auras,alerts)
     B.ApplyProfile(auras,class,profile);B.own={auras=auras,values=values}
     if alerts then
+        local auras=B.ForSetup(auras,providers())
         for _,col in ipairs(B.columns) do
             if col.ids and auras[col.key].code=='N' then
                 local wisdom=col.key=='mightWisdom' and auras[col.key]==auras._wisdom
@@ -438,7 +468,7 @@ function B.Presence(unit)
 end
 function B.Snapshot()
     local rows={};if not B.InInstance() then return rows end;B.ResolveNames()
-    local current={};local own=N.Key(C.Identity('player'))
+    local counts=providers();local current={};local own=N.Key(C.Identity('player'))
     for _,unit in ipairs(N.Units()) do
         local name=C.Identity(unit)
         if name then
@@ -453,6 +483,7 @@ function B.Snapshot()
                 elseif not cached then local profile=B.Profile(unit,token);B.ApplyProfile(row.states,token,profile)
                     if key==own then values=localCheck(token,profile,row.states) end
                 end
+                row.states=B.ForSetup(row.states,counts)
                 row.missing=values and values.missing
                 row.weaponHands=values and values.weaponHands or (not values and peer and peer.weaponHands)
                 if not values and peer and peer.mask then
@@ -493,7 +524,7 @@ function B.ReportLines(rows,scope)
                             end
                         end
                     end
-                    if not detailed then add((col.short:gsub('%s+',' '))) end
+                    if not detailed then add(col.key=="kings" and row.states.oneBlessing and "Kings or Might/Wisdom" or (col.short:gsub('%s+',' '))) end
                 end
             end
         end

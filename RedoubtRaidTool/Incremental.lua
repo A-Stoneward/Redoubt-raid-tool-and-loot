@@ -2,19 +2,19 @@ local _,A=...
 local J,M=A.Journal,A.Model
 -- Use the same validation, arithmetic and loot rules as full replay on a
 -- small, private projection. Mutate the live database only after it validates.
--- Out-of-order, duplicate semantic actions, restores and decays use full replay.
-function J.Incremental(S,env)
+-- Build indexes once; append newly authored records lazily, never rescan on emit.
+function J.Incremental(S,env,step)
     local o=env.body.op;local base,d=S.canonical,S.d
-    if not o or d.pendingSetup or not S.lastEntry or not J.Compare(S.lastEntry,env) then return end
-    for k in pairs(o) do if k~='events' and k~='loot' and k~='drops' then return end end
+    if not o or o.restore or o.setup or d.pendingSetup or env.body.base then return end
     if not S.eventIndex then
-        local ix,guids={},{};for _,e in ipairs(base.ledger) do ix[e.id]=e end
-        for id,s in pairs(base.lootSessions or {}) do if s.eventID and s.status~='undone' then guids[s.guid]=id end end
-        S.eventIndex,S.guidIndex=ix,guids
+        local ix,guids={},{}
+        for id,s in pairs(base.lootSessions or {}) do step();if s.eventID and s.status~='undone' then guids[s.guid]=id end end
+        S.eventIndex,S.guidIndex,S.indexed=ix,guids,0
     end
+    for i=S.indexed+1,#base.ledger do step();local e=base.ledger[i];S.eventIndex[e.id]=e;S.indexed=i end
     local ix,gi=S.eventIndex,S.guidIndex
     local pre=M.New();pre.nextID=base.nextID;pre.journalOrder=1;pre.nextLootID=base.nextLootID
-    local included,parents,raids,accounts={},{},{},{}
+    local included,parents,raids,sessions={},{},{},{}
     local function old(id)
         if id and not included[id] then local e=ix[id];if not e then return false end
             included[id]=true;pre.ledger[#pre.ledger+1]=e
@@ -29,20 +29,35 @@ function J.Incremental(S,env)
             raids[id]=true;pre.raids[id]={name=r.name,owner=r.owner,start=r.start,bosses={},checkpoints={},dropMaster=r.dropMaster,dropWitness=r.dropWitness,dropRevision=r.dropRevision}
         end;return true
     end
-    for _,e in ipairs(o.events or {}) do
-        if e.decay or ix[e.id] or (e.boss and not parents[e.boss]) or (e.attendance and not parents[e.attendance]) or not raid(e.raid) then return end
-        if e.kind=='boss' or e.kind=='attendance' then
-            local r=base.raids[e.raid];if not r or r.finish or (e.kind=='boss' and r.bosses[e.name]) or (e.kind=='attendance' and r.attendance) then return end
-            parents[e.id]=true
-            for _,field in ipairs({'roster','assessments','attendanceChecks'}) do for _,row in ipairs(e[field] or {}) do
-                if row.main and not base.players[row.main] then return end
-                player(row.main)
-            end end
-        elseif e.kind~='points' and e.kind~='loot' then return end
-        if (J.ManualEvent(e) or e.progress) and not base.players[e.main] then return end
-        player(e.main);if e.main then accounts[e.main]=true end
+    for k in pairs(o.players or {}) do player(k) end
+    for _,k in pairs(o.characters or {}) do player(k) end
+    local decision=o.profile
+    local retained
+    if decision then
+        local key=decision.key;player(key)
+        if base.retired and base.retired[key] then pre.retired={[key]=base.retired[key]} end
+        if decision.action=='remove' and base.players[key] and not A.Profiles.Empty(base,key,step) then retained=base.players[key] end
     end
-    for id,s in pairs(o.loot or {}) do
+    for _,e in ipairs(o.events or {}) do
+        step()
+        if ix[e.id] or (e.boss and not parents[e.boss]) or (e.attendance and not parents[e.attendance])
+            or (e.decay and not parents[e.decay]) then return end
+        if e.kind=='raidStart' then
+            if base.raids[e.id] then return end
+            raids[e.id]=true
+        elseif not raid(e.raid) then return end
+        local r=e.raid and base.raids[e.raid]
+        if r and (e.kind=='boss' and r.bosses[e.name] or e.kind=='attendance' and r.attendance or e.kind=='raidEnd' and r.finish) then return end
+        parents[e.id]=true
+        for _,field in ipairs({'roster','assessments','attendanceChecks'}) do
+            for _,row in ipairs(e[field] or {}) do player(row.main) end
+        end
+        player(e.main)
+    end
+    for id in pairs(o.bidChanges or {}) do sessions[id]=true end
+    for id in pairs(o.loot or {}) do sessions[id]=true end
+    for id in pairs(sessions) do
+        local s=(o.loot or {})[id] or o.bidChanges[id]
         if not raid(s.raid) or (gi[s.guid] and gi[s.guid]~=id) then return end
         local previous=(base.lootSessions or {})[id]
         if previous then
@@ -58,36 +73,63 @@ function J.Incremental(S,env)
     for id,v in pairs(o.drops or {}) do
         if not raid(id) then return end
         if v.master and A.Compat.FullNameKey(v.master)~=env.body.by and not v.witness then return end
+        if not pre.raids[id] then return end
         pre.raids[id].drops=base.raids[id].drops
     end
-    local start=#pre.ledger;local ok,post=pcall(J.Project,{env},pre)
-    -- A historical reference not represented in this small projection takes
-    -- the normal complete validation path; no partial mutation has occurred.
-    if not ok then return end
-    local function publish(db,live)
-        db.journalOrder=1;db.nextID=post.nextID
-        for k in pairs(accounts) do local p=db.players[k]
-            if p then p.ep=post.players[k].ep;p.gp=post.players[k].gp end
+    local start=#pre.ledger
+    step('project delta')
+    local post=J.Project({env},pre,step)
+    if retained then post.players[decision.key]=retained end
+    step('copy delta')
+    local view=M.Copy(post,step)
+    local meta=J.Meta(view,step)
+    local function publish(db,from)
+        db.journalOrder=1;db.nextID=from.nextID
+        for k,p in pairs(from.players) do db.players[k]=p end
+        for _,k in ipairs({'characters','classes','ranks'}) do
+            for id,v in pairs(o[k] or {}) do db[k][id]=v end
+        end
+        if o.rules then db.rules=from.rules end
+        if decision then
+            local k=decision.key
+            db.players[k]=from.players[k]
+            db.retired=db.retired or {};db.retired[k]=from.retired and from.retired[k]
+            if not next(db.retired) then db.retired=nil end
         end
         for id in pairs(raids) do
-            local r,from=db.raids[id],post.raids[id]
-            for k,e in pairs(from.bosses) do r.bosses[k]=e end
-            if from.attendance then
-                r.attendance=M.Copy(from.attendance);r.latestSnapshot=M.Copy(from.latestSnapshot);r.snapshotTime=from.snapshotTime
+            local r,v=db.raids[id],from.raids[id]
+            if not r then db.raids[id]=v
+            else
+                for k,e in pairs(v.bosses) do r.bosses[k]=e end
+                for _,key in ipairs(v.checkpoints) do r.checkpoints[#r.checkpoints+1]=key end
+                if v.latestSnapshot then r.latestSnapshot=v.latestSnapshot;r.snapshotTime=v.snapshotTime end
+                if v.finish then r.finish=v.finish;r.members=nil;r.participants=nil;r.breakUntil=nil end
+                if o.drops and o.drops[id] then
+                    r.drops=v.drops;r.dropRevision=v.dropRevision;r.dropMaster=v.dropMaster;r.dropWitness=v.dropWitness
+                end
             end
-            if o.drops and o.drops[id] then r.drops=M.Copy(from.drops);r.dropRevision=from.dropRevision;r.dropMaster=from.dropMaster;r.dropWitness=from.dropWitness end
         end
-        for id in pairs(o.loot or {}) do db.lootSessions=db.lootSessions or {};db.lootSessions[id]=M.Copy(post.lootSessions[id]);db.nextLootID=post.nextLootID end
-        for i=start+1,#post.ledger do local e=live and M.Copy(post.ledger[i]) or post.ledger[i];db.ledger[#db.ledger+1]=e
-            if not live then ix[e.id]=e end
+        if from.lastRaid then db.lastRaid=from.lastRaid end
+        for id,s in pairs(from.lootSessions or {}) do
+            db.lootSessions=db.lootSessions or {};db.lootSessions[id]=s;db.nextLootID=from.nextLootID
+        end
+        for i=start+1,#from.ledger do
+            local e=from.ledger[i];db.ledger[#db.ledger+1]=e
+            if e.kind=='attendance' then db.raids[e.raid].attendance=e end
+            if db==base then ix[e.id]=e end
         end
     end
-    publish(base,false);publish(d,true);S.count=#d.ledger
-    for id in pairs(o.loot or {}) do local s=base.lootSessions[id];S.meta.loot[id]=s
-        if s and s.eventID then gi[s.guid]=s.status~='undone' and id or nil end
-    end
-    for id in pairs(o.drops or {}) do local r=d.raids[id];S.meta.rowRefs[id]=r.drops
-        S.meta.drops[id]={rows=M.Copy(r.drops),rev=r.dropRevision or 0,master=r.dropMaster,witness=r.dropWitness}
-    end
-    return true
+    -- No yield or callbacks until both views and the indexes agree.
+    return function()
+        publish(base,post);publish(d,view)
+        S.count=#d.ledger;S.indexed=#base.ledger
+        for _,k in ipairs({'players','characters','classes','ranks','loot','drops','rowRefs'}) do
+            for id,v in pairs(meta[k]) do S.meta[k][id]=v end
+        end
+        if decision then S.meta.players[decision.key]=meta.players[decision.key] end
+        if o.rules then S.meta.rules=meta.rules end
+        for id,s in pairs(post.lootSessions or {}) do
+            if s.eventID then gi[s.guid]=s.status~='undone' and id or nil end
+        end
+    end,view
 end

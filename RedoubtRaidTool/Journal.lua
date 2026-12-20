@@ -398,6 +398,7 @@ local function orderEntries(t,step)
     end
     return t
 end
+J.OrderEntries=orderEntries
 function J.Project(entries,start,step)
     for _,env in pairs(entries)do if step then step() end; assert(env.body.season==A.season,'Entry belongs to a different history.') end
     if start then assert(start.season==A.season,'Wrong history baseline.') end
@@ -408,8 +409,8 @@ function J.Project(entries,start,step)
     d.activeRaid=nil -- pre-0.9.7 backup hint is not guild state
     local function index()
         ids,skip,guids={},{},{}
-        for _,e in ipairs(d.ledger)do ids[e.id]=true end
-        for id,s in pairs(d.lootSessions or {})do if s.eventID and s.status~='undone' then guids[s.guid]=id end end
+        for _,e in ipairs(d.ledger)do if step then step() end;ids[e.id]=true end
+        for id,s in pairs(d.lootSessions or {})do if step then step() end;if s.eventID and s.status~='undone' then guids[s.guid]=id end end
     end
     index()
     for _,env in ipairs(order) do if step then step() end;
@@ -440,7 +441,7 @@ function J.Project(entries,start,step)
                 elseif s.eventID and guids[s.guid] and guids[s.guid]~=id then skip[s.eventID]=true
                 else
                     if s.eventID then guids[s.guid]=s.status~='undone' and id or nil end
-                    d.lootSessions[id]=M.Copy(s);d.nextLootID=math.max(d.nextLootID or 1,id+1)
+                    d.lootSessions[id]=M.Copy(s,step);d.nextLootID=math.max(d.nextLootID or 1,id+1)
                 end
             end
         end
@@ -455,7 +456,7 @@ function J.Project(entries,start,step)
         if progress then assert(J.ProgressBatch(o.events),'Invalid progress awards.') end
         for _,src in ipairs(o.events or {})do if step then step() end;
             assert(not src.progress or progress,'Unexpected progress award.')
-            local e=M.Copy(src);local k=e.kind
+            local e=M.Copy(src,step);local k=e.kind
             assert(not ids[e.id],'Duplicate event ID from distinct transactions.');ids[e.id]=true
             local r=e.raid and d.raids[e.raid]
             if k=='boss' or k=='attendance' then
@@ -511,11 +512,11 @@ function J.Project(entries,start,step)
         for id,v in pairs(o.drops or {})do applyDrops(d,id,v,env.body.by) end
     end
     -- IDs, unlike display order, never change when an older transaction arrives.
-    if root or (not start) then M.RepairRaidEnds(d) end
+    if root or (not start) then M.RepairRaidEnds(d,step) end
     -- The active group is local state, never selected by history order.
     d.activeRaid=nil
     if d.retired then A.Profiles.Prune(d,step) end
-    d.journalOrder=1;J.Validate(d,true,step);return d
+    d.journalOrder=1;if step then step("validation") end;J.Validate(d,true,step);return d
 end
 function J.Apply(d,s)
     for id,r in pairs(s.raids)do local old=d.raids[id];if old then

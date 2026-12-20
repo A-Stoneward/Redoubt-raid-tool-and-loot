@@ -11,8 +11,8 @@ end
 
 -- Keep the existing ledger, with a separate array for future canonical appends.
 -- Fold IDs and amounts in order without reconstructing or comparing event tables.
-local function snapshot(d,head,root,corrections)
-    local s=J.State(d,nil,true)
+local function snapshot(d,head,root,corrections,step)
+    local s=J.State(d,step,true)
     -- Restore only decimal precision lost in SavedVariables. Any real change
     -- fails the digest below and falls back to replay. No live mutations here.
     local patch={}
@@ -35,6 +35,7 @@ local function snapshot(d,head,root,corrections)
     local order,money,recipients=0,0,0
     local events={}
     for i=1,#d.ledger do
+        if step and i%16==0 then step() end
         local e=d.ledger[i]
         local fixes=corrections and corrections[i]
         if fixes then
@@ -70,16 +71,23 @@ function P.Save(sync)
     -- Only save a view consistent with the accepted projection. In particular
     -- never promote pending bids or local-only player metadata to guild state.
     if not J.Equal(state,sync.canonical) then return end
-    g.startup={format=P.format,profileRules=1,profile=A.db.profile,root=v.root,n=v.n,
+    -- The sparse decimal corrections are local cache data, never wire data.
+    local receipts={}
+    for id,patch in pairs(g.exactNumbers or {}) do
+        if g.entries[id] then
+            receipts[id]=type(patch)=='string' and A.Backup.Checksum(patch) or A.Backup.Encode(patch):match('CHECKSUM (%d+)')
+        end
+    end
+    g.startup={precision=receipts,format=P.format,profileRules=1,profile=A.db.profile,root=v.root,n=v.n,
         head=A.Model.Copy(sync.head),checksum=check,patch=patch}
 end
-function P.Restore(d,repairs)
+function P.Restore(d,repairs,step)
     local g=d.guildSync
     local mark=g.startup;g.startup=nil
     if type(mark)~='table' or mark.format~=P.format or mark.profile~=A.db.profile
         or type(mark.patch)~='table' or type(mark.head)~='table' or not clean(d,g) or (repairs and repairs.fixed>0) then return end
     local v=A.HistoryFingerprint.View()
     if not v or v.g~=g or not v.root or v.root~=mark.root or v.n~=mark.n or next(v.bad) then return end
-    local state,check=snapshot(d,mark.head,v.root,mark.patch)
+    local state,check=snapshot(d,mark.head,v.root,mark.patch,step)
     if check and check==mark.checksum then return state,mark.head,mark.patch end
 end

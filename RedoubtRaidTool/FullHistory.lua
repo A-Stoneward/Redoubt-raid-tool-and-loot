@@ -318,7 +318,7 @@ local function take(c,o,checked)
             T.Mark(c,'verified')
             if c.trace.checking then c.trace.checking[id]=nil end
         end
-        local start=c.stats and H.CPU();local kind,err=s.FullPut(e)
+        local start=c.stats and H.CPU();local kind,err=s.FullPut(e,c)
         if err then T.Result(e,'rejected',c,'conflict')
         elseif kind then T.Result(e,kind=='add' and 'added' or 'repaired',c) end
         if start then c.stats.putUs=(c.stats.putUs or 0)+math.floor((H.CPU()-start)*1000+.5) end
@@ -340,7 +340,7 @@ local function rebuild(c)
     local v=view(c);if not v or v.invalidKey or next(v.bad) then return false end
     if c.fast and healthy(v) then return true end
     if pending(A.Sync) then return false end
-    local ok,good=pcall(A.Sync.FullRebuild)
+    local ok,good=pcall(A.Sync.FullRebuild,true)
     if ok and good then return true end
     return false
 end

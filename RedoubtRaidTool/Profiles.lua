@@ -85,6 +85,7 @@ end
 
 -- Prune only after the entire replay. Late points or links keep the original
 -- account and its history, but never make it active without a restore.
+function P.Empty(d,key,step) return inspect(d,key,step).empty end
 function P.Prune(d,step)
     for key,v in pairs(d.retired or {}) do
         if v.action=='remove' and d.players[key] and inspect(d,key,step).empty then d.players[key]=nil end

@@ -71,7 +71,7 @@ local function task(p)
         local root=X.Hash(B.Encode({'Redoubt content history',2,p.g.scope,p.g.season,p.n,table.concat(rows)}))
         p.cache.n=p.n;p.cache.root=root;p.root=root
         if p.audit then
-            if not next(p.bad) then p.g.needsProjection=true;A.Sync.rebuildAt=0 end
+            if not next(p.bad) then p.g.needsProjection=true;A.Sync.tail=nil;A.Sync.rebuildReason='explicit local audit';A.Sync.rebuildAt=0 end
             A.Print('Local history check complete: '..p.n..' records; '..(next(p.bad) and 'damaged records found.' or 'all verified.'))
             p.audit=nil
         end

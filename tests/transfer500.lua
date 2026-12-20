@@ -168,7 +168,7 @@ local extraN=0
 repeat step();if not first and count(b)>prefixCount then first=T-start end
  if arg[1]=='restart' and not restarted and count(b)>=prefixCount+85 then
     b.HistorySync.StopFull('client reloaded');local db=b.db;local num=count(b)
-    local fresh=make(N+1);fresh.db=db;fresh.SyncRaid=nil;assert(fresh.Sync.Bind())
+    local fresh=make(N+1);fresh.db=db;fresh.SyncRaid=nil;while not fresh.Sync.Bind() do end
     b=fresh;chars[2]=b;restarted=true;assert(count(b)==num)
     ticks(8);b.Sync.RefreshHistory();assert(b.HistorySync.run)
  end
@@ -185,4 +185,5 @@ assert(a.FullHistory.ReadyRoot() and a.FullHistory.ReadyRoot()==b.FullHistory.Re
 for _,env in ipairs(original)do assert(b.Journal.Equal(env,b.Sync.store.entries[env.id]))end
 for j=1,N do assert(d.players[main[j]].gp==b.Data().players[main[j]].gp)end
 assert(not lose or lost,'fault injection did not drop a history fragment')
+if a.version=='1.0.6' and arg[1]=='concurrent' then assert(b.Sync.replayCount==0,'suffix replayed entire journal') end
 report(stage,T-start);print(('first/last commit %.2f/%.2fs, checked 500 original records'):format(first,finalWrite))

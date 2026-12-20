@@ -265,6 +265,9 @@ function D.Text()
     if A.HistorySync.run then table.insert(a,1,'Current sync:\n'..D.Live(A.HistorySync.run)) end
     if D.Enabled() then
         a[#a+1]=A.MainDirectory.Debug()
+        local s=A.Sync
+        a[#a+1]=('Projection: %d incremental, %d full replays\n'):format(s.incrementalCount or 0,s.replayCount or 0)..table.concat(s.projections or {},'\n')
+        if A.Gossip and A.Gossip.Detail then a[#a+1]=A.Gossip.Detail() end
         if D.events and #D.events>0 then a[#a+1]='Live journal (local):\n'..table.concat(D.events,'\n') end
     end
     return #a>0 and table.concat(a,'\n\n') or 'No sync reports yet. Enable Sync debug, then run Full history sync.'

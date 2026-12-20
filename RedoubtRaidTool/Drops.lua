@@ -20,7 +20,7 @@ local function current()
     local raid=id and db.raids[id]
     if peer and (not raid or raid.start~=peer.start or key(raid.owner)~=key(peer.owner)) then raid=peer end
     if D.database~=db or D.raidID~=id or D.scope~=scope then
-        D.database=db;D.raidID=id;D.scope=scope;D.bossGUIDs={};D.killTimes={};D.encounter=nil;D.pendingQuality=nil
+        D.database=db;D.raidID=id;D.scope=scope;D.bossGUIDs={};D.killTimes={};D.nythusChest=nil;D.encounter=nil;D.pendingQuality=nil
     end
     return db,id,raid
 end
@@ -119,6 +119,33 @@ local function sourceName(guid)
     local tip=call(C_TooltipInfo and C_TooltipInfo.GetHyperlink,'unit:'..guid)
     local first=type(tip)=='table' and tip.lines and tip.lines[1]
     return first and npcName(readable(first.leftText))
+end
+-- The Hyjal reward comes from a game object, not the dead unit. Remember
+-- its actual GUID for reopens. Never relabel trash or other bosses' corpses.
+local nythus='Nythus the Dreambound'
+local function chestBoss(db,r,guid,name)
+    if r.name~='Hyjal Summit' or not guid:match('^GameObject%-') or not inRun(r) then return end
+    if not D.nythusChest then
+        for _,row in ipairs(r.drops or {}) do
+            if row.source==nythus and row.sourceGUID and row.sourceGUID:match('^GameObject%-') then
+                D.nythusChest=row.sourceGUID;break
+            end
+        end
+    end
+    if D.nythusChest then return D.nythusChest==guid and nythus or nil end
+    local stamp=D.killTimes[nythus]
+    if not stamp and r.bosses and r.bosses[nythus] then
+        for i=#db.ledger,1,-1 do
+            local e=db.ledger[i]
+            if e.id==r.bosses[nythus] then stamp=e.time;break end
+        end
+    end
+    if not (name and name:lower():find('nythus',1,true)) then
+        if not stamp or C.Now()<stamp or C.Now()-stamp>180 then return end
+        for boss,at in pairs(D.killTimes) do if boss~=nythus and at>stamp then return end end
+        if name and not name:lower():find('chest') and not name:lower():find('cache') and not name:lower():find('treasure') then return end
+    end
+    D.nythusChest=guid;return nythus
 end
 local function sameKill(a,b)
     return math.abs(a.time-b.time)<=BOSS_WINDOW and (not a.killAt or not b.killAt or a.killAt==b.killAt)
@@ -498,7 +525,9 @@ function D.Scan()
                 if not source[1] or not source[2] then
                     -- Older clients: use only the positively identified dead target.
                     local guid=C.UnitGUID('target')
-                    if guid and D.bossGUIDs[guid] and call(UnitIsDeadOrGhost,'target') then source={true,guid,slotCount or 1} end
+                    local object=C.UnitGUID('softinteract') or C.UnitGUID('mouseover')
+                    if object and goodSource(object) and object:match('^GameObject%-') then source={true,object,slotCount or 1}
+                    elseif guid and D.bossGUIDs[guid] and call(UnitIsDeadOrGhost,'target') then source={true,guid,slotCount or 1} end
                 end
                 if source[1] then
                     local counts,order={},{}
@@ -530,7 +559,7 @@ function D.Scan()
         local boss=corpseBoss(raid,g.guid) or D.bossGUIDs[g.guid]
         if not boss then
             local name=sourceName(g.guid)
-            boss=name and D.ReportBoss(raid,name)
+            boss=(name and D.ReportBoss(raid,name)) or (D.Eligible(g.quality) and chestBoss(db,raid,g.guid,name))
             if not boss and creature(g.guid) and inRun(raid) then boss=name and ('Trash - '..name) or 'Trash' end
         end
         if boss then

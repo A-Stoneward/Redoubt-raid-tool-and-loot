@@ -15,7 +15,7 @@ local function H() return A.HistorySync end
 -- Session counters for Settings > Client info; never transmitted.
 G.stats={sent=0,differing=0,requests=0,served=0}
 function G.Reset()
-    G.next=nil;G.want={};G.expect={};G.sent={};G.told={};G.asked={};G.prefixes=nil;G.prefixCount=nil
+    G.seen={};G.next=nil;G.want={};G.expect={};G.sent={};G.told={};G.asked={};G.prefixes=nil;G.prefixCount=nil
     G.healAt=nil;G.healWait=nil;G.tickAt=nil;G.cleanAt=nil;G.token=nil;G.tokenAt=nil
     if A.Checkpoint then A.Checkpoint.Reset() end
 end
@@ -109,12 +109,20 @@ function G.Raw(m,peer,ch)
         if not digest or #digest~=12 then return true end
         if ch~='RAID' and ch~='PARTY' and not (op=='HB|' and ch=='GUILD') then return true end
         local own=H().io.digest():sub(1,12)
+        part,parts=tonumber(part),tonumber(parts)
+        if not part or not parts or part<1 or part>parts or parts>128 then return true end
         if digest==own then
+            G.seen[peer]=nil
             -- Someone already announced exactly this state: stay quiet for a period.
             if ch=='GUILD' then G.next=t+PERIOD*(.85+math.random()*.3) end
             return true
         end
-        G.stats.differing=G.stats.differing+1;G.stats.differingAt=t
+        local v=G.seen[peer]
+        if not v or v.digest~=digest or v.total~=parts or t-v.at>FRESH then
+            v={digest=digest,total=parts,parts={},got=0};G.seen[peer]=v
+        end
+        if not v.parts[part] then v.got=v.got+1 end
+        v.parts[part]=list;v.at=t;G.stats.differingAt=t
         -- Requests are spread over a few seconds: a whole raid asking one
         -- leader at once would only queue behind the send allowance.
         local start=t+2+math.random()*8
@@ -160,10 +168,47 @@ end
 -- /rr checkpoint, typically a raid leader's macro after a boss: everyone in
 -- the group compares with this client's history and differing members answer.
 function G.Checkpoint() return A.Checkpoint.Start() end
+local function direction(v)
+    if v.got~=v.total or A.Sync.store.openReceipts or A.Sync.store.needsProjection then return 'unknown' end
+    local map,remote=streams(),{}
+    for _,line in ipairs(v.parts) do
+        if line~='' then for pair in (line..','):gmatch('([^,]*),') do
+            local k,n=pair:match('^(%x+)=(%d+)$');n=tonumber(n)
+            if not k or #k~=10 or not n or n<1 or n>9007199254740991 or map[k]==false or remote[k] then return 'unknown' end
+            remote[k]=n
+        end end
+    end
+    local ahead,behind=false,false
+    for pk,h in pairs(A.Sync.head) do
+        local k=pk:sub(1,10);if map[k]==false then return 'unknown' end
+        local n=remote[k] or 0
+        if n>h.n then ahead=true elseif n<h.n then behind=true end
+        remote[k]=nil
+    end
+    if next(remote) then ahead=true end
+    if ahead and behind then return 'diverged' end
+    return ahead and 'newer' or behind and 'older' or 'unknown'
+end
+local function summary()
+    local rows,n={}, {newer=0,older=0,diverged=0,unknown=0}
+    for peer,v in pairs(G.seen) do
+        if now()-v.at>FRESH or v.digest==H().io.digest():sub(1,12) then G.seen[peer]=nil
+        else
+            local dir=direction(v);n[dir]=n[dir]+1
+            rows[#rows+1]=peer..': '..dir
+        end
+    end
+    table.sort(rows);G.stats.differing=#rows
+    return rows,n
+end
+function G.Detail()
+    local rows=summary()
+    return 'Background sync (peer relative to me): '..(#rows==0 and 'no differences' or table.concat(rows,', '))
+end
 function G.Status()
-    local s=G.stats
-    local line=('Background sync: %d announcements sent | %d differing histories heard%s | %d repair requests sent | %d records served to others'):format(
-        s.sent,s.differing,s.differingAt and (' (last %.0f s ago)'):format(now()-s.differingAt) or '',s.requests,s.served)
+    local s=G.stats;local rows,n=summary()
+    local line=('Background sync: %d announcements sent | %d differing peers (newer %d, older %d, diverged %d, unknown %d) | %d repair requests sent | %d records served to others'):format(
+        s.sent,#rows,n.newer,n.older,n.diverged,n.unknown,s.requests,s.served)
     return line..A.Checkpoint.Status()
 end
 function G.Tick()

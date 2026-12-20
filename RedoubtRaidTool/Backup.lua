@@ -67,9 +67,9 @@ local function tab(v) assert(type(v)=='table','Missing or invalid backup table.'
 local function str(v) assert(type(v)=='string' and #v>0 and #v<=200 and not v:find('[%z\r\n\t]'),'Invalid name or text in backup.');return v end
 local function num(v,min,max) assert(finite(v) and v>=(min or 0) and v<=(max or 1000000000000),'Invalid number in backup.');return v end
 local function integer(v,min) num(v,min,9007199254740991);assert(v%1==0,'Expected integer in backup.');return v end
-local function array(v)
-    tab(v);local n=0;for k in pairs(v) do integer(k,1);n=n+1 end
-    assert(n==#v,'Sparse array in backup.');for i=1,n do assert(v[i]~=nil,'Sparse array in backup.') end;return v
+local function array(v,step)
+    tab(v);local n=0;for k in pairs(v) do integer(k,1);n=n+1;if step and n%32==0 then step() end end
+    assert(n==#v,'Sparse array in backup.');for i=1,n do if step and i%32==0 then step() end;assert(v[i]~=nil,'Sparse array in backup.') end;return v
 end
 local function optional(v,fn) if v~=nil then fn(v) end end
 local function boolean(v) assert(type(v)=='boolean','Invalid checkbox in backup.') end
@@ -119,14 +119,14 @@ function B.Validate(bundle,allowPendingStart,step)
     local d=tab(bundle.database);assert(d.schema==2,'Unsupported database schema.')
     if d.rules then A.Rules.Validate(d.rules) end
     for _,key in ipairs({'players','characters','classes','ranks','ledger','raids'}) do tab(d[key]) end
-    for key,p in pairs(d.players) do str(key);tab(p);str(p.name);str(p.rank);num(p.ep,0,100000000);num(p.gp,0,100000000) end
+    for key,p in pairs(d.players) do if step then step() end; str(key);tab(p);str(p.name);str(p.rank);num(p.ep,0,100000000);num(p.gp,0,100000000) end
     if d.retired then
         for key,v in pairs(tab(d.retired)) do
             A.Profiles.Validate(v)
             assert(key==v.key and (v.action=='remove' or v.action=='archive' and d.players[key]),'Invalid archived profile.')
         end
     end
-    for char,main in pairs(d.characters) do str(char);str(main);assert(d.players[main],'Character refers to an unknown Main.') end
+    for char,main in pairs(d.characters) do if step then step() end; str(char);str(main);assert(d.players[main],'Character refers to an unknown Main.') end
     for char,class in pairs(d.classes) do str(char);assert(A.Compat.ValidClass(class),'Invalid class in backup.') end
     for rank,priority in pairs(d.ranks) do str(rank);integer(priority,0) end
     local function roster(rows,flags)
@@ -140,7 +140,7 @@ function B.Validate(bundle,allowPendingStart,step)
     end
     local kinds={player=true,character=true,class=true,rank=true,playerRank=true,points=true,loot=true,decay=true,raidStart=true,checkpoint=true,attendance=true,boss=true,['break']=true,raidEnd=true}
     local events,last={},0
-    for _,e in ipairs(array(d.ledger)) do if step then step() end;
+    for _,e in ipairs(array(d.ledger,step)) do if step then step() end;
         tab(e);assert(e.season==A.season,'Backup contains entries from a different history.');integer(e.id,1);assert(not events[e.id] and (d.journalOrder==1 or e.id>last),'Duplicate or unordered history ID.');last=math.max(last,e.id);events[e.id]=e
         assert(kinds[e.kind],'Unknown history event.');str(e.actor);num(e.time)
         if e.progress~=nil then
@@ -181,7 +181,7 @@ function B.Validate(bundle,allowPendingStart,step)
         end
     end
     integer(d.nextID,1);assert(d.nextID>last,'Invalid next history ID.')
-    for id,raid in pairs(d.raids) do
+    for id,raid in pairs(d.raids) do if step then step() end;
         integer(id,1);tab(raid);str(raid.name);num(raid.start)
         if raid.pendingStart then
             assert(allowPendingStart and raid.pendingStart==true and not events[id] and d.activeRaid~=id and d.lastRaid~=id
@@ -191,7 +191,7 @@ function B.Validate(bundle,allowPendingStart,step)
         optional(raid.owner,str);optional(raid.startedGrouped,boolean);optional(raid.lootRecorder,str);optional(raid.dropWitness,str);optional(raid.dropMaster,str);optional(raid.dropRevision,function(n) integer(n,0) end)
         if raid.drops then
             local seenDrops,seenGUIDs={},{}
-            for _,drop in ipairs(array(raid.drops)) do
+            for _,drop in ipairs(array(raid.drops,step)) do
                 tab(drop);str(drop.item);assert(drop.item:match('^item:%d+$'),'Invalid drop item.')
                 assert(drop.quality==3 or drop.quality==4 or drop.quality==5,'Invalid drop rarity.')
                 integer(drop.quantity,1);assert(drop.quantity<=100000,'Invalid drop quantity.');num(drop.time)
@@ -213,7 +213,7 @@ function B.Validate(bundle,allowPendingStart,step)
             end
         end
         optional(raid.finish,num);optional(raid.breakUntil,num);optional(raid.snapshotTime,num)
-        for _,eventID in ipairs(array(raid.checkpoints)) do assert(events[eventID] and events[eventID].kind=='checkpoint' and events[eventID].raid==id,'Invalid checkpoint reference.') end
+        for _,eventID in ipairs(array(raid.checkpoints,step)) do assert(events[eventID] and events[eventID].kind=='checkpoint' and events[eventID].raid==id,'Invalid checkpoint reference.') end
         for name,eventID in pairs(tab(raid.bosses)) do str(name);assert(events[eventID] and events[eventID].kind=='boss' and events[eventID].raid==id and events[eventID].name==name,'Invalid boss reference.') end
         if raid.latestSnapshot then roster(raid.latestSnapshot) end
         if raid.members then for _,char in ipairs(array(raid.members)) do str(char) end end
@@ -272,7 +272,7 @@ function B.Validate(bundle,allowPendingStart,step)
     if d.lootSessions then
         tab(d.lootSessions);local greatest=0
         local states={bidding=true,pending=true,review=true,cancelled=true,delivered=true,awarded=true,undone=true}
-        for id,s in pairs(d.lootSessions) do
+        for id,s in pairs(d.lootSessions) do if step then step() end;
             integer(id,1);tab(s);assert(s.id==id,'Invalid loot session ID.');greatest=math.max(greatest,id)
             str(s.owner);str(s.guid);str(s.item);assert(s.item:match('^item:%d+$'),'Invalid loot item.')
             assert(type(s.link)=='string' and #s.link<=2048 and A.Compat.Item(s.link)==s.item,'Invalid loot link.')

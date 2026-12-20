@@ -47,7 +47,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
     print(('%s: median %.2f ms (%.2f - %.2f)'):format(label,times[2],times[1],times[3]))
  end
  if previous then bench('1.0.2',nil,previous..'/') end
- bench('1.0.3 replay','replay');bench('1.0.3 cached','cached')
+ bench(a.version..' replay','replay');bench(a.version..' cached','cached')
  for _,change in ipairs({
     function(db)db.players[main[2]].ep=11 end,
     function(db)db.guildSync.needsProjection=true end,

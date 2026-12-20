@@ -107,12 +107,13 @@ local function precision(t)
     end
     return p
 end
-local function restore(t,p)
+local function restore(t,p,strict)
     local out
     for k,v in pairs(p) do
         local old=t[k];local x
-        if type(v)=='table' and type(old)=='table' then x=restore(old,v)
+        if type(v)=='table' and type(old)=='table' then x=restore(old,v,strict)
         elseif type(v)=='string' and type(old)=='number' then x=tonumber(v);assert(x and x==x and math.abs(x)<math.huge)
+            if strict then assert(x==old or ('%.14g'):format(x)==('%.14g'):format(old)) end
         else error('Invalid local precision data') end
         if x~=old then
             if not out then out={};for key,val in pairs(t)do out[key]=val end end
@@ -131,6 +132,19 @@ local function repair(r,id,e)
     assert(type(e)=='table' and e.id==id and X.ValidHex(id,64) and type(e.body)=='table')
     local b=e.body
     local patch=r.g.exactNumbers and r.g.exactNumbers[id]
+    if patch and r.receipts and not r.retrying then
+        local ok,corrected=pcall(function()
+            local tag=type(patch)=='string' and B.Checksum(patch) or B.Encode(patch):match('CHECKSUM (%d+)')
+            assert(r.receipts[id]==tag and r.g.historyFingerprint.verified[id])
+            if type(patch)=='string' then return B.Decode(patch) end
+            return restore(b,patch,true)
+        end)
+        if ok then
+            if corrected~=b then e.body=corrected;r.restored=r.restored+1 end
+            r.cached=r.cached+1;return
+        end
+        r.g.startup=nil;r.receipts=nil;r.retrying=true
+    end
     if patch then
         local ok,c=pcall(function()
             if type(patch)=='string' then return B.Decode(patch) end
@@ -162,6 +176,20 @@ function P.Ready(d)
             for id in pairs(g.exactNumbers or {})do if g.entries[id] then r.ids[#r.ids+1]=id end end
             for id in pairs(r.bad)do if not(g.exactNumbers and g.exactNumbers[id]) then r.ids[#r.ids+1]=id end end
         end
+        local mark,fp=g.startup,g.historyFingerprint
+        r.cached=0
+        if not r.legacy and not (g.damaged or g.needsProjection or g.inbox or g.openReceipts or d.pendingSetup)
+            and type(mark)=='table' and mark.format==A.Startup.format and mark.profile==A.db.profile and mark.profileRules==1
+            and type(mark.precision)=='table' and type(fp)=='table' and fp.root and fp.root==mark.root and fp.n==mark.n then
+            r.receipts=mark.precision
+            for id in pairs(r.receipts) do
+                if not (g.entries[id] and g.exactNumbers and g.exactNumbers[id]) then
+                    r.receipts=nil;g.startup=nil;r.legacy=true;r.ids={}
+                    for key in pairs(g.entries) do r.ids[#r.ids+1]=key end
+                    break
+                end
+            end
+        end
         P.run=r
     end
     local deadline=A.HistorySync.CPU()+1.5
@@ -170,7 +198,7 @@ function P.Ready(d)
         steps=steps+1
         local id=r.ids[r.i]
         if not id then
-            r.done=true;g.precisionFormat=1;g.damaged=next(r.bad) and r.bad or nil;r.index=nil;r.ids=nil
+            r.done=true;r.receipts=nil;g.precisionFormat=1;g.damaged=next(r.bad) and r.bad or nil;r.index=nil;r.ids=nil
             if r.fixed>0 then A.Print(('Guild history: restored %d original records. No points reapplied.'):format(r.fixed)) end
             if g.damaged then A.Print('Guild history: unreadable records retained. Looking for verified originals during sync.') end
             return true
@@ -181,6 +209,6 @@ function P.Ready(d)
         X.deadline=deadline;X.steps=0;local ok=coroutine.resume(r.co);X.deadline=nil
         if not ok then r.bad[id]=true end
         if not ok or coroutine.status(r.co)=='dead' then r.co=nil;r.i=r.i+1 else return false end
-    until steps>=8 or A.HistorySync.CPU()>=deadline
+    until (not r.receipts and steps>=8) or A.HistorySync.CPU()>=deadline
     return false
 end

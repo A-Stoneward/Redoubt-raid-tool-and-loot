@@ -62,7 +62,11 @@ function L.Show(sync,rows)
     for _,r in ipairs(rows) do
         local k,stamp,raid,id,label=r[1],r[2],r[3],r[4],r[5]
         if stamp>=H.since and stamp>=at-90 and stamp<=at+5 then
-            if k=='S' or k=='E' then H.RaidNotice(d,id,k=='S' and 'raidStart' or 'raidEnd',label,raid)
+            if k=='S' or k=='E' then
+                local r=d.raids[raid]
+                if r and not r.pendingStart and (k=='S' or r.finish) then
+                    H.RaidNotice(d,id,k=='S' and 'raidStart' or 'raidEnd',label,raid)
+                end
             elseif k=='A' then
                 -- AwardDisplay or the ledger emits this only after a row exists.
             end -- Drop feed, physical receipt or journal handles its own insertion.

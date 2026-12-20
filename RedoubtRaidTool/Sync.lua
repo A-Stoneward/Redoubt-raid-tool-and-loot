@@ -61,7 +61,8 @@ local function channel(g)return (g or S.guild)..'\031'..(C.Text(GetNormalizedRea
 local function report(err)
     local s=tostring(err)
     if H.run then H.run.fault=s:gsub('[%c|]',' '):sub(1,180);H.run.faultAt=now() end
-    if S.lastError~=s or now()-(S.errorAt or 0)>90 then S.lastError=s;S.errorAt=now();A.Print('Guild sync: '..s)end
+    local key=s:find('script ran too long',1,true) and 'script ran too long' or s
+    if S.lastError~=key or now()-(S.errorAt or 0)>90 then S.lastError=key;S.errorAt=now();A.Print('Guild sync: '..s)end
 end
 -- Independent of historical d.characters: older journals/backups contain
 -- Public Note links, which are never evidence of a current officer identity.
@@ -190,48 +191,55 @@ local function closeGaps()
             local e=S.store.entries[id]
             if e and linked(e,S.head,S.store.entries) then
                 S.head[e.body.pk]={n=e.body.seq,id=id};open[id]=nil;advanced=true;S.digest=nil
+                if S.held and S.held[id] then S.store.needsProjection=true;S.rebuildAt=now()+.45;S.tail=nil end
                 if S.staged and next(S.staged) then S.applyAt=S.applyAt or now()+.15 end
             end
         end
     end
     if not next(open) then S.store.openReceipts=nil end
 end
-local function resetIndex(head)
-    if S.displayView then S.displayChanged=true end
-    S.store.displayMains={};S.displayView=nil;N.Changed()
-    S.notes={};S.noteRefs={};S.noteClock=0;S.notesByGUID=nil
-    S.streams={};S.head={};S.high={};S.maxClock=0;S.lastEntry=nil
-    local proofs=S.store.noteProofs or {};S.store.noteProofs={}
+local function resetIndex(head,step)
+    local streams,headMap,high,maxClock,lastEntry,open={},{},{},0
+    local notes={}
     local eligible,valid={},true
     for id,e in pairs(S.store.entries)do
         if not (S.store.damaged and S.store.damaged[id]) then
-        indexNotes(e)
-        if not S.lastEntry or J.Compare(S.lastEntry,e)then S.lastEntry=e end
-        local b=e.body;local t=S.streams[b.pk] or {};S.streams[b.pk]=t
+        if step then step() end
+        if e.body.v==5 then notes[#notes+1]=e end
+        if not lastEntry or J.Compare(lastEntry,e)then lastEntry=e end
+        local b=e.body;local t=streams[b.pk] or {};streams[b.pk]=t
         -- A pre-1.0.5 client can relay profile decisions but cannot apply them.
         -- Its cached balances alone must not qualify as a complete projection.
         if head and b.op and b.op.profile and not S.profileCache then valid=false end
         if head and (t[b.seq] or b.seq<1 or b.seq%1~=0) then valid=false end
         t[b.seq]=id
-        if not S.high[b.pk] or b.seq>S.high[b.pk].n then S.high[b.pk]={n=b.seq,id=id} end
+        if not high[b.pk] or b.seq>high[b.pk].n then high[b.pk]={n=b.seq,id=id} end
         eligible[#eligible+1]=e
-        S.maxClock=math.max(S.maxClock,b.clock)
+        maxClock=math.max(maxClock,b.clock)
         end
     end
     -- Reconstruct a real contiguous prefix even if a SavedVariables row vanished.
-    S.store.openReceipts=nil
     local total=0
-    if head then for _,h in pairs(S.high) do total=total+h.n end end
-    if head and valid and total==#eligible and J.Equal(head,S.high) then
-        S.head=head
+    if head then for _,h in pairs(high) do total=total+h.n end end
+    if head and valid and total==#eligible and J.Equal(head,high) then
+        headMap=head
     else
         head=nil
-        table.sort(eligible,J.Compare)
+        eligible=J.OrderEntries(eligible,step)
         for _,e in ipairs(eligible) do
-            if linked(e,S.head,S.store.entries) then S.head[e.body.pk]={n=e.body.seq,id=e.id}
-            else S.store.openReceipts=S.store.openReceipts or {};S.store.openReceipts[e.id]=true end
+            if step then step() end
+            if linked(e,headMap,S.store.entries) then headMap[e.body.pk]={n=e.body.seq,id=e.id}
+            else open=open or {};open[e.id]=true end
         end
     end
+    -- Publish indexes only when every stream is ready. Cancelling a rebuild
+    -- must never leave the next packet looking at half a writer sequence.
+    S.streams,S.head,S.high,S.maxClock,S.lastEntry,S.store.openReceipts=streams,headMap,high,maxClock,lastEntry,open
+    if S.displayView then S.displayChanged=true end
+    S.store.displayMains={};S.displayView=nil;N.Changed()
+    S.notes={};S.noteRefs={};S.noteClock=0;S.notesByGUID=nil
+    local proofs=S.store.noteProofs or {};S.store.noteProofs={}
+    for _,e in ipairs(notes) do indexNotes(e) end
     -- Same trust boundary as saved verified journal entries. Keep only the
     -- still-referenced, previously verified directory proofs outside the journal.
     for id,e in pairs(proofs) do
@@ -260,26 +268,39 @@ local function tryProject(entries,step)
         coroutine.yield()
     end
 end
-local function projectAll(entries,extra,step)
-    local ok,state=tryProject(entries,step)
-    if ok then S.held=nil;return state end
-    local open={};local receipts=S.store.openReceipts or {}
-    for id in pairs(receipts) do local e=entries[id];if e then open[#open+1]=e end end
-    if extra and not receipts[extra.id] then open[#open+1]=extra end
-    if #open==0 then error(state,0) end
-    table.sort(open,J.Compare)
-    local set,held={},{}
-    for id,e in pairs(entries) do set[id]=e end
-    for _,e in ipairs(open) do set[e.id]=nil end
-    local fine,good=tryProject(set,step)
-    if not fine then error(state,0) end -- the complete part itself is invalid: unchanged behaviour
-    for i,e in ipairs(open) do
-        if i<=12 then
-            set[e.id]=e;local valid,s=tryProject(set,step)
-            if valid then good=s else set[e.id]=nil;held[e.id]=true end
-        else held[e.id]=true end
+local function projectionLog(msg)
+    local a=S.projections or {};S.projections=a
+    if #a>=32 then table.remove(a,1) end
+    a[#a+1]=msg
+end
+local function projectAll(entries,extra,step,reason)
+    local started,t=H.CPU(),now()
+    local set,held,n={},{},0
+    local open=S.store.openReceipts or {}
+    if next(open) and extra then
+        local heads,waiting={},{}
+        for pk,h in pairs(S.head) do heads[pk]=h end
+        for id in pairs(open) do if entries[id] then waiting[#waiting+1]=entries[id] end end
+        waiting[#waiting+1]=extra;open={}
+        for _,e in ipairs(J.OrderEntries(waiting,step)) do
+            if linked(e,heads,entries) then heads[e.body.pk]={n=e.body.seq,id=e.id}
+            else open[e.id]=true end
+        end
     end
-    S.held=held;return good
+    for id,e in pairs(entries) do
+        if step then step('classify') end
+        -- A standalone award can cross a gap. Changes needing missing context
+        -- stay in the journal until the gap closes, never trial-replay each one.
+        if open[id] and not J.Standalone(e) and e.body.v~=5 then
+            held[id]=true
+        else set[id]=e;n=n+1 end
+    end
+    if step then step('replay') end
+    local ok,state=tryProject(set,step)
+    S.replayCount=(S.replayCount or 0)+1
+    projectionLog(('full replay: %s | %d records | %.2f ms | %s'):format(reason or 'startup',n,math.max(H.CPU()-started,(now()-t)*1000),ok and 'complete' or 'failed'))
+    if not ok then error(state,0) end
+    return state,next(held) and held or nil
 end
 local function digest()if not S.digest then S.digest=X.Hash(B.Encode(S.head)):sub(1,32)end;return S.digest end
 local function clearInbox(id)
@@ -309,11 +330,11 @@ local function put(env)
 end
 -- Keep evidence outside the portable live database. Only the explicit Export
 -- review action reads it; a journal projection, restore or relay never signs it.
-local function archive(d,why)
+local function archive(d,why,step)
     local r=S.store.reviewCopies or {};S.store.reviewCopies=r
     local profile=B.Profile(d)
     for _,copy in ipairs(r) do if J.Equal(copy.data,profile) then return end end
-    r[#r+1]={at=C.Now(),reason=why,data=M.Copy(profile)}
+    r[#r+1]={at=C.Now(),reason=why,data=M.Copy(profile,step)}
     A.Print('Guild sync: '..why..' Local copy kept in Export > Review copy. Guild history continues syncing.')
 end
 local function localBidsFor(d,verified)
@@ -321,9 +342,9 @@ local function localBidsFor(d,verified)
     -- session while this ML is taking bids. Keep only the live owner's inputs;
     -- canonical history and the diff baseline must remain unmodified.
     local localBids={}
-    for id,old in pairs(d.lootSessions or {}) do
-        local new=verified.lootSessions and verified.lootSessions[id]
-        if new and new.status=='bidding' and old.status=='bidding' and old.raid==new.raid and old.guid==new.guid
+    for id,new in pairs(verified.lootSessions or {}) do
+        local old=d.lootSessions and d.lootSessions[id]
+        if old and new.status=='bidding' and old.status=='bidding' and old.raid==new.raid and old.guid==new.guid
             and actor()==C.FullNameKey(old.owner) and old.owner==new.owner and old.handoff==new.handoff then
             localBids[id]=old
         end
@@ -335,19 +356,20 @@ local function keepLocalBids(d,localBids)
         s.bids=old.bids;s.bidSnapshot=old.bidSnapshot;s.waitingBids=old.waitingBids;s.osBids=old.osBids
     end
 end
-local function adopt(d,verified)
-    local bids=localBidsFor(d,verified);S.eventIndex=nil;S.canonical=J.State(verified);J.AddSetup(verified,d.pendingSetup);J.Apply(d,verified);S.meta=J.Meta(d);S.count=#d.ledger;S.touched={};keepLocalBids(d,bids)
+local function adopt(d,verified,step)
+    local bids=localBidsFor(d,verified);S.eventIndex=nil;local base=J.State(verified,step);J.AddSetup(verified,d.pendingSetup);local meta=J.Meta(verified,step)
+    J.Apply(d,verified);S.canonical=base;S.meta=meta;S.count=#d.ledger;S.touched={};keepLocalBids(d,bids)
 end
-local function mismatch(d,verified)
+local function mismatch(d,verified,step)
     if #d.ledger~=#verified.ledger then return T.Review(('row count %d -> %d'):format(#d.ledger,#verified.ledger)) end
-    for i,e in ipairs(d.ledger)do if not J.Equal(e,verified.ledger[i])then return T.Difference(d.ledger,verified.ledger,i) end end
+    for i,e in ipairs(d.ledger)do if step then step() end;if not J.Equal(e,verified.ledger[i])then return T.Difference(d.ledger,verified.ledger,i) end end
     for k,p in pairs(d.players)do local v=verified.players[k]
         if p.ep~=(v and v.ep or 0) or p.gp~=(v and v.gp or 50)then return T.Balance(k,p,v) end
     end
     for k,p in pairs(verified.players)do if not d.players[k] and (p.ep~=0 or p.gp~=50) then return T.Balance(k,nil,p) end end
     return false
 end
-function S.Bind()
+local function bind(step)
     if not A.db then return false end
     local g=guild();if not g then return false end
     local d=A.Data();if d.season~=A.season then return false end
@@ -365,8 +387,11 @@ function S.Bind()
             d.guildSync={v=3,season=A.season,guild=g,entries={}}
         elseif old.season~=A.season or old.v~=3 then return false end
         S.store=d.guildSync;T.review=nil;T.served=nil
-        local started=H.CPU()
-        if not R.Ready(d) then return false end
+        if S.loadingStore~=S.store then
+            S.loadingStore=S.store;S.loadingAt=now();S.loadingCPU=H.CPU()
+            S.projections={};S.replayCount=0;S.incrementalCount=0
+        end
+        while not R.Ready(d) do coroutine.yield() end
         -- The old signature was outside the hashed body. Never rewrite body,
         -- ID, sequence, dependencies, author or balances during this migration.
         if not S.store.contentOnly then
@@ -386,9 +411,14 @@ function S.Bind()
         S.eventIndex=nil;S.held=nil
         A.HistoryFingerprint.Attach(S.store)
         S.profileCache=type(S.store.startup)=='table' and S.store.startup.profileRules==1
-        local restored,ref,head,patch=pcall(A.Startup.Restore,d,R.run)
+        local cacheJob=coroutine.create(function() return A.Startup.Restore(d,R.run,step) end)
+        local restored,ref,head,patch
+        repeat
+            restored,ref,head,patch=coroutine.resume(cacheJob)
+            if coroutine.status(cacheJob)~='dead' then coroutine.yield() end
+        until coroutine.status(cacheJob)=='dead'
         if not restored then ref,head=nil,nil end
-        local fast=resetIndex(head)
+        local fast=resetIndex(head,step)
         if fast then
             -- A restored snapshot is private: keep live writes independent of it.
             for i in pairs(patch) do
@@ -403,29 +433,34 @@ function S.Bind()
                     end
                 else d[key]=M.Copy(ref[key]) end
             end
-        else ref=nil;M.RepairRaidEnds(d) end
+        else ref=nil;M.RepairRaidEnds(d,step) end
         A.db.journalIdentities=nil;A.db.journalTrust=nil
         -- Without a clean local receipt always reconstruct from the original entries.
         if d.pendingSetup then for _,env in pairs(S.store.entries)do
             if type(env)=='table' and type(env.body)=='table' and type(env.body.op)=='table' and env.body.op.restore then d.pendingSetup=nil;break end
         end end
         if not fast and not S.store.damaged and next(S.store.entries) then
-            local ok,state=pcall(projectAll,S.store.entries)
-            if ok then ref=state;if not S.store.openReceipts then S.store.needsProjection=nil end else S.store.needsProjection=true end
+            local worker=coroutine.create(function() return projectAll(S.store.entries,nil,step,'startup') end)
+            local ok,state,held
+            repeat
+                ok,state,held=coroutine.resume(worker)
+                if coroutine.status(worker)~='dead' then coroutine.yield() end
+            until coroutine.status(worker)=='dead'
+            if ok then ref=state;S.held=held;if not S.store.openReceipts then S.store.needsProjection=nil end else S.store.needsProjection=true end
         end
-        ref=ref or ((S.store.damaged or S.store.needsProjection) and J.State(d)) or M.New()
+        ref=ref or ((S.store.damaged or S.store.needsProjection) and J.State(d,step)) or M.New()
         S.touched=nil;S.created={};S.count=#ref.ledger;S.canonical=ref
-        local visible=fast and ref or J.State(ref);J.AddSetup(visible,d.pendingSetup);S.meta=J.Meta(visible)
+        local visible=fast and ref or J.State(ref,step);J.AddSetup(visible,d.pendingSetup);S.meta=J.Meta(visible,step)
         if S.store.damaged then
             -- Keep the local view read-only until exact original records are available.
         elseif S.store.legacy or S.store.restore then
             -- Preserve old unsigned installations for an explicit officer restore.
             -- Do not silently mint a signed baseline under the first officer to log in.
-            archive(d,'Unsigned legacy profile or pending restore.');S.store.legacy=nil;S.store.restore=nil;adopt(d,ref)
-        elseif not fast and mismatch(d,ref) then
-            archive(d,'Local history differs from the history journal.');adopt(d,ref)
+            archive(d,'Unsigned legacy profile or pending restore.',step);S.store.legacy=nil;S.store.restore=nil;adopt(d,ref,step)
+        elseif not fast and mismatch(d,ref,step) then
+            archive(d,'Local history differs from the history journal.',step);adopt(d,ref,step)
         elseif not fast and not J.Equal(d.retired,ref.retired) then
-            adopt(d,ref)
+            adopt(d,ref,step)
         elseif R.run and (R.run.fixed>0 or R.run.restored>0) and not J.Equal(d.lootSessions,visible.lootSessions) then
             -- Correct frozen PR in the materialized view too. No new ledger events.
             d.lootSessions=M.Copy(visible.lootSessions);d.rules=M.Copy(visible.rules)
@@ -444,10 +479,33 @@ function S.Bind()
         S.liveTail=nil;S.liveEcho=nil;S.liveSeen={};S.liveKeys={}
         S.awardRepeat={};if A.AwardDisplay then A.AwardDisplay.Prune(d) end
         S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};H.Reset(io);A.Versions.Reset(scope)
-        S.startupMode=fast and 'cached' or 'replay';S.startupMs=H.CPU()-started
+        S.startupMode=fast and 'cached' or 'replay';S.startupMs=math.max(H.CPU()-S.loadingCPU,1000*(now()-S.loadingAt))
+        S.loadingStore=nil;S.tail=nil;S.transfer=nil;S.retries={};S.blocked={};S.pendingLive=nil
         S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;N.Bind(directoryIO);if A.Group then A.Group.RefreshBinding(d) end
     end
     return true
+end
+-- A cold startup (migration, unclean logout, repair) gets the same bounded
+-- worker as a network replay. Do not start it over at every roster callback.
+function S.Bind()
+    if not A.db then return false end
+    local d=A.Data()
+    if not d then return false end
+    if S.bound and S.d==d and S.guild==guild() and S.scope==channel(S.guild) and d.season==A.season
+        and S.store==d.guildSync and S.store.guild==S.guild and S.store.scope==S.scope then return true end
+    local j=S.loadingJob
+    if not j or j.d~=d or j.guild~=guild() then
+        j={d=d,guild=guild()};S.loadingJob=j
+        j.co=coroutine.create(function()
+            return bind(function() if H.CPU()>=j.stop then coroutine.yield() end end)
+        end)
+    elseif coroutine.status(j.co)=='running' or coroutine.status(j.co)=='normal' then return false end
+    j.stop=H.CPU()+1.5
+    local ok,result=coroutine.resume(j.co)
+    if coroutine.status(j.co)~='dead' then return false end
+    S.loadingJob=nil
+    if not ok then error(result,0) end
+    return result
 end
 function S.Authored(d,e)
     if d==S.d and S.bound and C.FullNameKey(e.actor)==actor() then S.created[e.id]=e end
@@ -589,7 +647,7 @@ local function finishWrite(t)
     for _,w in pairs(H.watch) do w.dirty=now()+.35 end
 end
 local function emit(op)
-    local start=now();S.eventIndex=nil
+    local start=now()
     if op.events and op.events[1] and op.events[1].kind=='boss' and J.BossBatch(op.events) and A.Versions.Live84() then
         local o={};for k,v in pairs(op)do o[k]=v end;o.events=A.Compact84.Shaped(op.events);op=o
     end
@@ -746,6 +804,9 @@ function S.Flush()
             if boss or attendance or progress then emit({events=op.events}) else for _,e in ipairs(op.events) do emit({events={e}}) end end
         else emit(op) end
         S.d.journalOrder=1;J.AcceptDelta(S.meta,edits,op);J.Advance(S.canonical,S.d,op,edits)
+        if S.eventIndex then for id,v in pairs(edits.loot or {}) do
+            if v.eventID then S.guidIndex[v.guid]=v.status~='undone' and id or nil end
+        end end
     end
     S.count=#S.d.ledger;S.touched={};S.dirty=false
     S.created={}
@@ -766,6 +827,9 @@ function S.PrepareRestore(old,stage)
     assert(not S.store.damaged,'Finish journal recovery before restoring a backup.');stage.guildSync=M.Copy(S.store);stage.guildSync.startup=nil;stage.guildSync.historyFingerprint=nil;R.Remember(stage.guildSync,env);stage.guildSync.entries[env.id]=env;stage.guildSync.broadcast=env.id
 end
 local function finite(n)return type(n)=='number' and n>=1 and n<=9007199254740991 and n%1==0 end
+local function verifyStep()
+    if X.deadline and H.CPU()>=X.deadline then coroutine.yield() end
+end
 local function envelope(env,checked)
     assert(currentEntry(env) and env.sig==nil and X.ValidHex(env.id,64))
     local b=env.body;assert(type(b)=='table' and (b.v==3 or b.v==4 or b.v==5) and b.season==A.season and b.g==channel() and X.ValidHex(b.pk,64)
@@ -797,7 +861,7 @@ local function stage(env,peer,verified)
         if #S.verifyQueue>=256 then return end
         if traced then A.SyncDebug.Step(run,peer,'verifying record');A.SyncDebug.Wait(run,peer,'local content check') end
         local task={id=env.id,co=coroutine.create(function()
-            envelope(env)
+            S.FullCheck(env)
         end),env=env,peer=peer}
         S.verifying[env.id]=task
         local pos=1;while S.verifyQueue[pos] and S.verifyQueue[pos].env do pos=pos+1 end
@@ -815,16 +879,9 @@ local function stage(env,peer,verified)
         end
     end
     if traced then A.SyncDebug.Step(run,peer,'content checked');A.SyncDebug.Wait(run,peer,'local application') end
-    if b.base then J.Validate(b.base)else
-        if b.op.restore then J.Validate(b.op.restore) end
-        for _,e in ipairs(b.op.events or {})do
-        assert(e.season==A.season,'Entry belongs to a different history.')
-        assert(C.FullNameKey(e.actor)==b.by,'Officer and event author do not match.')
-    end end
     local size=0;for _ in pairs(S.staged) do size=size+1 end
     if size<1024 then
         S.staged[env.id]=env;S.applyAt=S.applyAt or now()+.15
-        if A.DropDisplay and b.op and b.op.drops then A.DropDisplay.Verified(S.d,env) end
         A.SyncDebug.RecordEvent("verified",env.id,peer)
         local independent=J.Standalone(env)
         local alone=not linked(env,S.head,S.store.entries)
@@ -832,10 +889,8 @@ local function stage(env,peer,verified)
         -- this one now if the resulting state is valid, and link it later.
         if not independent and alone and b.v~=5 and not b.base and b.op then independent=true end
         if independent then S.independent[env.id]=true end
-        if independent or alone then
-            local box=S.store.inbox or {};S.store.inbox=box
-            if not box[env.id] then box[env.id]=A.Wire.Encode({t='entry',e=env}) end
-        end
+        local box=S.store.inbox or {};S.store.inbox=box
+        if not box[env.id] then box[env.id]=A.Wire.Encode({t='entry',e=env}) end
     end
 end
 local function workOne(stop)
@@ -866,37 +921,12 @@ local function workOne(stop)
 end
 function S.Work()
     local stop=H.CPU()+(S.workBudget or 1.3)
-    if S.projectJob and not (S.verifyQueue and S.verifyQueue[1]) then S.StepProjection(stop);return end
+    if S.projectJob and (S.projectJob.reason=='live' or not (S.verifyQueue and S.verifyQueue[1])) then S.StepProjection(stop);return end
     repeat
         workOne(stop)
         local q=S.verifyQueue and S.verifyQueue[1]
         if not q or q.id:sub(1,3)~='fa:' then break end
     until H.CPU()>=stop
-end
--- Fast path only for pure, in-order, already content-checked bid changes.
--- Stage all results privately: a rejected batch cannot partially mutate the DB.
-local function applyBids(ready)
-    local updates={};local db,base=S.d,S.canonical
-    if S.dirty or db.pendingSetup or not db.lootSessions or not base.lootSessions then return false end
-    table.sort(ready,J.Compare)
-    for _,env in ipairs(ready) do
-        local op=env.body.op;if not op or not op.bidChanges then return false end
-        for k in pairs(op) do if k~='bidChanges' then return false end end
-        for id,p in pairs(op.bidChanges) do
-            local old=updates[id] or base.lootSessions[id]
-            if not old or old.status~='bidding' or old.guid~=p.guid or old.raid~=p.raid or C.FullNameKey(old.owner)~=env.body.by
-                or not J.Equal(db.lootSessions[id],base.lootSessions[id]) then return false end
-            local v=J.PatchBid(old,p,env.body.by);B.ValidateBidders(db,v);updates[id]=v
-        end
-    end
-    for id,s in pairs(updates) do
-        base.lootSessions[id]=s;S.meta.loot[id]=s
-        local live=db.lootSessions[id]
-        live.bids=M.Copy(s.bids);live.osBids=M.Copy(s.osBids);live.waitingBids=M.Copy(s.waitingBids);live.bidSnapshot=M.Copy(s.bidSnapshot)
-    end
-    for _,env in ipairs(ready) do put(env);H.Applied(env);S.staged[env.id]=nil end
-    if A.UI and A.UI.RefreshLootTab then A.UI.RefreshLootTab() end
-    return true
 end
 -- A peer's newer directory must not be overwritten using our possibly stale
 -- roster cache. Ask WoW for fresh data; publish only on the next roster event.
@@ -922,114 +952,129 @@ local function consistent(env)
     end
     return true
 end
+local function identify(job,env)
+    job.entry=env
+    local o=env.body.op or {}
+    job.kind=o.events and o.events[1] and o.events[1].kind or next(o) or 'base'
+end
+local function startProjection(reason,fn)
+    local j={store=S.store,db=S.d,epoch=A.FullHistory.epoch,reason=reason,phase='prepare',at=now(),cpu=0,peak=0}
+    S.projectJob=j
+    j.co=coroutine.create(function()
+        local function step(phase)
+            if phase then j.phase=phase end
+            if H.CPU()>=j.stop then coroutine.yield() end
+        end
+        fn(j,step)
+    end)
+end
+local function notify(env,first)
+    local o=env.body.op or {}
+    H.Applied(env)
+    if A.DropDisplay and o.drops then A.DropDisplay.Verified(S.d,env) end
+    if A.AwardDisplay and (S.store.awardDisplay or S.store.dropDisplay) then A.AwardDisplay.Prune(S.d,o) end
+    refreshAfterApply({env})
+    if A.Chat then A.Chat.Applied(S.d,{env},first) end
+    if A.UI then
+        if A.UI.JournalChanged and not (o.rules or o.restore or o.setup) then A.UI.JournalChanged(o)
+        elseif A.UI.Refresh then A.UI.Refresh() end
+    end
+end
+-- Prepare a private overlay. The child coroutine is also the error boundary
+-- in Lua 5.1, where a protected call cannot be suspended.
+local function incremental(env,step)
+    local co=coroutine.create(function() return J.Incremental(S,env,step) end)
+    while true do
+        local ok,commit,view=coroutine.resume(co)
+        if not ok then
+            if tostring(commit):find('script ran too long',1,true) then error(commit,0) end
+            return nil,commit
+        end
+        if coroutine.status(co)=='dead' then
+            if not commit then return end
+            step('publish delta')
+            local bids=localBidsFor(S.d,view)
+            commit();keepLocalBids(S.d,bids)
+            S.incrementalCount=S.incrementalCount+1
+            return true
+        end
+        coroutine.yield()
+    end
+end
+local function replaceProjection(entries,reason,step,extra)
+    local projected,held=projectAll(entries,extra,step,reason)
+    step('copy state')
+    local visible=J.State(projected,step)
+    J.AddSetup(visible,S.d.pendingSetup)
+    step('metadata')
+    local meta=J.Meta(visible,step)
+    step('publish replay')
+    local bids=localBidsFor(S.d,visible)
+    J.Apply(S.d,visible);keepLocalBids(S.d,bids)
+    S.held=held;S.canonical=projected;S.eventIndex=nil;S.meta=meta;S.count=#S.d.ledger;S.touched={}
+    S.dirty=false
+end
 local function apply()
     if S.store.damaged then return end
     if S.store.needsProjection then
-        if next(S.staged) then
-            local staged={};for _,e in pairs(S.staged) do staged[#staged+1]=e end
-            table.sort(staged,J.Compare)
-            for _,e in ipairs(staged) do
-                local kind,err=S.FullPut(e)
-                if err then if H.run then H.run.rejectCode='conflict';H.run.rejected=e.id end;report('Conflicting writer sequence; kept existing history.');return end
-                if kind then H.Applied(e) end
-            end
-            resetIndex()
-            S.FullRebuild()
+        -- Merge concurrent live arrivals with the transfer. Notifications wait
+        -- for publication, even if a network transfer ends prematurely.
+        for id,e in pairs(S.staged) do
+            local kind,err=S.FullPut(e)
+            if err then report('Conflicting writer sequence; kept existing history.');return end
+            if kind then S.pendingLive=S.pendingLive or {};S.pendingLive[id]=e end
         end
+        S.FullRebuild()
         return
     end
     S.Flush()
-    if (S.dirty and next(S.created)) then S.applyAt=now()+1;return end
-    local combined=setmetatable({},{__index=S.store.entries})
-    local heads={};for k,v in pairs(S.head)do heads[k]=v end
-    local ready={};local direct
-    -- The business operation consumes the verified payload alone. Deduplicate
-    -- by ID (at receipt) and writer slot; do not read parents or send requests.
-    for id in pairs(S.independent) do
-        local e=S.staged[id]
-        if not e then S.independent[id]=nil
-        elseif (S.streams[e.body.pk] or {})[e.body.seq] then
-            S.staged[id]=nil;S.independent[id]=nil;clearInbox(id);report('Conflicting writer sequence; kept existing history.')
-        elseif not direct or J.Compare(e,direct) then direct=e end
-    end
-    if direct then ready[1]=direct;combined[direct.id]=direct end
-    local progress=not direct
-    while progress do progress=false
-        for id,env in pairs(S.staged) do if not combined[id] then
-            local b=env.body;local h=heads[b.pk];local ok=true
-            if h and b.seq<=h.n then S.staged[id]=nil;clearInbox(id);report('Conflicting writer sequence; kept existing history.');ok=false end
-            if b.seq~=(h and h.n+1 or 1) then ok=false end
-            for pk,dep in pairs(b.deps)do local e=combined[dep]
-                if not e then ok=false elseif e.body.pk~=pk or e.body.clock>=b.clock then
-                    S.staged[id]=nil;clearInbox(id);ok=false;report('Invalid journal dependency.')
+    if S.dirty and next(S.created) then S.applyAt=now()+1;return end
+    startProjection('live',function(job,step)
+        local ready={}
+        for id,env in pairs(S.staged) do
+            step('queue')
+            if S.blocked[id]~=job.epoch then ready[#ready+1]=env end
+        end
+        ready=J.OrderEntries(ready,step)
+        for _,env in ipairs(ready) do
+            step('dependencies')
+            identify(job,env)
+            local id,b=env.id,env.body
+            if S.store.entries[id] then
+                S.staged[id]=nil;S.independent[id]=nil;clearInbox(id)
+            elseif not consistent(env) then
+                S.staged[id]=nil;S.independent[id]=nil;clearInbox(id)
+                report('Conflicting writer sequence; kept existing history.')
+            elseif S.independent[id] or linked(env,S.head,S.store.entries) then
+                local first=#S.d.ledger+1
+                local newer=not S.lastEntry or J.Compare(S.lastEntry,env)
+                local good,why
+                if newer then good,why=incremental(env,step) end
+                local alone=not linked(env,S.head,S.store.entries)
+                if not good and alone and not J.Standalone(env) then
+                    -- Retry when a prerequisite arrives, not on the next tick.
+                    S.independent[id]=nil;S.blocked[id]=job.epoch
+                else
+                    if not good then
+                        local entries={[id]=env}
+                        for k,v in pairs(S.store.entries) do step('collect');entries[k]=v end
+                        local reason=not newer and 'late entry' or b.base and 'baseline' or b.op.restore and 'restore' or why and 'context validation' or 'shared context'
+                        replaceProjection(entries,reason,step,env)
+                        if b.op and b.op.restore then S.d.pendingSetup=nil end
+                        first=nil
+                    end
+                    if not alone then S.independent[id]=nil end
+                    put(env);S.staged[id]=nil;S.blocked[id]=nil;S.retries[id]=nil
+                    job.epoch=A.FullHistory.epoch;S.projectError=nil
+                    if A.Group and b.op and b.op.events then A.Group.RefreshBinding(S.d) end
+                    job.phase='notify';notify(env,first)
+                    if S.store.needsProjection or job.epoch~=A.FullHistory.epoch or S.dirty then break end
                 end
             end
-            if not consistent(env) then
-                S.staged[id]=nil;clearInbox(id);report('Conflicting writer sequence; kept existing history.');ok=false
-            end
-            if ok and linked(env,heads,combined) then
-                ready[#ready+1]=env;combined[id]=env;heads[b.pk]={n=b.seq,id=id};progress=true
-            end
-        end end
-    end
-    if #ready==0 then return end
-    -- Completing an old gap may unlock another staged receipt in this batch.
-    -- The next pass is bounded; an actual unresolved gap never spins.
-    S.applyAt=now()+.15
-    local append=S.lastEntry~=nil
-    for _,env in ipairs(ready)do
-        if env.body.base or (S.lastEntry and not J.Compare(S.lastEntry,env))then append=false;break end
-    end
-    if append and not S.dirty and #ready==1 then
-        local first=#S.d.ledger+1;local e=ready[1]
-        if J.Incremental(S,e) then
-            put(e);S.staged[e.id]=nil;H.Applied(e)
-            if A.AwardDisplay and (S.store.awardDisplay or S.store.dropDisplay) then A.AwardDisplay.Prune(S.d,e.body.op) end
-            if A.Chat then A.Chat.Applied(S.d,ready,first) end
-            if A.UI and A.UI.JournalChanged then A.UI.JournalChanged(e.body.op) elseif A.UI and A.UI.Refresh then A.UI.Refresh() end
-            return
         end
-    end
-    -- Incremental replay for ordinary in-order arrivals. Use the complete
-    -- journal for forks, old transactions, baseline choice and logical dedup.
-    -- Suppressed duplicate awards need full context for future child events.
-    if append then
-        for _,env in ipairs(ready)do
-            local o=env.body.op;if o and (o.setup or o.restore or o.loot or (function()
-                for _,e in ipairs(o.events or {})do if e.boss or e.attendance or e.kind=='attendance' or e.kind=='boss' then return true end end
-            end)())then append=false;break end
-        end
-    end
-    local notesOnly=true
-    for _,env in ipairs(ready) do if env.body.v~=5 then notesOnly=false;break end end
-    if notesOnly then
-        S.d.journalOrder=1;S.canonical.journalOrder=1
-        for _,env in ipairs(ready) do put(env);H.Applied(env);S.staged[env.id]=nil end
-        refreshAfterApply(ready)
-        return
-    end
-    if append and applyBids(ready) then return end
-    local ok,s
-    if append then
-        local tail={};for _,env in ipairs(ready)do tail[env.id]=env end
-        ok,s=pcall(J.Project,tail,S.canonical)
-    else for id,e in pairs(S.store.entries) do combined[id]=e end;ok,s=pcall(projectAll,combined,direct) end
-    if direct and (not ok or (S.held and S.held[direct.id])) then
-        -- Not applicable on its own yet: it stays staged and is applied in
-        -- order once its predecessors are here, exactly as before.
-        S.independent[direct.id]=nil;return
-    end
-    if not ok then error(s,0) end
-    for _,env in ipairs(ready)do if env.body.op and env.body.op.restore then S.d.pendingSetup=nil;break end end
-    adopt(S.d,s);S.created={}
-    for _,env in ipairs(ready)do put(env);H.Applied(env);S.staged[env.id]=nil end
-    if A.AwardDisplay and (S.store.awardDisplay or S.store.dropDisplay) then
-        for _,env in ipairs(ready) do A.AwardDisplay.Prune(S.d,env.body.op) end
-    end
-    S.dirty=false
-    if A.Chat then A.Chat.Applied(S.d,ready) end
-    refreshAfterApply(ready)
-    if A.UI then A.UI.Refresh()end
+        if next(S.staged) and (S.dirty or S.store.needsProjection) then S.applyAt=now()+.35 end
+    end)
+    S.StepProjection(H.CPU()+(S.workBudget or 1.3))
 end
 local function later(key,delay,fn)
     if not S.timers[key] then S.timers[key]={at=now()+delay,fn=fn} end
@@ -1115,9 +1160,8 @@ local function handle(obj,peer,row,ch,first)
                     if last then
                         -- Rebuild from the complete verified bodies once, keeping the
                         -- current full scan, peer requests and verified arrivals alive.
-                        S.store.damaged=nil;resetIndex()
-                        local ok,projected=pcall(J.Project,S.store.entries)
-                        if ok then adopt(S.d,projected);S.dirty=false;S.store.needsProjection=nil else S.store.needsProjection=true end
+                        S.store.damaged=nil;S.tail=nil;S.rebuildReason='recovered originals'
+                        S.store.needsProjection=true;S.rebuildAt=now()+.45
                         if next(S.staged) then S.applyAt=now()+.15 end
                         if H.run then H.run.progress=now() end
                         for _,w in pairs(H.watch) do w.dirty=now()+.35 end
@@ -1449,7 +1493,7 @@ function S.Tick()
     end end
     for k,t in pairs(S.timers)do if now()>=t.at then S.timers[k]=nil;t.fn()end end
     mark=lap(mark,'timers + indexes')
-    if S.applyAt and now()>=S.applyAt then
+    if not S.projectJob and S.applyAt and now()>=S.applyAt then
         S.applyAt=nil;apply()
     end
     mark=lap(mark,'apply records')
@@ -1507,12 +1551,12 @@ end
 -- The peer supplies history; preserve original authors and reject damaged bodies.
 function S.FullCheck(e,checked)
     envelope(e,checked)
-    if e.body.base then J.Validate(e.body.base) elseif e.body.op.restore then J.Validate(e.body.op.restore) end
+    if e.body.base then J.Validate(e.body.base,nil,verifyStep) elseif e.body.op.restore then J.Validate(e.body.op.restore,nil,verifyStep) end
     for _,event in ipairs(e.body.op and e.body.op.events or {}) do
         assert(event.season==A.season and C.FullNameKey(event.actor)==e.body.by,'Invalid full history author.')
     end
 end
-function S.FullPut(e)
+function S.FullPut(e,context)
     if not currentEntry(e) then return nil,'record belongs to another season or protocol' end
     local old=S.store.entries[e.id]
     if old and not (S.store.damaged and S.store.damaged[e.id]) then return end
@@ -1523,6 +1567,15 @@ function S.FullPut(e)
     if S.store.damaged then S.store.damaged[e.id]=nil;if not next(S.store.damaged) then S.store.damaged=nil end end
     S.store.entries[e.id]=e;R.Remember(S.store,e);clearInbox(e.id)
     S.staged[e.id]=nil;S.independent[e.id]=nil
+    if not S.store.needsProjection and not S.store.openReceipts and not S.held then
+        S.tail={last=S.lastEntry,list={}}
+    end
+    if old or e.body.base or e.body.op and e.body.op.restore then
+        S.tail=nil;S.rebuildReason=old and 'repair' or 'restore or baseline'
+    end
+    if S.tail then S.tail.list[#S.tail.list+1]=e end
+    if context then S.transfer=context end
+    if next(S.staged) then S.applyAt=S.applyAt or now()+.15 end
     S.store.needsProjection=true;S.rebuildAt=now()+.45
     if e.body.v==5 then N.Verified(e.id,'history');indexNotes(e);S.store.noteProofs[e.id]=nil;S.noteRefresh=S.noteRefresh or now()+.35 end
     S.streams[e.body.pk]=S.streams[e.body.pk] or {};S.streams[e.body.pk][e.body.seq]=e.id
@@ -1532,41 +1585,92 @@ function S.FullPut(e)
     A.FullHistory.Changed(e.id)
     return old and 'repair' or 'add'
 end
--- Only private tables cross yields. Any accepted write invalidates the snapshot.
--- Never yield while mutating the live model, its totals or its local setup.
-function S.FullRebuild()
-    if S.store.damaged or S.dirty and next(S.created) or next(S.verifying) then return false end
-    if S.projectJob then return false end
+-- Keep transfers private until their comparison finishes. A contiguous suffix
+-- needs only the new writer slots; older gaps/replacements need one replay.
+function S.FullRebuild(final)
+    if S.store.damaged or S.dirty and next(S.created) or next(S.verifying) or S.projectJob then return false end
     if S.projectError and S.projectError.epoch==A.FullHistory.epoch then return false end
     if not S.store.needsProjection then return not S.store.openReceipts end
-    resetIndex()
-    -- Incomplete history is still shown (records count at once); while a
-    -- transfer is running, a partial replay starts at most every 5 seconds.
-    if S.store.openReceipts then
-        if now()<(S.partialAt or 0) then S.rebuildAt=math.max(S.rebuildAt or 0,S.partialAt);return false end
-        S.partialAt=now()+5
+    local c=S.transfer
+    if c and not final and not (c.failed or c.reported or c.retired)
+        and (c.initiator and H.run and H.run.selected[c.peer]==c or A.FullHistory.watch[c.peer]==c) then
+        S.rebuildAt=now()+1;return false
     end
-    local store,db,epoch=S.store,S.d,A.FullHistory.epoch
-    local job={store=store,db=db,epoch=epoch};S.projectJob=job
-    job.co=coroutine.create(function()
-        local function step()if H.CPU()>=job.stop then coroutine.yield() end end
-        local projected=projectAll(store.entries,nil,step)
-        local visible=J.State(projected,step);J.AddSetup(visible,db.pendingSetup)
-        local meta=J.Meta(visible,step)
-        if store~=S.store or db~=S.d or epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then return end
-        local bids=localBidsFor(db,visible);J.Apply(db,visible);keepLocalBids(db,bids);S.canonical=projected;S.eventIndex=nil;S.meta=meta;S.count=#db.ledger;S.touched={}
-        S.dirty=false;store.needsProjection=nil;S.projectError=nil;T.Projected();A.HistorySections.nextArchive=true
+    S.transfer=nil
+    startProjection('history',function(job,step)
+        local tail=S.tail
+        if tail then
+            local heads={}
+            for pk,h in pairs(S.head) do heads[pk]=h end
+            tail.list=J.OrderEntries(tail.list,step)
+            local last=tail.last
+            for _,e in ipairs(tail.list) do
+                step('suffix')
+                if last and not J.Compare(last,e) or not linked(e,heads,S.store.entries) then tail=nil;break end
+                heads[e.body.pk]={n=e.body.seq,id=e.id};last=e
+            end
+        end
+        if tail then
+            -- A cancelled partial suffix must be reconstructed from originals.
+            S.tail=nil
+            for _,e in ipairs(tail.list) do
+                identify(job,e)
+                if not incremental(e,step) then tail=nil;break end
+            end
+        end
+        if not tail then
+            step('index')
+            resetIndex(nil,step)
+            replaceProjection(S.store.entries,S.rebuildReason or 'gap or shared context',step)
+        else
+            local last=tail.last
+            for _,e in ipairs(tail.list) do S.head[e.body.pk]={n=e.body.seq,id=e.id};last=e end
+            S.lastEntry=last;S.digest=nil;S.historyOrder=nil
+            if A.Group then A.Group.RefreshBinding(S.d) end
+        end
+        S.tail=nil;S.rebuildReason=nil;S.projectError=nil
+        S.store.needsProjection=nil;S.dirty=false;T.Projected();A.HistorySections.nextArchive=true
         if next(S.staged) then S.applyAt=now()+.15 end
+        if S.pendingLive then
+            local list={}
+            for id,e in pairs(S.pendingLive) do if not (S.held and S.held[id]) then list[#list+1]=e end end
+            table.sort(list,J.Compare)
+            for _,e in ipairs(list) do S.pendingLive[e.id]=nil;notify(e) end
+            if not next(S.pendingLive) then S.pendingLive=nil end
+        end
         if A.UI then A.UI.Refresh() end
     end)
     return false
 end
 function S.StepProjection(stop)
     local j=S.projectJob
-    if j.store~=S.store or j.db~=S.d or j.epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then S.projectJob=nil;S.rebuildAt=now()+.35;return end
-    j.stop=stop;local ok,why=coroutine.resume(j.co)
-    if not ok or coroutine.status(j.co)=='dead' then S.projectJob=nil end
-    if not ok then S.projectError={epoch=j.epoch,reason=tostring(why):sub(1,240)};report(why) end
+    if j.store~=S.store or j.db~=S.d or j.epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then
+        S.projectJob=nil;S.rebuildAt=now()+.35
+        if next(S.staged) then S.applyAt=S.rebuildAt end
+        projectionLog(j.reason..' | stale snapshot discarded: '..j.phase)
+        return
+    end
+    j.stop=stop
+    local start=H.CPU()
+    local ok,why=coroutine.resume(j.co)
+    local elapsed=H.CPU()-start;j.cpu=j.cpu+elapsed;j.peak=math.max(j.peak,elapsed)
+    if ok and coroutine.status(j.co)~='dead' then return end
+    S.projectJob=nil
+    local id=j.entry and j.entry.id or 'state'
+    local n=0;for _ in pairs(S.staged) do n=n+1 end
+    local attempt=(S.retries[id] or 0)+1
+    local message=('%s | %s %s %s | queue %d attempt %d | CPU %.2f ms step %.2f ms peak %.2f ms | %s'):format(
+        j.reason,j.phase,id:sub(1,12),j.kind or '-',n,attempt,j.cpu,elapsed,j.peak,ok and 'done' or tostring(why):sub(1,180))
+    if not ok or A.SyncDebug.Enabled() then projectionLog(message) end
+    if not ok then
+        S.retries[id]=attempt
+        if j.reason=='live' then
+            if attempt>=2 then S.blocked[id]=j.epoch end
+            if next(S.staged) then S.applyAt=now()+math.min(60,5*attempt) end
+        elseif attempt==1 and tostring(why):find('script ran too long',1,true) then S.rebuildAt=now()+5
+        else S.projectError={epoch=j.epoch,reason=tostring(why):sub(1,240)} end
+        report(why)
+    end
 end
 io.verify=verifyJob
 io.missing=missingParents;io.digest=digest;io.raw=raw;io.packet=packet;io.entry=entry;io.member=member
@@ -1604,6 +1708,11 @@ function S.Init()
     end)
     local elapsed=0;f:SetScript('OnUpdate',function(_,dt)
         S.clock=S.clock+dt
+        if S.loadingJob then
+            local ok,err=pcall(S.Bind)
+            if not ok then report(err) end
+            return
+        end
         local fp=A.HistoryFingerprint.p
         if (A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey) or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending() then
             S.workBudget=H.run and H.run.mode=='full' and dt<.034 and not (InCombatLockdown and InCombatLockdown()) and 3 or 1.3

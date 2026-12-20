@@ -207,7 +207,7 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
-if arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
+if arg[1]=='release106' or arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
  assert(loadfile('tests/'..arg[1]..'.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link,ranks)
  return
 end
@@ -340,6 +340,14 @@ if wipe then
 
 end
 
+if arg[1]=='delta106' then
+ for i,c in ipairs(chars) do
+    local replay=c.Journal.Project(c.Sync.store.entries)
+    assert(c.Journal.Equal(replay,c.Sync.canonical),'replay mismatch on '..i)
+    assert(c.Sync.replayCount==0,'unexpected full replay on '..i..': '..table.concat(c.Sync.projections,' / '))
+ end
+ print('PASS: end-to-end live raid; no replay on any of 23 clients')
+end
 if arg[1]=='replay96' then
  -- A WoW protected C call is non-yieldable. Enforce that rule on the simulator's
  -- otherwise yieldable pcall and force replay to span many frame budgets.
@@ -371,7 +379,7 @@ if arg[1]=='archives' or arg[1]=='login85' or arg[1]=='diverged' or arg[1]=='bot
     assert(own and own.body.op.events[1].delta==3)
  end
  local db=old.db;db.pendingLocalHistoryClear={profile=db.profile,season=old.season};assert(old.LocalHistory.ApplyRequested(db))
- local fresh=make(observer);fresh.db=db;fresh.SyncRaid=nil;assert(fresh.Sync.Bind())
+ local fresh=make(observer);fresh.db=db;fresh.SyncRaid=nil;while not fresh.Sync.Bind() do end
  chars[observer]=fresh
  -- Only this pair is reachable via addon messages.
  for n=2,23 do if n~=observer then chars[n].Sync.Receive=function()end;chars[n].env.SendAddonMessage=function()return true end end end
