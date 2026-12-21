@@ -44,6 +44,10 @@ return function(A,rid,initOnly)
  function methods:GetStringWidth()return #self.txt*(self.fontSize or 12)*.5 end
  function methods:SetFrameLevel(n)self.level=n end;function methods:GetFrameLevel()return self.level or 1 end
  function methods:SetScript(k,f)self.scripts[k]=f end;function methods:GetScript(k)return self.scripts[k] end
+ function methods:HookScript(k,f)
+    local old=self.scripts[k]
+    self.scripts[k]=old and function(...)old(...);f(...) end or f
+ end
  function methods:SetScale(n)self.scale=n end;function methods:GetScale()return self.scale end
  function methods:GetEffectiveScale()return self.scale*(self.parent and self.parent:GetEffectiveScale() or 1) end
  function methods:Hide()self.hidden=true end;function methods:Show()self.hidden=false end
@@ -153,11 +157,26 @@ return function(A,rid,initOnly)
  A.Group.offers.test=offer
  U.RefreshLootView(card,offer)
  assert(card.join:IsShown() and card.offspec:IsShown() and x(card.join)+card.join.w<=x(card.offspec))
+ assert(card.join.caption.txt=='Main Spec (75 GP)' and card.offspec.caption.txt=='Offspec (19 GP)')
+ for _,price in ipairs({0,100000000}) do
+    offer.price=price..' GP MS / '..price..' GP OS'
+    U.RefreshLootView(card,offer)
+    assert(card.join:IsShown() and card.join.caption.txt=='Main Spec ('..price..' GP)')
+    assert(card.offspec:IsShown() and card.offspec.caption.txt=='Offspec ('..price..' GP)')
+    for _,button in ipairs({card.join,card.offspec}) do
+        assert(button.caption:GetStringWidth()<=button.caption.w,'bid caption clipped')
+    end
+ end
+ assert(x(card.cancel)+card.cancel.w<=x(card.withdraw) and x(card.withdraw)+card.withdraw.w<=x(card.join))
+ offer.price='75 GP MS / 19 GP OS'
+ local cells=card.rows[2].cells
+ assert(#cells==4 and cells[1].txt=='Beta' and cells[2].txt=='B' and cells[4].txt=='5')
  assert(card.rows[1].cells[3].txt:find('Main Spec') and card.rows[2].cells[3].txt:find('Offspec'))
- assert(card.rows[2].cells[5].txt=='Member' and card.count.txt:find('1 MS  /  1 OS'))
+ assert(card.count.txt:find('1 MS  /  1 OS'))
  offer.s='awarded';offer.w='Beta';offer.gp=19
  U.RefreshLootView(card,offer)
  assert(not card.offspec:IsShown() and card.rows[2].winnerBadge:IsShown() and card.cost.txt=='19 GP' and card.bidType.txt=='Offspec')
+ assert(cells[4].txt=='5' and x(cells[4])+cells[4].w<=x(card.rows[2].winnerBadge),'Winner overlaps Priority')
  assert(A.ToolsUI.panels.audit and A.ToolsUI.panels.invite and U.lootSlider)
  print('PASS: original shell, 9 pages including Tools; earned attendance EP visible, no summary')
 end

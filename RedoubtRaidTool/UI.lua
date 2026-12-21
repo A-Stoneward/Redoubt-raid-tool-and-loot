@@ -1200,9 +1200,16 @@ local function buildItem(p,w,h)
     p.icon=rim:CreateTexture(nil,'ARTWORK');p.icon:SetSize(58,58);p.icon:SetPoint('CENTER')
     p.item=label(left,'',98,14,w-118,21);p.item:SetHeight(68);p.item:SetWordWrap(true)
     line(left,18,93,w-36)
-    local y=h-174
     local slot=CreateFrame('Frame',nil,left);p.tipSlot=slot
-    slot:SetPoint('TOPLEFT',16,-103);slot:SetSize(w-32,y-113)
+    local header=103
+    local priceY=h-174
+    if p.archive then
+        slot:SetPoint('TOPLEFT',16,-header);slot:SetSize(w-32,priceY-header-10)
+    else
+        -- Symmetric clearance keeps long tips below the title while centering
+        -- the item on the whole panel, including its header.
+        slot:SetPoint('CENTER',left,'CENTER',0,0);slot:SetSize(w-32,h-2*header)
+    end
     p.loading=label(slot,'Loading item…',0,20,w-32,15,C.muted);p.loading:SetJustifyH('CENTER')
     -- The client's ordinary GameTooltip belongs to whatever is under the
     -- cursor. A named, separately owned tooltip retains the complete item.
@@ -1215,9 +1222,10 @@ local function buildItem(p,w,h)
         end)
     end
     p:SetScript('OnHide',function() tip:Hide();p.tipKey=nil end)
+    if not p.archive then return end
     local width=(w-44)/2
     local function price(x,title,color)
-        local panel=box(left,x,y,width,72,C.bg);S.CreateInset(panel)
+        local panel=box(left,x,priceY,width,72,C.bg);S.CreateInset(panel)
         label(panel,title,12,7,width-24,14,color,'helper'):SetJustifyH('CENTER')
         local value=label(panel,'',8,30,width-16,22,C.text)
         value:SetJustifyH('CENTER');return value
@@ -1234,9 +1242,11 @@ local function showItem(p,o,s)
     local ref=s and s.link~=o.i and s.link or o.ref or o.i
     local name,link,quality,icon=A.Compat.ItemDetails(ref)
     p.icon:SetTexture(icon);p.item:SetText(name);p.item:SetTextColor(A.Compat.ItemQualityColor(o.q or quality))
-    p.owner:SetText(charLabel(s and s.originalOwner or o.origin or o.owner))
-    p.source:SetText(A.Group.OfferSource(o,s) or (o.dk and 'Raid drop' or o.v==0 and '…' or 'Bags'))
-    p.stamp:SetText(date('%d.%m.%Y  %H:%M',o.e-(o.duration or A.Rules.DefaultBidSeconds)))
+    if p.archive then
+        p.owner:SetText(charLabel(s and s.originalOwner or o.origin or o.owner))
+        p.source:SetText(A.Group.OfferSource(o,s) or (o.dk and 'Raid drop' or o.v==0 and '…' or 'Bags'))
+        p.stamp:SetText(date('%d.%m.%Y  %H:%M',o.e-(o.duration or A.Rules.DefaultBidSeconds)))
+    end
     if quality==nil and p.requestedItem~=o.i then p.requestedItem=o.i;A.Compat.RequestItem(o.i) end
     local tip,slot=p.itemTip,p.tipSlot
     if ref==o.i and A.Compat.Item(link)==o.i then ref=link end
@@ -1249,7 +1259,8 @@ local function showItem(p,o,s)
         p.tipKey=nil;tip:Hide();p.loading:Show();return
     end
     tip:Show()
-    fitTooltip(tip,slot);tip:ClearAllPoints();tip:SetPoint('TOP',slot,'TOP',0,0)
+    local anchor=p.archive and 'TOP' or 'CENTER'
+    fitTooltip(tip,slot);tip:ClearAllPoints();tip:SetPoint(anchor,slot,anchor,0,0)
     p.tipKey,p.tipQuality=ref,quality;p.loading:Hide()
 end
 local function buildActions(p,parent,w,y,h)
@@ -1275,9 +1286,11 @@ local function buildActions(p,parent,w,y,h)
         U.Dialog('Select recipient',{{'Character Name',''}},function(v) A.Loot.Assign(s,v[1]) end,
             'Enter a raid character, including a non-bidder. Confirm the award separately in Active Loot Session.',2,'Select')
     end)
-    p.withdraw=action('Withdraw bid',inner-502,158,function() A.Group.WithdrawBid(p.offer) end)
-    p.join=action('Main Spec',inner-334,162,function() A.Group.SendBid(p.offer) end,true)
-    p.offspec=action('Offspec',inner-162,162,function() A.Group.SendBid(p.offer,true) end)
+    local bidWidth=232
+    local bidX=inner-2*bidWidth-10
+    p.withdraw=action('Withdraw bid',bidX-168,158,function() A.Group.WithdrawBid(p.offer) end)
+    p.join=action('Main Spec',bidX,bidWidth,function() A.Group.SendBid(p.offer) end,true)
+    p.offspec=action('Offspec',inner-bidWidth,bidWidth,function() A.Group.SendBid(p.offer,true) end)
     p.offspec.caption:SetTextColor(unpack(osColor))
     p.confirm=action('Confirm award',inner-196,196,function()
         local s=not p.archive and A.Group.OwnSession(p.offer)
@@ -1308,8 +1321,11 @@ local function buildCompetition(p,width,height)
     local visibleRows=math.floor((h-144-rowY)/rowHeight)
     local tableWidth=w-54
     local columns={};local left=0
-    for i,def in ipairs({{'Character',.25},{'Main',.21},{'Bid',.15},{'Priority',.13},{'Rank',.26}}) do
-        local colWidth=i==5 and tableWidth-left or math.floor(tableWidth*def[2])
+    local layout=p.archive
+        and {{'Character',.25},{'Main',.21},{'Bid',.15},{'Priority',.13},{'Rank'}}
+        or {{'Character',.30},{'Main',.25},{'Bid',.19},{'Priority'}}
+    for i,def in ipairs(layout) do
+        local colWidth=i==#layout and tableWidth-left or math.floor(tableWidth*def[2])
         columns[i]={def[1],left,colWidth};left=left+colWidth
     end
     local header=box(panel,16,headerY,tableWidth,32,C.bg);S.CreateRosterHeading(header)
@@ -1321,7 +1337,7 @@ local function buildCompetition(p,width,height)
         S.CreateRosterRow(row,columns);row.cells={}
         for j,c in ipairs(columns)do row.cells[j]=label(row,'',c[2]+10,4,c[3]-20,15,C.text,'helper') end
         row.winnerBadge=right(label(row,'|TInterface\\RaidFrame\\ReadyCheck-Ready:16:16|t Winner',tableWidth-badgeWidth,4,badgeWidth-8,14,green,'helper'))
-        row.rankWidth=columns[5][3]-20
+        row.lastWidth=columns[#columns][3]-20
         row.mark=row:CreateTexture(nil,'ARTWORK');row.mark:SetTexture(FLAT)
         row.mark:SetSize(3,rowHeight-1);row.mark:SetPoint('TOPLEFT')
         row.pick=CreateFrame('Button',nil,row);row.pick:SetAllPoints(row)
@@ -1381,15 +1397,20 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         local selected=focus==index
         local won=selected and confirmed
         row:SetShown(r~=nil);row.character=r and r[1]
-        row.winnerBadge:SetShown(won);row.cells[5]:SetWidth(row.rankWidth-(won and row.winnerBadge:GetWidth()+6 or 0))
+        row.winnerBadge:SetShown(won)
+        row.cells[#row.cells]:SetWidth(row.lastWidth-(won and row.winnerBadge:GetWidth()+6 or 0))
         row.pick:SetShown(not not (r and picking and r[4]~='waiting' and r[4]~='manual'))
         row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
         row.bg:SetVertexColor(unpack(won and {.08,.20,.13,1} or selected and {.24,.19,.09,1} or i%2==0 and C.bg or C.row))
         if r then
             local spec=r[4]=='manual' and '—' or isOS(r[1]) and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
-            local rank=r[4]=='waiting' and 'Pending' or r[4]=='alt' and 'Alt' or ranks[r[5]] or '—'
-            local values={charLabel(r[1]),A.Model.DisplayMain(A.Data(),r[2]),spec,r[3] and fmt(r[3]) or '—',rank}
-            for j,v in ipairs(values) do row.cells[j]:SetText(v) end
+            row.cells[1]:SetText(charLabel(r[1]))
+            row.cells[2]:SetText(A.Model.DisplayMain(A.Data(),r[2]))
+            row.cells[3]:SetText(spec)
+            row.cells[4]:SetText(r[3] and fmt(r[3]) or '—')
+            if p.archive then
+                row.cells[5]:SetText(r[4]=='waiting' and 'Pending' or r[4]=='alt' and 'Alt' or ranks[r[5]] or '—')
+            end
         end
     end
     p.noBids:SetShown(#bids==0);p.noBids:SetText(bidding and 'Waiting for the first bid' or 'No bids')
@@ -1407,7 +1428,12 @@ function U.RefreshLootView(p,o)
     local saved=A.Group.SessionForOffer(o)
     showItem(p,o,saved)
     local ms,os=A.ItemPrice.SessionCosts(o)
-    p.msPrice:SetText(gpText(ms));p.osPrice:SetText(gpText(os))
+    if p.archive then
+        p.msPrice:SetText(gpText(ms));p.osPrice:SetText(gpText(os))
+    else
+        p.join.caption:SetText(ms~=nil and ('Main Spec ('..gpText(ms)..')') or 'Main Spec')
+        p.offspec.caption:SetText(os~=nil and ('Offspec ('..gpText(os)..')') or 'Offspec')
+    end
     local remaining=math.max(0,o.e-A.Compat.Now())
     local live=not p.archive and o.s=='bidding' and remaining>0 and A.Group.ActiveOffer()
     local bidding=live and live.id==o.id

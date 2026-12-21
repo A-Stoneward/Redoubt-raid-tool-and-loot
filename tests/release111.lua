@@ -8,7 +8,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
     button.scripts.OnClick(button,'LeftButton')
  end
  local function mount(c)
-    assert(loadfile('tests/ui96.lua'))()(c,rid,true)
+    local frames=assert(loadfile('tests/ui96.lua'))()(c,rid,true)
     c.Safe=function(fn)
         fn()
         if c.Sync.dirty then c.Sync.Commit(c.Data()) end
@@ -16,7 +16,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
         return true
     end
     c.UI.Show('Raid')
-    return c.UI.lootTabPanel.card
+    return c.UI.lootTabPanel.card,frames
  end
  local function hidden(...)
     for i=1,select('#',...) do
@@ -72,7 +72,8 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
     a.Model.MainPoints(d,main[i],'ep',ep,'Priority',names[1],clock());a.Sync.Commit(d)
  end
  wait('priorities',function()return all(function(c)return c.Data().players[main[4]].ep==800 end)end)
- local ml,member=mount(a),mount(hunter)
+ local ml,frames=mount(a)
+ local member=mount(hunter)
  local U=a.UI
  local function start(n,drop)
     a.env.C_Item.GetItemGUID=function()return 'Item-1-ABC'..n end
@@ -107,26 +108,57 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
     hidden(U.startButton,U.bossPanel,U.attendancePanel)
  end
  local function prices(p,ms,os)
-    assert(p.msPrice.txt==ms..' GP' and p.osPrice.txt==os..' GP',p.msPrice.txt..' / '..p.osPrice.txt)
+    assert(p.join.caption.txt=='Main Spec ('..ms..' GP)' and p.offspec.caption.txt=='Offspec ('..os..' GP)',
+        p.join.caption.txt..' / '..p.offspec.caption.txt)
  end
+ assert(ml.join:IsVisible() and ml.offspec:IsVisible() and member.join:IsVisible() and member.offspec:IsVisible())
  prices(ml,20,5);prices(member,200,50)
  local tip=ml.itemTip
  assert(tip~=a.env.GameTooltip and tip:IsVisible() and a.Compat.Item(tip.link)=='item:200')
  wait('full item link',function()return member.offer.ref=='item:200:0:0:0' end,5)
  assert(member.itemTip.link:find('item:200:0:0:0',1,true))
- assert(ml.owner.txt:find(names[1],1,true))
+ assert(ml.icon:IsVisible() and ml.item.txt=='Simulation Bow')
+ -- Inspect actual labels too: orphaned static headings would survive a check of the card fields alone.
+ local headings={}
+ for _,f in ipairs(frames) do
+    if f.txt~='' and f:IsVisible() then
+        local parent=f.parent
+        while parent and parent~=ml.left and parent~=ml.right do parent=parent.parent end
+        if parent==ml.left then assert(f==ml.item,'unexpected item panel label: '..f.txt) end
+        if parent==ml.right and (f.txt=='Character' or f.txt=='Main' or f.txt=='Bid' or f.txt=='Priority' or f.txt=='Rank') then
+            local cell=ml.rows[1].cells[#headings+1]
+            assert(cell and cell.point[2]==f.point[2] and cell.w==f.w,'header mismatch: '..f.txt)
+            headings[#headings+1]=f.txt
+        end
+    end
+ end
+ assert(table.concat(headings,',')=='Character,Main,Bid,Priority')
  local remaining=ml.timer.txt
  ticks(1.4)
  assert(remaining~=ml.timer.txt and ml.progress:IsVisible())
  local function fits()
     local slot=ml.tipSlot
     assert(tip:IsVisible() and tip.owner==slot and tip:GetScale()>0)
+    local function centered(f,parent)
+        local from,to,anchor,x,y=f:GetPoint()
+        assert(from=='CENTER' and (to or f.parent)==parent and (anchor or from)=='CENTER' and (x or 0)==0 and (y or 0)==0)
+    end
+    centered(slot,ml.left);centered(tip,slot)
+    assert(slot.w<=ml.left.w and (ml.left.h-slot.h)/2>=93,'tooltip slot overlaps item header')
     assert(tip.w*tip:GetEffectiveScale()<=slot.w*slot:GetEffectiveScale()+.01)
     assert(tip.h*tip:GetEffectiveScale()<=slot.h*slot:GetEffectiveScale()+.01)
  end
  fits()
+ -- Late item data can increase the height without changing the item link.
+ for _,height in ipairs({900,255}) do
+    tip:SetSize(295,height)
+    tip.scripts.OnSizeChanged(tip,tip.w,tip.h)
+    fits()
+ end
+ assert(tip:GetScale()>=1)
  send(2,'os',member.offspec)
  assert(member.withdraw:IsVisible() and member.bidType.txt=='Offspec' and member.cost.txt=='50 GP')
+ assert(member.action.txt=='Your bid' and member.recipient.txt==names[2])
  send(2,'-',member.withdraw)
  assert(not s.bids[names[2]] and #member.offer.r==0)
  send(2,'+',member.join)
@@ -134,6 +166,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
  assert(ml.count.txt:find('2 MS  /  1 OS',1,true) and member.cost.txt=='200 GP')
  for i,j in ipairs({3,2,4}) do
     assert(ml.rows[i].character==names[j] and member.rows[i].character==names[j])
+    assert(#ml.rows[i].cells==4 and #member.rows[i].cells==4 and ml.rows[i].cells[1].txt==names[j])
  end
  -- Scroll an actual roster past the last visible row, then shrink it.
  for i=5,18 do send(i,'+') end
@@ -174,6 +207,8 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
  U.Show('Loot');click(U.lootRows[1])
  local archive=U.pages.Loot.detail.card
  assert(archive:IsVisible() and archive.cost.txt=='200 GP' and winnerCount(archive)==1)
+ assert(archive.source.txt=='Bags' and archive.owner.txt==names[1] and archive.stamp.txt==os.date('%d.%m.%Y  %H:%M',s.startedAt))
+ assert(archive.msPrice.txt=='20 GP' and archive.osPrice.txt=='5 GP' and archive.rows[2].cells[5].txt=='Member')
  hidden(archive.undo,archive.confirm,archive.join,archive.withdraw,archive.cancel,archive.reassign)
  U.Show('Raid');click(U.lootTab)
  assert(ml.undo:IsVisible());hidden(ml.confirm,member.undo)
@@ -199,9 +234,14 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
     end
  end
  s=start(2,{order=1,unit=1,record=d.raids[rid].drops[1],item='item:16868'})
- assert(ml.source.txt:find('General Drakkisath',1,true) and a.Compat.Item(tip.link)=='item:16868')
- wait('remote source',function()return member.source.txt:find('General Drakkisath',1,true) end,5)
+ assert(not ml.source and not member.source and a.Compat.Item(tip.link)=='item:16868')
+ assert(a.Group.OfferSource(ml.offer,s):find('General Drakkisath',1,true))
+ wait('remote source',function()
+    local source=hunter.Group.OfferSource(member.offer,hunter.Group.SessionForOffer(member.offer))
+    return source and source:find('General Drakkisath',1,true)
+ end,5)
  prices(ml,75,19);prices(member,75,19)
+ fits()
  -- Trigger the real resize-grip handlers, with a second tooltip under the cursor.
  local x,y=1600,125
  a.env.GetCursorPosition=function()return x,y end
