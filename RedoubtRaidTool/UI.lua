@@ -1075,6 +1075,7 @@ function U.LayoutTable()
     local drop=raid and U.dropShown
     local loot=raid and U.lootTabShown
     local standings=not help and not drop and not loot
+    U.shared:SetWidth(loot and PAGE_WIDTH or L.contentWidth)
     U.lootTabPanel:SetShown(loot);S.SetButtonState(U.lootTab,loot,false)
     U.buffPanel:SetShown(help);U.dropPanel:SetShown(drop);U.tablePanel:SetShown(standings)
     searchFrame:SetShown(standings);U.instanceButton:SetShown(raid and standings)
@@ -1178,174 +1179,326 @@ function U.RefreshPointSettings(force,defaults)
     p.loading=false
 end
 local lootColumns={{'Date / time',0,170},{'Character Name',170,240},{'Main',410,190},{'Item',600,PAGE_WIDTH-736},{'GP',PAGE_WIDTH-136,100}}
-local function buildCompetition(p,width,height)
-    local inset=20
-    local itemY=48
-    local tableY=itemY+86
-    local rowY=tableY+28
-    local tableWidth=width-2*inset-22
-    local visibleRows=math.floor((height-80-rowY)/24)
-    local function rightEdge(w) return width-inset-w end
-    p.icon=p:CreateTexture(nil,'ARTWORK');p.icon:SetSize(42,42);p.icon:SetPoint('TOPLEFT',inset,-itemY)
-    p.item=label(p,'',76,itemY+2,width-96,18,C.gold);p.owner=label(p,'',76,itemY+27,width-96,12,C.muted)
-    local itemHover=CreateFrame('Frame',nil,p);itemHover:SetSize(width-2*inset,50);itemHover:SetPoint('TOPLEFT',inset,4-itemY);itemHover:EnableMouse(true)
-    itemHover:SetScript('OnEnter',function(self)if p.offer then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');A.ItemPrice.Hyperlink(GameTooltip,p.offer.i,p.offer);GameTooltip:Show()end end)
-    itemHover:SetScript('OnLeave',function()GameTooltip:Hide()end)
-    p.status=label(p,'',inset,itemY+54,width-2*inset,14,C.gold)
-    local columns={}
-    local left=0
-    for i,def in ipairs({{'Character',.25},{'Main',.22},{'Bid',.13},{'Priority',.13},{'Rank',.27}}) do
-        local w=i==5 and tableWidth-left or math.floor(tableWidth*def[2])
-        columns[i]={def[1],left,w};left=left+w
+-- Both live and archived sessions use one layout. Only a live session owned by
+-- the current ML can enable award controls. All prices here are display data.
+do
+local msColor,osColor={1,.82,.46,1},{.55,.76,1,1}
+local green={.52,.90,.58,1}
+local function gpText(n) return n~=nil and (n..' GP') or '—' end
+local function right(f) f:SetJustifyH('RIGHT');return f end
+local function fitTooltip(tip,slot)
+    local scale=math.min(1.35,slot:GetWidth()/math.max(1,tip:GetWidth()),slot:GetHeight()/math.max(1,tip:GetHeight()))
+    if scale>0 and math.abs(tip:GetScale()-scale)>.0001 then tip:SetScale(scale) end
+end
+local function line(parent,x,y,w)
+    local t=parent:CreateTexture(nil,'ARTWORK');t:SetTexture(FLAT);t:SetSize(w,1)
+    t:SetPoint('TOPLEFT',x,-y);t:SetVertexColor(.42,.34,.21,.8);return t
+end
+local function buildItem(p,w,h)
+    local left=box(p,0,46,w,h,C.panel);p.left=left
+    local rim=box(left,18,16,66,66,C.bg);S.CreateInset(rim)
+    p.icon=rim:CreateTexture(nil,'ARTWORK');p.icon:SetSize(58,58);p.icon:SetPoint('CENTER')
+    p.item=label(left,'',98,14,w-118,21);p.item:SetHeight(68);p.item:SetWordWrap(true)
+    line(left,18,93,w-36)
+    local y=h-174
+    local slot=CreateFrame('Frame',nil,left);p.tipSlot=slot
+    slot:SetPoint('TOPLEFT',16,-103);slot:SetSize(w-32,y-113)
+    p.loading=label(slot,'Loading item…',0,20,w-32,15,C.muted);p.loading:SetJustifyH('CENTER')
+    -- The client's ordinary GameTooltip belongs to whatever is under the
+    -- cursor. A named, separately owned tooltip retains the complete item.
+    local name=p.archive and 'RedoubtArchivedItemTooltip' or 'RedoubtSessionItemTooltip'
+    local tip=CreateFrame('GameTooltip',name,slot,'GameTooltipTemplate');p.itemTip=tip
+    tip:EnableMouse(false);tip:Hide()
+    if tip.HookScript then
+        tip:HookScript('OnSizeChanged',function()
+            if p.tipKey and tip:IsShown() then fitTooltip(tip,slot) end
+        end)
     end
-    local header=box(p,inset,tableY,tableWidth,28,C.bg);S.CreateRosterHeading(header)
-    for _,c in ipairs(columns)do label(header,c[1],c[2]+8,3,c[3]-16,13,C.text)end
+    p:SetScript('OnHide',function() tip:Hide();p.tipKey=nil end)
+    local width=(w-44)/2
+    local function price(x,title,color)
+        local panel=box(left,x,y,width,72,C.bg);S.CreateInset(panel)
+        label(panel,title,12,7,width-24,14,color,'helper'):SetJustifyH('CENTER')
+        local value=label(panel,'',8,30,width-16,22,C.text)
+        value:SetJustifyH('CENTER');return value
+    end
+    p.msPrice=price(18,'Your Main Spec',msColor)
+    p.osPrice=price(26+width,'Your Offspec',osColor)
+    label(left,'Source',20,h-91,112,14,C.muted)
+    label(left,'Announced by',20,h-65,112,14,C.muted)
+    p.source=right(label(left,'',133,h-91,w-153,15,C.text))
+    p.owner=right(label(left,'',133,h-65,w-153,15,C.text))
+    p.stamp=right(label(left,'',20,h-39,w-40,13,C.muted))
+end
+local function showItem(p,o,s)
+    local ref=s and s.link~=o.i and s.link or o.ref or o.i
+    local name,link,quality,icon=A.Compat.ItemDetails(ref)
+    p.icon:SetTexture(icon);p.item:SetText(name);p.item:SetTextColor(A.Compat.ItemQualityColor(o.q or quality))
+    p.owner:SetText(charLabel(s and s.originalOwner or o.origin or o.owner))
+    p.source:SetText(A.Group.OfferSource(o,s) or (o.dk and 'Raid drop' or o.v==0 and '…' or 'Bags'))
+    p.stamp:SetText(date('%d.%m.%Y  %H:%M',o.e-(o.duration or A.Rules.DefaultBidSeconds)))
+    if quality==nil and p.requestedItem~=o.i then p.requestedItem=o.i;A.Compat.RequestItem(o.i) end
+    local tip,slot=p.itemTip,p.tipSlot
+    if ref==o.i and A.Compat.Item(link)==o.i then ref=link end
+    if p.tipKey==ref and tip:IsShown() and p.tipQuality==quality then return end
+    p.tipKey=nil
+    tip:Hide();tip:SetOwner(slot,'ANCHOR_NONE');tip:SetScale(1);tip:ClearLines()
+    tip:SetClampedToScreen(false);tip:SetFrameStrata('DIALOG');tip:SetFrameLevel(slot:GetFrameLevel()+1)
+    local ok=pcall(tip.SetHyperlink,tip,ref)
+    if not ok or tip:NumLines()==0 then
+        p.tipKey=nil;tip:Hide();p.loading:Show();return
+    end
+    tip:Show()
+    fitTooltip(tip,slot);tip:ClearAllPoints();tip:SetPoint('TOP',slot,'TOP',0,0)
+    p.tipKey,p.tipQuality=ref,quality;p.loading:Hide()
+end
+local function buildActions(p,parent,w,y,h)
+    local footer=box(parent,16,y,w-32,h,C.bg);S.CreateInset(footer)
+    local inner=w-64
+    p.action=label(footer,'',16,10,inner-285,15,C.gold,'section')
+    p.recipient=label(footer,'',16,36,inner-285,17,C.text)
+    p.bidType=right(label(footer,'',inner-256,28,125,17,C.text))
+    p.cost=right(label(footer,'',inner-128,23,144,22,C.gold))
+    local top=h-56
+    local function action(title,x,width,fn,primary)
+        local b=button(footer,title,16+x,top,width,40,function() A.Safe(fn) end,primary,15)
+        if primary then S.SetButtonState(b,true,false);b.caption:SetTextColor(unpack(msColor)) end
+        return b
+    end
+    local function session()
+        if not p.archive then return A.Group.ManagedSession(p.offer) end
+    end
+    p.manageSession=session
+    p.cancel=action('Cancel',0,106,function() A.Loot.Cancel(assert(session())) end)
+    p.reassign=action('Other raider…',116,158,function()
+        local s=assert(session())
+        U.Dialog('Select recipient',{{'Character Name',''}},function(v) A.Loot.Assign(s,v[1]) end,
+            'Enter a raid character, including a non-bidder. Confirm the award separately in Active Loot Session.',2,'Select')
+    end)
+    p.withdraw=action('Withdraw bid',inner-502,158,function() A.Group.WithdrawBid(p.offer) end)
+    p.join=action('Main Spec',inner-334,162,function() A.Group.SendBid(p.offer) end,true)
+    p.offspec=action('Offspec',inner-162,162,function() A.Group.SendBid(p.offer,true) end)
+    p.offspec.caption:SetTextColor(unpack(osColor))
+    p.confirm=action('Confirm award',inner-196,196,function()
+        local s=not p.archive and A.Group.OwnSession(p.offer)
+        A.Loot.Confirm(assert(s,'This award is no longer pending.'))
+    end,true)
+    p.bank=action('Guild Bank',inner-334,162,function() A.Loot.Dispose(assert(session()),'banked') end)
+    p.disenchant=action('Disenchant',inner-162,162,function() A.Loot.Dispose(assert(session()),'disenchanted') end)
+    p.undo=action('Undo GP',inner-142,142,function()
+        local s=assert(session())
+        U.Dialog('Undo loot GP',{{'Reason',''}},function(v) A.Loot.Undo(s,v[1]) end,
+            'This reverses the GP charge. The item stays with its recipient.')
+    end)
+end
+local function buildCompetition(p,width,height)
+    local h=height-46
+    local leftWidth=math.floor(width*.33)
+    buildItem(p,leftWidth,h)
+    local x=leftWidth+12;local w=width-x
+    local panel=box(p,x,46,w,h,C.panel);p.right=panel
+    p.status=label(panel,'',20,13,w-206,21,C.gold,'section')
+    p.timer=right(label(panel,'',w-188,11,166,23,msColor))
+    local track=box(panel,20,51,w-40,4,C.line)
+    p.progress=track:CreateTexture(nil,'ARTWORK');p.progress:SetTexture(FLAT)
+    p.progress:SetPoint('TOPLEFT');p.progress:SetVertexColor(unpack(C.gold));p.progress:SetHeight(4)
+    label(panel,'Bidders',20,62,220,16,C.text,'section')
+    p.count=right(label(panel,'',246,62,w-266,15,C.muted))
+    local headerY,rowY,rowHeight=94,126,32
+    local visibleRows=math.floor((h-144-rowY)/rowHeight)
+    local tableWidth=w-54
+    local columns={};local left=0
+    for i,def in ipairs({{'Character',.25},{'Main',.21},{'Bid',.15},{'Priority',.13},{'Rank',.26}}) do
+        local colWidth=i==5 and tableWidth-left or math.floor(tableWidth*def[2])
+        columns[i]={def[1],left,colWidth};left=left+colWidth
+    end
+    local header=box(panel,16,headerY,tableWidth,32,C.bg);S.CreateRosterHeading(header)
+    for _,c in ipairs(columns)do label(header,c[1],c[2]+10,4,c[3]-20,15,C.text) end
     local badgeWidth=86
     p.rows={}
     for i=1,visibleRows do
-        local row=box(p,inset,rowY+(i-1)*24,tableWidth,24,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,columns);row.cells={}
-        for j,c in ipairs(columns)do row.cells[j]=label(row,'',c[2]+8,1,c[3]-16,12,C.text,'helper')end
-        row.winnerBadge=label(row,'|TInterface\\RaidFrame\\ReadyCheck-Ready:16:16|t Winner',tableWidth-badgeWidth,1,badgeWidth-8,13,{.48,.93,.52,1},'helper')
-        row.winnerBadge:SetJustifyH('RIGHT');row.winnerBadge:Hide()
-        row.rankWidth=columns[5][3]-16
+        local row=box(panel,16,rowY+(i-1)*rowHeight,tableWidth,rowHeight,i%2==0 and C.bg or C.row)
+        S.CreateRosterRow(row,columns);row.cells={}
+        for j,c in ipairs(columns)do row.cells[j]=label(row,'',c[2]+10,4,c[3]-20,15,C.text,'helper') end
+        row.winnerBadge=right(label(row,'|TInterface\\RaidFrame\\ReadyCheck-Ready:16:16|t Winner',tableWidth-badgeWidth,4,badgeWidth-8,14,green,'helper'))
+        row.rankWidth=columns[5][3]-20
+        row.mark=row:CreateTexture(nil,'ARTWORK');row.mark:SetTexture(FLAT)
+        row.mark:SetSize(3,rowHeight-1);row.mark:SetPoint('TOPLEFT')
         row.pick=CreateFrame('Button',nil,row);row.pick:SetAllPoints(row)
+        local hover=row.pick:CreateTexture(nil,'HIGHLIGHT');hover:SetAllPoints();hover:SetTexture(FLAT)
+        hover:SetVertexColor(1,.83,.5,.1)
         row.pick:SetScript('OnClick',function()
             if row.character then A.Safe(function() A.Loot.Assign(assert(p.manageSession()),row.character) end) end
         end)
         p.rows[i]=row
     end
-    p.slider=CreateFrame('Slider',nil,p);p.slider:SetSize(14,visibleRows*24);p.slider:SetPoint('TOPRIGHT',-inset,-rowY);p.slider:SetOrientation('VERTICAL')
-    fill(p.slider,C.bg);S.CreateInset(p.slider);local thumb=p.slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(12,32);thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);p.slider:SetThumbTexture(thumb)
+    p.noBids=label(panel,'',16,rowY+visibleRows*rowHeight/2-14,tableWidth,17,C.muted)
+    p.noBids:SetJustifyH('CENTER')
+    p.slider=CreateFrame('Slider',nil,panel);p.slider:SetSize(14,visibleRows*rowHeight)
+    p.slider:SetPoint('TOPRIGHT',-16,-rowY);p.slider:SetOrientation('VERTICAL')
+    fill(p.slider,C.bg);S.CreateInset(p.slider)
+    local thumb=p.slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(12,32)
+    thumb:SetTexture(FLAT);thumb:SetVertexColor(.55,.47,.30,1);p.slider:SetThumbTexture(thumb)
     p.slider:SetMinMaxValues(0,0);p.slider:SetValueStep(1);p.slider:SetObeyStepOnDrag(true)
-    p.slider:SetScript('OnValueChanged',function(_,v)if not p.updating then p.offset=math.floor(v+.5);U.RefreshLootView(p,p.offer)end end)
-    p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta)if not p.offer then return end;p.offset=math.max(0,(p.offset or 0)-delta*3);U.RefreshLootView(p,p.offer)end)
-    p.count=label(p,'',inset,height-71,tableWidth-224,12,C.muted)
-    p.join=button(p,'+  Main Spec',rightEdge(344),height-54,168,34,function()A.Safe(function()A.Group.SendBid(p.offer)end)end,true,15)
-    p.offspec=button(p,'OS  Offspec',rightEdge(168),height-54,168,34,function()A.Safe(function()A.Group.SendBid(p.offer,true)end)end,false,15)
-    p.confirm=button(p,'Confirm',rightEdge(212),height-54,212,34,function()
-        A.Safe(function()
-            local session=not p.archive and A.Group.OwnSession(p.offer);assert(session,'This award is no longer pending.')
-            A.Loot.Confirm(session)
-        end)
-    end,true,16)
-    local function session()
-        if not p.archive then return A.Group.ManagedSession(p.offer) end
-    end
-    p.manageSession=session
-    local function disposition(label,outcome,fromRight)
-        return button(p,label,rightEdge(fromRight),height-54,138,34,function()
-            A.Safe(function() A.Loot.Dispose(assert(session(),'This session is no longer active.'),outcome) end)
-        end,false,14)
-    end
-    p.disenchant=disposition('Disenchant','disenchanted',504)
-    p.bank=disposition('Guild Bank','banked',358)
-    p.cancel=button(p,'Cancel',inset,height-54,110,34,function() A.Safe(function() A.Loot.Cancel(assert(session())) end) end,false,13)
-    p.reassign=button(p,'Other raider…',inset+118,height-54,155,34,function() A.Safe(function()
-        local s=assert(session());U.Dialog('Select recipient',{{'Character Name',''}},function(v) A.Loot.Assign(s,v[1]) end,'Enter a raid character, including a non-bidder. Confirm the award separately in Active Loot Session.',2,'Select')
-    end) end,false,13)
-    p.undo=button(p,'Undo GP',inset,height-54,110,34,function() A.Safe(function()
-        local s=assert(session());U.Dialog('Undo loot GP',{{'Reason',''}},function(v) A.Loot.Undo(s,v[1]) end,'Reverses the GP charge, not the physical delivery.')
-    end) end,false,13)
+    p.slider:SetScript('OnValueChanged',function(_,v)
+        if not p.updating then p.offset=math.floor(v+.5);U.RefreshLootView(p,p.offer) end
+    end)
+    panel:EnableMouseWheel(true);panel:SetScript('OnMouseWheel',function(_,delta)
+        if p.offer then p.offset=math.max(0,(p.offset or 0)-delta*3);U.RefreshLootView(p,p.offer) end
+    end)
+    local y=rowY+visibleRows*rowHeight+12
+    buildActions(p,panel,w,y,h-y-16)
 end
-function U.RefreshLootView(p,offer)
-    if not offer then return end
-    if p.offerID~=offer.id then p.offerID=offer.id;p.offset=0 end
-    p.offer=offer
-    local name,_,quality,icon=A.Compat.ItemDetails(offer.i);p.item:SetText(name);p.icon:SetTexture(icon)
-    p.item:SetTextColor(A.Compat.ItemQualityColor(offer.q or quality))
-    if quality==nil and p.requestedItem~=offer.i then p.requestedItem=offer.i;A.Compat.RequestItem(offer.i) end
-    p.owner:SetText('Announced by: '..charLabel(offer.owner)..'   /   '..date('%d.%m.%Y %H:%M',offer.e-(offer.duration or A.Rules.DefaultBidSeconds)))
-    local remaining=math.max(0,offer.e-A.Compat.Now());local bidding=not p.archive and offer.s=='bidding' and remaining>0 and A.Group.Member(offer.owner) and A.Group.offers[offer.id]~=nil
-    local managed=p.manageSession();local editable=managed and A.Access.CanEdit(A.Data()) and A.Loot.IsML()
-    local picking=editable and (offer.s=='pending' or offer.s=='review')
-    local selected,_,quote
-    if picking then selected,_,quote=A.Loot.Selection(managed) end
-    local confirmed=offer.s=='awarded' or offer.s=='undone'
-    local statuses={pending='Awaiting ML confirmation',delivered='Delivered / awaiting ML confirmation',awarded=offer.given==false and 'Confirmed / awaiting trade' or 'Confirmed / delivered',undone='GP reversed',review='Bidding closed / awaiting ML selection',cancelled='Cancelled',bidding='Bidding closed / awaiting result'}
-    local status=bidding and ('Bidding / '..remaining..' sec') or A.Model.LootDestinations[offer.s] or (statuses[offer.s] or offer.s)
-    local winnerKey=confirmed and A.Compat.FullNameKey(offer.w)
-    if winnerKey then status=status..'   /   Winner: '..charLabel(offer.w) end
-    if picking and selected then
-        status=status..'   /   Selected: '..charLabel(selected)..'   /   '..quote.cost..' GP'
-        if quote.osFactor~=nil then status=status..' (OS)'
-        elseif quote.rule=='unpriced' then status=status..' (no pricing rule)'
-        elseif quote.rule=='onyxia' then status=status..' (fixed)'
-        elseif quote.cost==0 then status=status..' (quality x'..quote.qualityFactor..', slot x'..quote.slotFactor..')' end
-    end
-    if offer.s=='bidding' and offer.price then status=status..'   /   '..offer.price end
-    if confirmed and offer.gp~=nil then
-        status=status..'   /   '..offer.gp..' GP'..(offer.os and offer.os[offer.w] and ' (OS)' or '')
-    end
-    p.status:SetText(status)
-    local ranks={[7]='Guild Master',[6]='Officer',[5]='Carry',[4]='Core Raider',[3]='Raider',[2]='Member',[1]='Newbie',[0]='Alt'}
-    -- Keep bid snapshots and their priority order intact. A manual recipient
-    -- outside that list gets a display-only row; they did not submit a bid.
-    local bids=A.Loot.DisplayBids(offer)
-    local waiting=offer.waiting or {}
-    local function bidAt(i)
-        local r=bids[i];if r then return r end
-        local name=waiting[i-#offer.r];if name then return {name,'—',nil,'waiting'} end
-    end
-    local bidCount=#offer.r+#waiting
-    local winnerIndex,extra
-    if winnerKey then
-        for i=1,bidCount do
-            if A.Compat.FullNameKey(bidAt(i)[1])==winnerKey then winnerIndex=i;break end
-        end
-        if not winnerIndex then
-            extra={offer.w,A.Data().characters[offer.w] or '—'};winnerIndex=1
+local ranks={[7]='Guild Master',[6]='Officer',[5]='Carry',[4]='Core Raider',[3]='Raider',[2]='Member',[1]='Newbie',[0]='Alt'}
+local function renderBids(p,o,who,main,confirmed,picking,bidding)
+    local bids=A.Loot.DisplayBids(o)
+    local me=A.Compat.RosterNameKey(A.Compat.Actor())
+    local target=who and A.Compat.FullNameKey(who)
+    local waiting=o.waiting or {}
+    local osCount,mine,focus=0
+    local function isOS(name) return o.os and o.os[name] end
+    for _,name in ipairs(waiting) do bids[#bids+1]={name,'—',nil,'waiting'} end
+    for i,r in ipairs(bids) do
+        if i<=#o.r and isOS(r[1]) then osCount=osCount+1 end
+        if me and A.Compat.RosterNameKey(r[1])==me then mine=r end
+        if target and A.Compat.FullNameKey(r[1])==target then
+            focus=i;main=main or r[2]
         end
     end
-    local maxOffset=math.max(0,bidCount+(extra and 1 or 0)-#p.rows)
-    p.offset=math.max(0,math.min(p.offset or 0,maxOffset))
-    for i,row in ipairs(p.rows)do
-        local index=p.offset+i
-        local r=extra and index==1 and extra or bidAt(index-(extra and 1 or 0))
-        row:SetShown(r~=nil)
-        local won=index==winnerIndex
-        row.winnerBadge:SetShown(won);row.cells[5]:SetWidth(row.rankWidth-(won and row.winnerBadge:GetWidth()+8 or 0))
-        row.character=r and r[1];row.pick:SetShown(not not (r and picking and r[4]~='waiting'))
-        local selectedRow=picking and selected and row.character==selected
-        row.bg:SetVertexColor(unpack(selectedRow and {.24,.20,.09,1} or i%2==0 and C.bg or C.row))
+    -- A manual choice can be outside the bid list. Its display row must never
+    -- count as a bid, or change the ordering of the actual bids.
+    if target and not focus then
+        table.insert(bids,1,{who,main or '—',nil,'manual'});focus=1
+    end
+    if focus and (p.focus~=target or p.confirmed~=confirmed) then
+        if focus<=p.offset or focus>p.offset+#p.rows then p.offset=focus-1 end
+    end
+    p.focus,p.confirmed=target,confirmed
+    local maxOffset=math.max(0,#bids-#p.rows)
+    p.offset=math.max(0,math.min(p.offset,maxOffset))
+    for i,row in ipairs(p.rows) do
+        local index=p.offset+i;local r=bids[index]
+        local selected=focus==index
+        local won=selected and confirmed
+        row:SetShown(r~=nil);row.character=r and r[1]
+        row.winnerBadge:SetShown(won);row.cells[5]:SetWidth(row.rankWidth-(won and row.winnerBadge:GetWidth()+6 or 0))
+        row.pick:SetShown(not not (r and picking and r[4]~='waiting' and r[4]~='manual'))
+        row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
+        row.bg:SetVertexColor(unpack(won and {.08,.20,.13,1} or selected and {.24,.19,.09,1} or i%2==0 and C.bg or C.row))
         if r then
-            local spec=r==extra and '—' or offer.os and offer.os[r[1]] and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
+            local spec=r[4]=='manual' and '—' or isOS(r[1]) and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
             local rank=r[4]=='waiting' and 'Pending' or r[4]=='alt' and 'Alt' or ranks[r[5]] or '—'
             local values={charLabel(r[1]),A.Model.DisplayMain(A.Data(),r[2]),spec,r[3] and fmt(r[3]) or '—',rank}
-            for j,v in ipairs(values)do row.cells[j]:SetText(v)end
+            for j,v in ipairs(values) do row.cells[j]:SetText(v) end
         end
     end
-    local osCount=0
-    for _,r in ipairs(offer.r) do if offer.os and offer.os[r[1]] then osCount=osCount+1 end end
-    local totals=(#offer.r-osCount)..' MS  /  '..osCount..' OS'
-    if #waiting>0 then totals=totals..'  /  '..#waiting..' pending' end
-    p.count:SetText(totals..(picking and '   •   Click a row or choose Other raider' or bidding and '   •   Type - to withdraw' or ''))
-    p.updating=true;p.slider:SetMinMaxValues(0,maxOffset);p.slider:SetValue(p.offset);p.slider:EnableMouse(maxOffset>0);p.slider:SetAlpha(maxOffset>0 and 1 or .35);p.updating=false
-    p.join:SetShown(bidding);enabled(p.join,bidding)
-    local allowOS=bidding and A.Group.SupportsOS(offer)
-    p.offspec:SetShown(not not allowOS);enabled(p.offspec,allowOS)
-    local own=not p.archive and A.Group.OwnSession(offer)
-    local afterBids=picking or own
-    p.confirm:SetShown(not not afterBids);enabled(p.confirm,not not own)
-    local canDispose=afterBids and A.Loot.CanDispose(managed)
-    p.bank:SetShown(not not picking);enabled(p.bank,not not canDispose)
-    p.disenchant:SetShown(not not picking);enabled(p.disenchant,not not canDispose)
-    p.cancel:SetShown(not not (editable and (offer.s=='bidding' or offer.s=='pending' or offer.s=='review')))
-    p.reassign:SetShown(not not (editable and (offer.s=='pending' or offer.s=='review')))
-    p.undo:SetShown(not not (editable and offer.s=='awarded'))
+    p.noBids:SetShown(#bids==0);p.noBids:SetText(bidding and 'Waiting for the first bid' or 'No bids')
+    p.count:SetText((#o.r-osCount)..' MS  /  '..osCount..' OS'..(#waiting>0 and '  /  '..#waiting..' pending' or ''))
+    p.updating=true;p.slider:SetMinMaxValues(0,maxOffset);p.slider:SetValue(p.offset);p.slider:SetShown(maxOffset>0);p.updating=false
+    return mine,main
+end
+local statuses={pending='Awaiting confirmation',delivered='Delivered / awaiting confirmation',
+    undone='GP reversed',review='Bidding closed',cancelled='Cancelled',bidding='Awaiting result'}
+function U.RefreshLootView(p,o)
+    if not o then return end
+    if p.offerID~=o.id then p.offerID=o.id;p.offset=0;p.focus=nil;p.requestedItem=nil end
+    p.offer=o
+    local d=A.Data()
+    local saved=A.Group.SessionForOffer(o)
+    showItem(p,o,saved)
+    local ms,os=A.ItemPrice.SessionCosts(o)
+    p.msPrice:SetText(gpText(ms));p.osPrice:SetText(gpText(os))
+    local remaining=math.max(0,o.e-A.Compat.Now())
+    local live=not p.archive and o.s=='bidding' and remaining>0 and A.Group.ActiveOffer()
+    local bidding=live and live.id==o.id
+    local managed=p.manageSession()
+    local editable=managed and A.Access.CanEdit(d) and A.Loot.IsML()
+    local picking=editable and (o.s=='pending' or o.s=='review')
+    local confirmed=o.s=='awarded' or o.s=='undone'
+    local who,main,cost,off
+    if confirmed then
+        who,main,cost=A.Compat.Text(o.w),o.main or (saved and saved.main),o.gp
+        off=saved and saved.quote and saved.quote.osFactor~=nil
+    elseif o.s=='pending' or o.s=='delivered' then
+        if managed then
+            local quote
+            who,main,quote=A.Loot.Selection(managed)
+            if quote then cost=quote.cost;off=quote.osFactor~=nil end
+        else
+            who,main,cost=o.selected,o.pickMain,o.pickGP
+        end
+    end
+    if who then
+        main=main or d.characters[who]
+        off=off or o.os and o.os[who]
+        if cost==nil and d.classes[who] then
+            local full,discount=A.ItemPrice.SessionCosts(o,d.classes[who])
+            if off then cost=discount else cost=full end
+        end
+    end
+    local status=bidding and 'Bidding open' or o.s=='awarded' and (o.given==false and 'Awarded / awaiting trade' or 'Awarded / delivered')
+        or A.Model.LootDestinations[o.s] or statuses[o.s] or o.s
+    p.status:SetText(status)
+    p.timer:SetText(bidding and string.format('%d:%02d',math.floor(remaining/60),remaining%60) or '')
+    p.timer:SetTextColor(unpack(remaining<=5 and {1,.48,.35,1} or msColor))
+    p.progress:SetShown(not not bidding)
+    if bidding then
+        local ratio=math.min(1,remaining/math.max(1,o.duration or A.Rules.DefaultBidSeconds))
+        p.progress:SetWidth(math.max(1,(p.right:GetWidth()-40)*ratio))
+    end
+    local mine
+    mine,main=renderBids(p,o,who,main,confirmed,picking,bidding)
+    local canDispose=picking and A.Loot.CanDispose(managed)
+    local own=not p.archive and A.Group.OwnSession(o)
+    local action,detail
+    if bidding then
+        action='Your bid'
+        if mine then
+            off=o.os and o.os[mine[1]]
+            if off then cost=os else cost=ms end
+            detail=mine[4]=='waiting' and 'Waiting for character verification' or charLabel(mine[1])
+        else
+            detail=ms and 'No bid placed' or 'No price available for your class'
+        end
+    elseif who then
+        action=confirmed and (o.s=='undone' and 'Award reversed' or 'Winner') or 'Selected recipient'
+        detail=charLabel(who)..'   /   '..A.Model.DisplayMain(d,main or '—')
+    elseif canDispose then
+        action='No bids';detail='Choose a destination or another raider.'
+    elseif picking then
+        action='Select a recipient';detail='Choose a bidder or another raider.'
+    else
+        action=A.Model.LootDestinations[o.s] or (o.s=='cancelled' and 'Session cancelled' or 'Awaiting the Master Looter')
+        detail=''
+    end
+    p.action:SetText(action);p.recipient:SetText(detail)
+    p.bidType:SetText((who or bidding and mine) and (off and 'Offspec' or 'Main Spec') or '')
+    p.bidType:SetTextColor(unpack(off and osColor or msColor))
+    p.cost:SetText((who or bidding and mine) and gpText(cost) or '')
+    local function visible(b,on) b:SetShown(not not on);enabled(b,on) end
+    visible(p.join,bidding and ms~=nil)
+    visible(p.offspec,bidding and os~=nil and A.Group.SupportsOS(o))
+    S.SetButtonState(p.join,bidding and mine and not off,false)
+    S.SetButtonState(p.offspec,bidding and mine and off,false)
+    visible(p.withdraw,bidding and mine)
+    visible(p.confirm,own and who and cost~=nil)
+    visible(p.bank,canDispose);visible(p.disenchant,canDispose)
+    visible(p.cancel,editable and (o.s=='bidding' or picking))
+    visible(p.reassign,picking);visible(p.undo,editable and o.s=='awarded')
 end
 function U.BuildLootTab(parent)
     local height=L.contentHeight-46
-    local p=box(parent,0,46,L.contentWidth,height,C.bg);U.lootTabPanel=p;S.CreateRosterPanel(p)
-    p.title=label(p,'Active Loot Session',20,16,L.contentWidth-40,20,C.gold,'section')
-    p.empty=label(p,'No loot competition has been announced yet.',20,82,L.contentWidth-40,16,C.muted)
+    local p=box(parent,0,46,PAGE_WIDTH,height,C.bg);U.lootTabPanel=p
+    p.title=label(p,'Active Loot Session',20,16,PAGE_WIDTH-40,20,C.gold,'section')
+    p.empty=label(p,'No loot competition has been announced yet.',20,82,PAGE_WIDTH-40,16,C.muted)
     local card=CreateFrame('Frame',nil,p);p.card=card
-    card:SetAllPoints(p);buildCompetition(card,L.contentWidth,height)
+    card:SetAllPoints(p);buildCompetition(card,PAGE_WIDTH,height)
     local function navigate(step)
         local entry=p.list and p.list[(p.index or 1)+step]
         if entry then U.browseLoot=entry.id;U.RefreshLootTab() end
     end
-    p.older=button(p,'Previous session',L.contentWidth-300,10,148,26,function() navigate(1) end,false,12)
-    p.newer=button(p,'More recent',L.contentWidth-144,10,124,26,function() navigate(-1) end,false,12)
+    p.older=button(p,'Previous session',PAGE_WIDTH-300,10,148,26,function() navigate(1) end,false,12)
+    p.newer=button(p,'More recent',PAGE_WIDTH-144,10,124,26,function() navigate(-1) end,false,12)
     p:Hide()
 end
 function U.LiveOffer(id)
@@ -1461,6 +1614,7 @@ function U.BuildLoot(parent)
     end)
     slider:EnableMouseWheel(true);slider:SetScript('OnMouseWheel',function(_,delta) slider:SetValue(U.lootOffset-delta*3) end)
     p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta) if p.detail and p.detail:IsShown() then return end;U.lootOffset=math.max(0,math.min(math.max(0,(U.lootTotal or 0)-15),U.lootOffset-delta*3));U.RefreshLoot() end)
+end
 end
 function U.RefreshLoot()
     if not U.lootSearch or not A.db then return end
@@ -1605,17 +1759,22 @@ function U.BuildConsumables(parent)
     local D=A.Consumables
     local ci,si=1,2
     local function picker(caption,x,max,onPick)
-        label(top,caption,x,11,216,14,C.muted)
-        local menu=CreateFrame('Frame',nil,top);menu:SetSize(216,max*31+8)
-        menu:SetFrameLevel(p:GetFrameLevel()+35)
-        menu:EnableMouse(true);fill(menu,C.bg);S.CreateContentPanel(menu)
+        local fontSize=15
+        local menu=CreateFrame('Frame',nil,top)
         local btn=button(top,'',x,39,216,40,function()
             local was=menu:IsShown();for _,m in ipairs(p.menus) do m:Hide() end
             if not was then menu:Show() end
-        end,false,15)
+        end,false,fontSize)
+        local w,h=btn:GetWidth(),btn:GetHeight()
+        label(top,caption,x,11,w,14,C.muted)
+        menu:SetSize(w,max*h);menu:SetFrameLevel(p:GetFrameLevel()+35)
+        menu:EnableMouse(true);fill(menu,C.bg)
         menu:SetPoint('TOPLEFT',btn,'BOTTOMLEFT',0,-3)
         local options={}
-        for i=1,max do local n=i;options[i]=button(menu,'',4,4+(i-1)*31,208,30,function()menu:Hide();onPick(n)end,false,14) end
+        for i=1,max do
+            local n=i
+            options[i]=button(menu,'',0,(i-1)*h,w,h,function()menu:Hide();onPick(n)end,false,fontSize)
+        end
         menu:Hide();table.insert(p.menus,menu);return btn,options,menu
     end
     local refresh;p.menus={}
@@ -1738,26 +1897,20 @@ function U.BuildConsumables(parent)
     local function effect(r) return short[r.name] or r.name end
     p.requested={}
     text(top,'Your supplies',520,11,190,17,C.gold,nil,'section')
-    local total=text(top,'',704,11,122,17,C.text,'RIGHT')
-    local supplies=strip(top,520,45,310,10)
-    local counts=text(top,'',520,62,325,14,C.muted)
-    text(top,'View',872,11,196,15,C.gold,nil,'section')
+    local total=text(top,'',PAGE_WIDTH-172,11,150,17,C.text,'RIGHT')
+    local supplies=strip(top,520,45,PAGE_WIDTH-542,10)
+    local counts=text(top,'',520,62,PAGE_WIDTH-542,14,C.muted)
     local draw
-    local function view(on) p.needs=on;p.offset=0;p.buyOffset=0;draw() end
-    local allBtn=button(top,'All requirements',872,39,216,40,function() view(false) end)
-    local restock=button(top,'Needs restock',1096,39,PAGE_WIDTH-1116,40,function() view(true) end)
-    p.restock=restock;p.all=allBtn
     local left=box(p,0,112,874,608)
     local right=box(p,887,112,PAGE_WIDTH-887,608)
-    local shop=box(p,0,363,874,357)
     local heads={{'Category',16,139},{'Requirement',163,152},{'Example item',322,260},{'Options',588,77},{'In bags',667,96},{'To add',764,89}}
     for j,h in ipairs(heads) do text(left,h[1],h[2],11,h[3],15,C.gold,j>=4 and 'CENTER' or 'LEFT') end
     local empty=text(left,'',22,83,824,19,C.muted,'CENTER')
-    local canvas,options,purchases={},{},{}
+    local canvas,options={},{}
     local function wheel(f,field)
         f:EnableMouseWheel(true);f:SetScript('OnMouseWheel',function(_,d)p[field]=(p[field] or 0)-d;draw()end)
     end
-    wheel(left,'offset');wheel(shop,'buyOffset');wheel(right,'optOffset')
+    wheel(left,'offset');wheel(right,'optOffset')
     local function choose(r) p.selected=r.index;p.optOffset=0;draw() end
     for i=1,13 do
         local b=row(left,8,43+(i-1)*43,858,43);canvas[i]=b
@@ -1779,7 +1932,7 @@ function U.BuildConsumables(parent)
             return pos
         end
     end
-    local pageRows,pageOpts,pageShop=pager(left),pager(right),pager(shop)
+    local pageRows,pageOpts=pager(left),pager(right)
     local big=CreateFrame('Frame',nil,right);big:SetPoint('TOPLEFT',18,-21);big:SetSize(54,54);big:EnableMouse(true)
     local setIcon=itemCell(big,0,0,54)
     local category=text(right,'',88,13,236,16,C.gold,nil,'section')
@@ -1791,7 +1944,7 @@ function U.BuildConsumables(parent)
     text(right,'Accepted items',20,203,160,16,C.gold,nil,'section')
     text(right,'Click to toggle favourite',182,204,191,13,C.muted)
     text(right,'In bags',377,203,90,15,C.muted,'RIGHT')
-    for i=1,5 do
+    for i=1,7 do
         local b=row(right,14,237+(i-1)*49,459,49);options[i]=b
         b.icon=itemCell(b,6,6,36);b.title=text(b,'',54,11,330,16)
         b.note=text(b,'',54,23,330,13,C.gold);b.count=text(b,'',385,11,62,17,C.text,'RIGHT')
@@ -1800,29 +1953,13 @@ function U.BuildConsumables(parent)
             if r and D.ToggleFavourite(r,b.item) then refresh() end
         end)
     end
-    local tip=box(right,18,493,455,96,{.14,.12,.08,1});S.CreateInset(tip)
-    local tipTitle=text(tip,'',14,8,427,16,C.gold,nil,'section')
-    local tipItem=text(tip,'',14,37,427,16)
-    local tipEffects=text(tip,'',14,63,427,14,C.muted)
-    text(shop,'Suggested shopping list',21,15,440,20,C.gold,nil,'section')
-    local summary=text(shop,'',465,17,384,16,C.gold,'RIGHT')
-    for _,h in ipairs({{'Buy',23,82},{'Item',126,360},{'Covers',532,310}}) do text(shop,h[1],h[2],60,h[3],15,C.muted) end
-    for i=1,4 do
-        local b=row(shop,9,92+(i-1)*49,855,49);purchases[i]=b
-        b.num=text(b,'',14,10,90,18,C.gold);b.icon=itemCell(b,116,6,36)
-        b.name=text(b,'',166,11,345,17);b.covers=text(b,'',522,12,322,16,C.gold)
-        b:SetScript('OnClick',function() choose(b.buy.rows[1]) end)
-    end
-    text(shop,'After restock',21,307,193,17,C.gold,nil,'section')
-    local after=text(shop,'',218,308,298,16)
-    local projected=strip(shop,531,316,318,10)
     local function present(r)
         big:SetShown(r~=nil)
         if not r then
             category:SetText('Your supplies');selected:SetText('');amount:SetText('');progress(0,0,C.gold)
-            callout:SetText('No known shortages');detail:SetText('Choose All requirements to inspect your supplies.')
+            callout:SetText('No requirements');detail:SetText('')
             for _,b in ipairs(options) do b:Hide() end
-            tip:Hide();pageOpts(237,245,'optOffset',0,5);return
+            pageOpts(237,49*#options,'optOffset',0,#options);return
         end
         local color=colors[r.status]
         category:SetText(r.category);selected:SetText(effect(r))
@@ -1831,7 +1968,7 @@ function U.BuildConsumables(parent)
         callout:SetText(r.need and 'Add '..r.need..' more' or supplyStyles[r.status][1]);callout:SetTextColor(unpack(color))
         detail:SetText(r.status=='na' and 'Use one imbue per equipped weapon.' or r.status=='unknown' and 'Bag count or equipment not yet available.' or
             #r.items>1 and 'Any combination of these items counts.' or 'Only this item counts.')
-        local start=pageOpts(237,245,'optOffset',#r.items,5)
+        local start=pageOpts(237,49*#options,'optOffset',#r.items,#options)
         for i,b in ipairs(options) do
             local o=r.items[start+i];b:SetShown(o~=nil)
             if o then
@@ -1847,32 +1984,19 @@ function U.BuildConsumables(parent)
                 b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.13,.115,.085,1} or i%2==0 and C.panel or C.row))
             end
         end
-        local buy=r.suggestion
-        tip:SetShown(buy~=nil)
-        if buy then
-            tipTitle:SetText(#buy.rows>1 and 'Cover both effects' or 'Suggested restock')
-            tipItem:SetText(buy.count..' x '..buy.item.name)
-            local targets={}
-            for _,v in ipairs(buy.rows) do targets[#targets+1]=effect(v)..'   '..v.have..' / '..v.target..'  >  '..(v.have+buy.count)..' / '..v.target end
-            tipEffects:SetText(table.concat(targets,'     '))
-        end
     end
     draw=function()
         local plan=p.plan;if not plan then return end
         total:SetText(plan.ready..' / '..plan.total..' ready')
         supplies(plan.ready,plan.total,colors.ready)
         counts:SetText(('|cffffcf70%d partial|r     |cffff7970%d missing|r%s'):format(plan.partial,plan.missing,plan.unknown>0 and '     '..plan.unknown..' unknown' or ''))
-        restock.caption:SetText('Needs restock ('..#plan.needs..')')
-        S.SetButtonState(allBtn,not p.needs,false);S.SetButtonState(restock,p.needs,false)
-        local list=p.needs and plan.needs or plan.rows
-        local limit=p.needs and 4 or 13
-        left:SetHeight(p.needs and 224 or 608);shop:SetShown(not not p.needs)
-        empty:SetText(#list==0 and (plan.unknown>0 and 'No known shortages. Some quantities are unknown.' or 'All supplies ready.') or '')
-        local start=pageRows(43,limit*43,'offset',#list,limit)
-        local chosen=plan.rows[p.selected or 0]
-        if not chosen or p.needs and not chosen.need then chosen=list[1];p.selected=chosen and chosen.index;p.optOffset=0 end
+        local list=plan.rows
+        empty:SetText(#list==0 and 'No requirements for this specialization.' or '')
+        local start=pageRows(43,#canvas*43,'offset',#list,#canvas)
+        local chosen=list[p.selected or 0]
+        if not chosen then chosen=list[1];p.selected=chosen and chosen.index;p.optOffset=0 end
         for i,b in ipairs(canvas) do
-            local r=i<=limit and list[start+i] or nil;b.r=r;b:SetShown(r~=nil)
+            local r=list[start+i];b.r=r;b:SetShown(r~=nil)
             if r then
                 local v=r.favourite or r.items[1].item
                 b.cat:SetText((i==1 or list[start+i-1].category~=r.category) and r.category or '')
@@ -1884,20 +2008,6 @@ function U.BuildConsumables(parent)
             end
         end
         present(chosen)
-        if p.needs then
-            local n=#plan.shopping
-            summary:SetText(n..(n==1 and ' item type' or ' item types')..'  /  '..#plan.needs..' requirements')
-            local offset=pageShop(92,196,'buyOffset',n,4)
-            for i,b in ipairs(purchases) do
-                local buy=plan.shopping[offset+i];b.buy=buy;b:SetShown(buy~=nil)
-                if buy then
-                    b.num:SetText(buy.count..' x');b.icon(buy.item);b.name:SetText(buy.item.name)
-                    b.covers:SetText(table.concat(buy.names,' + '));selectRow(b,chosen and chosen.suggestion==buy,i)
-                end
-            end
-            after:SetText(plan.after..' / '..plan.total..' requirements covered')
-            projected(plan.after,plan.total,colors.ready)
-        end
     end
     local function auto()
         local _,class=UnitClass('player');class=A.Compat.Text(class)
@@ -1914,10 +2024,10 @@ function U.BuildConsumables(parent)
         end end
     end
     refresh=function(reset)
-        if reset then p.selected=nil;p.offset=0;p.buyOffset=0;p.optOffset=0 end
+        if reset then p.selected=nil;p.offset=0;p.optOffset=0 end
         local c=D.classes[ci];local sp=c[si]
         choice(classBtn,c[1],c[1]);choice(specBtn,sp[1],nil,sp)
-        specMenu:SetHeight((#c-1)*31+8)
+        specMenu:SetHeight((#c-1)*specBtn:GetHeight())
         for i,b in ipairs(specs) do local entry=c[i+1];b:SetShown(entry~=nil);if entry then choice(b,entry[1],nil,entry) end end
         p.zone=preparationRaid()
         local staff
@@ -1928,7 +2038,7 @@ function U.BuildConsumables(parent)
     end
     p.refresh=function()if p.zone~=preparationRaid() then refresh() end end
     p:SetScript('OnShow',function()
-        auto();p.manual=false;p.needs=false;refresh(true)
+        auto();p.manual=false;refresh(true)
         for _,ev in ipairs({'BAG_UPDATE_DELAYED','PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_TALENT_UPDATE','GET_ITEM_INFO_RECEIVED'}) do
             pcall(p.RegisterEvent,p,ev)
         end
@@ -2699,7 +2809,7 @@ function U.Refresh()
     if U.instancePicker and (U.view~='Raid' or d.activeRaid or U.instancePicker.database~=d or U.buffShown or U.dropShown or U.lootTabShown) then U.instancePicker:Hide() end
     if U.dialog and U.dialog.raidControlID and (U.dialog.raidDatabase~=d or U.dialog.raidControlID~=d.activeRaid or not A.Access.CanControlRaid(d)) then U.dialog:Hide() end
     if U.breakPicker and U.breakPicker:IsShown() and (not A.Access.CanControlRaid(d) or U.view~='Raid' or U.breakPicker.database~=d or U.breakPicker.raidID~=d.activeRaid or not d.activeRaid) then U.breakPicker:Hide() end
-    for name,p in pairs(U.pages) do p:SetShown(name==U.view) end
+    for name,p in pairs(U.pages) do p:SetShown(name==U.view and not (name=='Raid' and U.lootTabShown)) end
     for name,b in pairs(U.nav) do b.active=name==U.view; S.SetButtonState(b,b.active,false) end
     local hasTable=U.view=='Raid'
     U.shared:SetShown(hasTable);U.bottom:Show()
@@ -2712,8 +2822,15 @@ function U.Refresh()
     U.activeRaidName:SetText(activeRaid and activeRaid.name or 'None')
     U.measureButton.caption:SetText(A.HistorySync.Enabled() and 'Measure sync: on' or 'Measure sync: off')
     U.syncDebug.caption:SetText(A.SyncDebug.Enabled() and 'Sync debug: on' or 'Sync debug: off')
-    if hasTable then U.RefreshTable() end
-    if U.view=='Raid' then U.RefreshRaid();if U.buffShown then U.RefreshBuffs() end;if U.dropShown then U.RefreshDrop() end;if U.lootTabShown then U.RefreshLootTab() end end
+    if hasTable and not U.lootTabShown then U.RefreshTable() end
+    if U.view=='Raid' then
+        if U.lootTabShown then U.RefreshLootTab()
+        else
+            U.RefreshRaid()
+            if U.buffShown then U.RefreshBuffs() end
+            if U.dropShown then U.RefreshDrop() end
+        end
+    end
     if U.view=='Guild' then U.RefreshGuild() end
     if U.view=='Loot' then U.RefreshLoot() end
     if U.view=='History' then U.RefreshHistory() end

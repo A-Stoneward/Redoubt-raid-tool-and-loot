@@ -315,12 +315,12 @@ function D.BagReadiness(sp,zone,staff,countItem)
  end
  return overall,rows
 end
--- Use the readiness rules for both views. Never turn unknown stock into a
--- purchase recommendation. Spells (shaman imbues) have no bag requirement.
+-- Show each requirement with its accepted alternatives. Spells (shaman
+-- imbues) have no bag requirement and do not count toward the total.
 function D.Supplies(sp,zone,staff,count)
  local _,sections=D.BagReadiness(sp,zone,staff,count)
- local plan={rows={},needs={},shopping={},ready=0,partial=0,missing=0,unknown=0}
- local byID,choices={},{}
+ local plan={rows={},ready=0,partial=0,missing=0,unknown=0}
+ local byID={}
  local prefs=favourites()
  local function add(i,row)
   row.category=headings[i][1];row.index=#plan.rows+1
@@ -328,16 +328,14 @@ function D.Supplies(sp,zone,staff,count)
   plan.rows[row.index]=row
   if row.status~='na' then plan[row.status]=plan[row.status]+1 end
   if row.status=='partial' or row.status=='missing' then
-   row.need=row.target-row.have;row.left=row.need
-   plan.needs[#plan.needs+1]=row
+   row.need=row.target-row.have
   end
   for _,o in ipairs(row.items) do
    if prefs and prefs[row.key]==o.item.link then row.favourite=o.item end
    local id=o.item.itemID
    if id then
-    local x=byID[id]
-    if not x then x={item=o.item,rows={}};choices[#choices+1]=x;byID[id]=x end
-    x.rows[#x.rows+1]=row;o.covers=x.rows
+    local rows=byID[id] or {}
+    byID[id]=rows;rows[#rows+1]=row;o.covers=rows
    end
   end
  end
@@ -356,37 +354,6 @@ function D.Supplies(sp,zone,staff,count)
    add(i,s)
   end
  end
- -- Re-evaluate coverage after each purchase. Buy enough to finish the
- -- smallest outstanding deficit first, then combine repeated suggestions.
- while true do
-  local best,n,qty,preferred=nil,0,nil,0
-  for _,x in ipairs(choices) do
-   local score,min,votes=0,math.huge,0
-   for _,r in ipairs(x.rows) do if r.left and r.left>0 then
-    score=score+1;min=math.min(min,r.left)
-    if r.favourite==x.item then votes=votes+1 end
-   end end
-   -- Favourites break ties only; a single purchase can still cover two effects.
-   if score>n or score==n and (votes>preferred or votes==preferred and x.buy and not (best and best.buy)) then
-    best,n,qty,preferred=x,score,min,votes
-   end
-  end
-  if n==0 then break end
-  if not best.buy then
-   best.buy={item=best.item,count=0,rows={},names={}}
-   plan.shopping[#plan.shopping+1]=best.buy
-  end
-  local b=best.buy;b.count=b.count+qty
-  for _,r in ipairs(best.rows) do if r.left and r.left>0 then
-   if not r.suggestion then
-    r.suggestion=b;b.rows[#b.rows+1]=r
-    b.names[#b.names+1]=r.name=='Choose one' and r.category or r.name
-   end
-   r.left=math.max(0,r.left-qty)
-  end end
- end
- table.sort(plan.shopping,function(a,b)return a.rows[1].index<b.rows[1].index end)
  plan.total=plan.ready+plan.missing+plan.partial+plan.unknown
- plan.after=plan.ready+#plan.needs
  return plan
 end

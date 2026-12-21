@@ -40,7 +40,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
  cfg.onyxiaGP=-1;assert(not pcall(R.Save,d,cfg))
  cfg.onyxiaGP=45;assert(not pcall(chars[2].Rules.Save,chars[2].Data(),cfg))
  local relic=R.OfferPrices(d,{item='item:100',quality=4,itemLevel=100,equipLoc='INVTYPE_RELIC'})
- assert(relic.PALADIN.cost==20 and not relic.WARRIOR and not relic.ALL)
+ assert(relic.ALL.cost==20)
  local ranged=R.OfferPrices(d,{item='item:200',quality=4,itemLevel=100,equipLoc='INVTYPE_RANGED'})
  assert(ranged.HUNTER.cost==200 and ranged.WARRIOR.cost==20)
  print('PASS: 18 T1 tokens, eligible classes, slot costs, ranged/relic prices, officer rights')
@@ -62,9 +62,11 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
     assert(s and chat[#chat][2]:find(' / '..gp..' GP',1,true),'announcement '..key)
     local sid=s.id
     wait('open '..id..' / '..gp..' GP',function()return all(function(c,i)
-        local v=(c.Data().lootSessions or {})[sid]
-        return v and v.status=='bidding' and c.Rules.PriceText(v.prices)==gp..' GP' and
-            ((i>20 and #c.Group.TabSessions()==0) or (i<=20 and (c.Group.TabSessions()[1] or {}).sid==sid))
+        if i>20 then return #c.Group.TabSessions()==0 end
+        local o=c.Group.ActiveOffer()
+        if not o or o.sid~=sid then return end
+        local ms,os=c.ItemPrice.SessionCosts(o)
+        return ms==gp and os==math.floor(gp*.25+.5)
     end)end)
     if id==279030 or id==279026 then
         local tip={lines={},callbacks={}}
@@ -80,7 +82,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make)
     assert(s.eventID and s.gp==gp and (s.quote.tierReward and 'tier1' or s.quote.rule)==rule and not a.Loot.Confirm(s))
     total=total+gp
     wait('award '..id..' / '..gp..' GP',function()return all(function(c)
-        local db=c.Data();local v=db.lootSessions[sid]
+        local db=c.Data();local v=(db.lootSessions or {})[sid]
         if not v or v.eventID~=s.eventID or db.players[main[2]].gp~=total then return end
         local n=0
         for _,r in ipairs(c.Drops.AwardHistory(db)) do

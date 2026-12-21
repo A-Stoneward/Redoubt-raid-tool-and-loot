@@ -308,6 +308,50 @@ function G.Settled(op)
     end end
 end
 local function offerID(s) return key(s.originalOwner or s.owner)..':loot-'..string.format('%.0f',s.id)..'-'..s.startedAt end
+-- A display lookup may also be for a completed raid. Never use it to authorize
+-- an action (ManagedSession and OwnSession recheck the active raid and ML).
+function G.SessionForOffer(o)
+    if not o or not o.sid then return end
+    local d=A.Data();local s=A.Loot.Sessions(d)[o.sid]
+    if s and s.item==o.i and (not o.e or s.endsAt==o.e)
+        and (not o.guid or s.guid==o.guid) and (not o.scope or raidScope(d,s.raid)==o.scope)
+        and (not o.owner or C.FullNameKey(o.owner)==C.FullNameKey(s.owner)) then return s end
+end
+-- Carry only the numeric item string (including suffix, enchant and bonuses).
+-- Chat markup and tooltip text from another client never enter SetHyperlink.
+local function itemRef(link,item)
+    local ref=link and (link:match('|H(item:[%d:%-]+)|h') or link:match('^(item:[%d:%-]+)$'))
+    if ref and #ref<=512 and C.Item(ref)==item and ref~=item then return ref end
+end
+-- Resolve a source by the exact drop key. Do not scan the drop history for
+-- every previous session when the visible session's countdown changes.
+function G.OfferSource(o,s)
+    if o.source then return o.source end
+    local dk=o.dk or (s and s.dropKey)
+    if not dk then return end
+    local function find(rows)
+        for i,r in ipairs(rows or {}) do
+            if r.item==o.i and (r.wireKey or A.Drops.RowKey(r,i))==dk and plain(r.source) then return r.source end
+        end
+    end
+    local d=A.Data()
+    if s then
+        local raid=d.raids[s.raid]
+        return find(raid and raid.drops)
+    end
+    if not o.scope or o.scope~=G.CurrentScope() then return end
+    local feed=A.DropWire and A.DropWire.View(d,o.scope)
+    local _,_,raid=A.Drops.View(d)
+    return find(feed and feed.rows) or find(raid and raid.drops)
+end
+local function displayFields(o,s)
+    o.dk,o.du=s.dropKey,s.dropUnit
+    o.ref=itemRef(s.link,s.item)
+    o.origin=s.originalOwner
+    local who,main,quote=A.Loot.Selection(s)
+    if who and quote then o.selected,o.pickMain,o.pickGP=who,main,quote.cost end
+    return o
+end
 function G.Snapshot(d,s)
     local rows=s.finalBids
     if not rows and s.bidSnapshot then rows=s.bidSnapshot end
@@ -316,9 +360,9 @@ function G.Snapshot(d,s)
         for name in pairs(s.bids) do rows[#rows+1]={name,d.characters[name] or '—'} end
         table.sort(rows,function(a,b)return a[1]<b[1]end)
     end
-    return {id=offerID(s),sid=s.id,guid=s.guid,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
+    return displayFields({id=offerID(s),sid=s.id,guid=s.guid,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
         w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),gp=s.eventID and s.gp or nil,owner=s.owner,
-        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.osFactor),os=s.osBids}
+        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.osFactor),os=s.osBids,main=s.main},s)
 end
 -- Combine the guild ledger with received bids not yet synchronized to it.
 -- Only index the archive again when its identity, sequence or active raid changes.
@@ -425,7 +469,7 @@ function G.SendResult(s)
     end
     G.results=G.results or {};G.results[#G.results+1]={db=d,scope=k,msgs=msgs,i=1,created=G.clock}
     G.PumpResult()
-    local o=G.Snapshot(d,s);o.dk=s.dropKey;o.du=s.dropUnit
+    local o=G.Snapshot(d,s)
     G.offers[o.id]=o
     local prev=G.published[s] or {};G.published[s]=prev
     prev.status=s.status;prev.winner=s.winner;prev.gp=s.gp;prev.given=p.given
@@ -534,12 +578,13 @@ function G.Publish(s,replay)
     local rows=bidding and {} or s.finalBids or A.Loot.BidRows(s)
     local _,_,quality=C.ItemDetails(s.link or s.item)
     local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=bidding and {} or A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices,s.osFactor),given=s.deliveredAt~=nil}
-    state.guid=s.guid;state.selected=s.choice and s.choice.character
+    state.guid=s.guid;displayFields(state,s)
+    state.source=G.OfferSource(state,s)
     if not bidding then state.specs=specMask(s.osBids,rows,state.waiting) end
     local sig=B.Encode(state)
     if replay or not previous or previous.signature~=sig then
         if not inGroup or not enqueue(state,token..':full') then return end
-        G.published[s]={signature=sig,token=token,sent=G.clock,status=s.status,gp=s.gp,winner=s.winner}
+        G.published[s]={signature=sig,token=token,sent=G.clock,status=s.status,gp=s.gp,winner=s.winner,selected=state.selected}
         state.os=A.Model.Copy(s.osBids)
         state.owner=C.Actor();state.id=key(state.owner)..':'..token;G.offers[state.id]=state
         if bidding then
@@ -552,15 +597,17 @@ end
 function G.SupportsOS(o)
     return o and o.price and o.price:find(' GP OS',1,true)~=nil
 end
-function G.SendBid(o,offspec)
+local function sendBid(o,message)
     o=o or G.offers[G.current];local active=G.ActiveOffer()
     assert(o and active and o.id==active.id,'This loot competition has closed.')
     local channel=G.Channel();assert(channel,'Join the group first.')
     local send=(C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage;assert(send,'Group chat unavailable.')
-    assert(not offspec or G.SupportsOS(o),'Offspec bidding is unavailable for this session.')
-    local ok,result=pcall(send,offspec and 'os' or '+',channel)
+    assert(message~='os' or G.SupportsOS(o),'Offspec bidding is unavailable for this session.')
+    local ok,result=pcall(send,message,channel)
     assert(ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0),'Unable to send bid to group chat.')
 end
+function G.SendBid(o,offspec) return sendBid(o,offspec and 'os' or '+') end
+function G.WithdrawBid(o) return sendBid(o,'-') end
 local statuses={bidding=true,pending=true,review=true,cancelled=true,delivered=true,awarded=true,undone=true}
 -- Only one designated raid announcer forwards the owner's validated result.
 local function announcer()
@@ -739,6 +786,10 @@ function G.Accept(p,sender)
             end
         end
     end
+    if p.ref~=nil and (not plain(p.ref,512) or itemRef(p.ref,p.i)~=p.ref) then return end
+    if p.origin~=nil and not plain(p.origin) or p.source~=nil and not plain(p.source) then return end
+    if p.pickMain~=nil and not plain(p.pickMain) then return end
+    if p.pickGP~=nil and (not number(p.pickGP) or p.pickGP<0 or p.pickGP>100000000 or p.pickGP%1~=0) then return end
     local id=key(sender)..':'..p.id
     local current=G.CurrentScope()
     if p.scope~=current then
@@ -761,7 +812,9 @@ function G.Accept(p,sender)
         -- validated bidder list for this exact session without reopening bidding.
         if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and old.sid==p.sid and (not old.closeV or p.v>old.closeV) then
             old.closeV=p.v
-            old.r=rows;old.os=os;old.waiting=waiting;refresh()
+            old.r=rows;old.os=os;old.waiting=waiting
+            old.ref=p.ref or old.ref;old.source=p.source or old.source;old.origin=p.origin or old.origin
+            old.price=p.price or old.price;refresh()
         end
         return
     end
@@ -779,6 +832,9 @@ function G.Accept(p,sender)
     if p.guid and (not plain(p.guid) or not fastSender(sender) or not G.TrackCopy(current,p.guid,p.sid,sender)) then return end
     if G.remoteRaid and G.remoteRaid.scope==current then G.remoteRaid.seen=now() end
     G.offers[id]={id=id,scope=p.scope,owner=sender,guid=p.guid,selected=p.selected,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
+    local display=G.offers[id]
+    display.ref,display.source,display.origin=p.ref,p.source,p.origin
+    display.pickMain,display.pickGP=p.pickMain,p.pickGP
     if p.s=='bidding' then
         G.offers[id].base=baseVersion or p.v;G.offers[id].baseRows=baseRows or rows
         if not baseVersion and #rows==0 and #waiting==0 then A.Loot.BeginBids(G.offers[id]) end
@@ -1004,7 +1060,8 @@ function G.Tick(dt)
             -- one host (earliest deadline, then owner name), never two winners.
             if s.raid==A.Data().activeRaid and s.status=='bidding' and key(s.owner)==key(C.Actor()) and best and key(best.owner)~=key(s.owner) then pcall(A.Loot.Cancel,s) end
             local prev=G.published[s]
-            if (s.status=='bidding' and not prev) or (prev and (prev.status~=s.status or prev.winner~=s.winner or prev.gp~=s.gp)) then G.Publish(s) end
+            if (s.status=='bidding' and not prev) or (prev and (prev.status~=s.status or prev.winner~=s.winner or prev.gp~=s.gp
+                or s.status=='pending' and prev.selected~=A.Loot.Selection(s))) then G.Publish(s) end
         end
         local ui=A.UI;local card=ui and ui.lootTabPanel and ui.lootTabPanel.card
         if ui and ui.lootTabShown and card and card:IsVisible() and card.offer and card.offer.s=='bidding' and G.paintSecond~=now() then

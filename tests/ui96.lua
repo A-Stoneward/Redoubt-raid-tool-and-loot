@@ -1,5 +1,5 @@
 -- Simulate frame creation, navigation and history rendering, not GPU rendering.
-return function(A,rid)
+return function(A,rid,initOnly)
  local E=A.env
  local methods,frames={},{}
  local noop=function()end
@@ -13,6 +13,16 @@ return function(A,rid)
   if name then E[name]=f end;return f
  end
  function methods:SetTexture(value)self.texture=value end
+ function methods:Enable()self.disabled=false end
+ function methods:Disable()self.disabled=true end
+ function methods:IsEnabled()return not self.disabled end
+ function methods:SetOwner(f)self.owner=f end
+ function methods:IsOwned(f)return self.owner==f end
+ function methods:SetHyperlink(link)
+    self.link=link;self.lines=8;self:SetSize(295,255)
+ end
+ function methods:NumLines()return self.lines or 0 end
+ function methods:AddLine()self.lines=self:NumLines()+1 end
  function methods:CreateTexture()return frame('Texture',nil,self) end
  methods.CreateFontString=methods.CreateTexture
  function methods:GetParent()return self.parent end
@@ -48,6 +58,7 @@ return function(A,rid)
  A.Instances={{name='UBRS',size=10,bosses={'General Drakkisath'}}}
  for _,file in ipairs({'Theme','BuffAlert','ToolsUI','UI'}) do assert(loadfile('RedoubtRaidTool/'..file..'.lua','t',E))('RRT',A) end
  local U=A.UI;U.Create()
+ if initOnly then return frames end
  U.frame:Hide();U.LootWarning('Group Loot')
  local banner=U.lootWarning
  assert(banner:IsVisible() and banner.mouse==false and banner.method.txt:find('Group Loot'))
@@ -94,13 +105,12 @@ return function(A,rid)
  A.Buffs.Profile=function()return {spec=73,role='TANK'} end
  E.GetItemCount=function()return 0 end
  page.scripts.OnShow()
- assert(page.spec[1]=='Protection' and #page.plan.needs==13)
+ assert(page.spec[1]=='Protection' and #page.plan.rows==13 and page.plan.missing==13)
  assert(loadfile('tests/consumes110.lua'))()(A,page,frames)
- page.restock.scripts.OnClick();assert(page.needs)
  E.GetItemCount=function()return 10 end
  page.scripts.OnEvent(nil,'BAG_UPDATE_DELAYED');page.scripts.OnUpdate()
- assert(page.plan.ready==13 and #page.plan.needs==0)
- page.all.scripts.OnClick();A.Buffs.Profile=original
+ assert(page.plan.ready==13 and #page.plan.rows==13 and page.plan.missing==0)
+ A.Buffs.Profile=original
  U.LootWarning('Group Loot');U.MainWarning('Two Names, Third Name',true)
  assert(U.mainWarning.point[2]==U.lootWarning and U.mainWarning.mouse==false)
  U.MainWarning(nil);U.LootWarning(nil)
@@ -138,7 +148,7 @@ return function(A,rid)
  assert(row.startLoot.caption:GetText()=='Start bidding' and row.bank.caption:GetText()=='Guild Bank' and row.disenchant.caption:GetText()=='Disenchant')
  assert(x(row.startLoot)+row.startLoot.w<=x(row.disenchant) and x(row.disenchant)+row.disenchant.w<=x(row.bank))
  local card=U.lootTabPanel.card
- local offer={id='test',r={{'Alpha','A',1,'main',2},{'Beta','B',5,'main',2}},os={Beta=true},
+ local offer={id='test',scope=A.Group.CurrentScope(),r={{'Alpha','A',1,'main',2},{'Beta','B',5,'main',2}},os={Beta=true},
     s='bidding',i='item:16868',w='',e=A.Compat.Now()+10,owner=A.Compat.Actor(),price='75 GP MS / 19 GP OS'}
  A.Group.offers.test=offer
  U.RefreshLootView(card,offer)
@@ -147,7 +157,7 @@ return function(A,rid)
  assert(card.rows[2].cells[5].txt=='Member' and card.count.txt:find('1 MS  /  1 OS'))
  offer.s='awarded';offer.w='Beta';offer.gp=19
  U.RefreshLootView(card,offer)
- assert(not card.offspec:IsShown() and card.rows[2].winnerBadge:IsShown() and card.status.txt:find('19 GP %(OS%)'))
+ assert(not card.offspec:IsShown() and card.rows[2].winnerBadge:IsShown() and card.cost.txt=='19 GP' and card.bidType.txt=='Offspec')
  assert(A.ToolsUI.panels.audit and A.ToolsUI.panels.invite and U.lootSlider)
  print('PASS: original shell, 9 pages including Tools; earned attendance EP visible, no summary')
 end

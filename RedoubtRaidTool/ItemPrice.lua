@@ -3,32 +3,40 @@ local T={};A.ItemPrice=T
 local C,R=A.Compat,A.Rules
 local seen=setmetatable({},{__mode='k'})
 local custom=setmetatable({},{__mode='k'})
+local function playerClass()
+    local name,token,id=UnitClass('player')
+    return C.ClassToken(token,name,id)
+end
+-- The viewer's two prices stay fixed even after an award to another class.
+-- Never use the winner's GP or today's rules as a personal quote.
+function T.SessionCosts(offer,class)
+    if class==nil then class=playerClass() end
+    if not offer or not C.ValidClass(class) then return end
+    local s=A.Group.SessionForOffer(offer)
+    if s and s.prices then
+        local q=s.prices.ALL or s.prices[class]
+        if q then return q.cost,s.osFactor~=nil and R.BidQuote(q,s.osFactor).cost or nil end
+        return
+    end
+    return R.AnnouncedCosts(offer.i,class,offer.price)
+end
 local function preview(link,offer)
-    local _,token=UnitClass('player')
-    local class=C.Text(token)
-    if not class or not C.ValidClass(class) then return end
-    local d=A.Data()
-    local quote,factor
+    local class=playerClass()
+    if not class then return end
+    local ms,os
     if offer then
-        local s=offer.sid and (d.lootSessions or {})[offer.sid]
         if offer.gp~=nil then return 'Redoubt: '..offer.gp..' GP' end
-        if not s or not s.prices or s.item~=C.Item(link) then
-            -- The group announcement can precede the persistent session.
-            local info=C.GPItem(link)
-            if info then R.Quote(d,info,class) end -- reject incompatible tier tokens
-            return offer.price and ('Redoubt: '..offer.price)
-        end
-        quote=s.prices.ALL or s.prices[class];factor=s.osFactor
+        if not offer.i then offer={sid=offer.sid,i=C.Item(link),price=offer.price} end
+        ms,os=T.SessionCosts(offer,class)
     else
         local info=C.GPItem(link)
         if not info then return end
-        quote=R.Quote(d,info,class)
+        local d=A.Data()
+        local quote=R.Quote(d,info,class)
         if quote.rule=='unpriced' then return end
-        factor=R.OSFactor(R.Get(d))
+        ms,os=quote.cost,R.BidQuote(quote,R.OSFactor(R.Get(d))).cost
     end
-    if not quote then return end
-    if factor==nil then return 'Redoubt: MS '..quote.cost..' GP' end
-    return 'Redoubt: MS '..quote.cost..' GP / OS '..R.BidQuote(quote,factor).cost..' GP'
+    if ms then return 'Redoubt: MS '..ms..' GP'..(os and ' / OS '..os..' GP' or '') end
 end
 local function append(tip,line)
     if not line then return end

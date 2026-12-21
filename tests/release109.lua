@@ -5,26 +5,56 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
      [250335]=10,[13445]=10,[3826]=10,[250068]=14,[12404]=10,[21151]=10,[247755]=10}
  local function count(id)return bags[id] or 0 end
  local sp=D.classes[9][4]
- local p=D.Supplies(sp,'Molten Core',false,count)
- assert(p.total==13 and p.ready==9 and #p.needs==4 and #p.shopping==3 and p.after==13)
- for _,x in ipairs(p.shopping) do
-    local id=x.item.itemID;assert(({[13510]=1,[13452]=3,[9088]=10})[id]==x.count)
-    bags[id]=count(id)+x.count
+ local reads=0
+ local p=D.Supplies(sp,'Molten Core',false,function(id)
+    if id==13452 then reads=reads+1 end
+    return count(id)
+ end)
+ assert(p.total==13 and #p.rows==13 and p.ready==9 and p.partial==3 and p.missing==1)
+ local deficits={['flask:']=1,['elixir:AGI']=3,['elixir:Crit']=3,['special:Arthas']=10}
+ for _,r in ipairs(p.rows) do
+    assert(r.need==deficits[r.key],r.key)
+    deficits[r.key]=nil
  end
+ -- One stack of Mongoose counts toward both Agility and Crit.
+ assert(not next(deficits) and reads==1)
+ local incomplete=D.Supplies(sp,'Molten Core',false,function(id)
+    if id~=13452 then return count(id) end
+ end)
+ assert(incomplete.unknown==2 and incomplete.partial==1)
+ for _,r in ipairs(incomplete.rows) do
+    if r.key=='elixir:AGI' or r.key=='elixir:Crit' then
+        assert(r.status=='unknown' and r.have==6 and not r.need)
+    end
+ end
+ bags[13510],bags[13452],bags[9088]=2,4,10
  assert(D.Supplies(sp,'Molten Core',false,count).ready==13)
  local specs=0
  for _,cls in ipairs(D.classes) do for i=2,#cls do
     specs=specs+1
     for _,zone in ipairs({'Molten Core','Hyjal Summit'}) do
-        local unknown=D.Supplies(cls[i],zone,false,function()end)
-        assert(unknown.total==unknown.unknown and #unknown.shopping==0)
+        local unknown=D.Supplies(cls[i],zone,true,function()end)
+        assert(unknown.total>0 and unknown.total==unknown.unknown)
+        for _,r in ipairs(unknown.rows) do assert(not r.need) end
         bags={}
         local plan=D.Supplies(cls[i],zone,true,count)
-        for _,buy in ipairs(plan.shopping) do bags[buy.item.itemID]=buy.count end
-        assert(D.Supplies(cls[i],zone,true,count).ready==plan.total,cls[1]..' '..cls[i][1])
+        assert(plan.missing==plan.total and plan.total==unknown.total)
+        for _,r in ipairs(plan.rows) do
+            local id=r.items[1].item.itemID
+            if id then
+                assert(r.status=='missing' and r.have==0 and r.need==r.target)
+                bags[id]=r.target
+            else
+                assert(r.status=='na' and not r.need)
+            end
+        end
+        local full=D.Supplies(cls[i],zone,true,count)
+        assert(full.ready==plan.total and #full.rows==#plan.rows,cls[1]..' '..cls[i][1])
+        for _,r in ipairs(full.rows) do assert(not r.need) end
     end
  end end
- print('PASS: shopping plan 9/13 -> 13/13, unknown stock and empty bags, specs',specs)
+ assert(#D.classes==9 and specs==28)
+ print('PASS: supplies 9/13 -> 13/13, shared effects, unknown and empty bags, 28 specs in two raids')
  local warning
  a.UI={MainWarning=function(names)warning=names end,Refresh=function()end}
  local notes={}

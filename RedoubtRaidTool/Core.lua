@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.10'
+A.version='1.0.11'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -335,7 +335,14 @@ frame:SetScript('OnEvent',function(_,event,name,success)
             end
         end
         if success~=false and A.UI and A.UI.frame and A.UI.frame:IsShown() then
-            if A.UI.view=='Loot' then A.UI.RefreshLoot() elseif A.UI.view=='Raid' and A.UI.dropShown then A.UI.RefreshDrop() end
+            if A.UI.view=='Loot' then A.UI.RefreshLoot()
+            elseif A.UI.view=='Raid' and A.UI.dropShown then A.UI.RefreshDrop()
+            elseif A.UI.view=='Raid' and A.UI.lootTabShown then
+                local card=A.UI.lootTabPanel.card
+                if card.offer and card.offer.i=='item:'..tostring(name) and card.requestedItem then
+                    card.tipKey=nil;A.UI.RefreshLootTab()
+                end
+            end
         end
     elseif A.db then
         if event=='PLAYER_ENTERING_WORLD' then A.HistorySync.World(name,success) end

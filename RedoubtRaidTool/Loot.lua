@@ -592,7 +592,7 @@ function L.Claim(id)
         local prices=A.Rules.OfferPrices(d,info)
         local factor=A.Rules.OSFactor(A.Rules.Get(d))
         assert(A.Rules.PriceText(prices,factor)==live.price,'Announced price differs; check your GP settings.')
-        s={id=id,transient=true,owner=live.owner,raid=rid,item=live.i,link=live.i,guid=live.guid,prices=prices,osFactor=factor,
+        s={id=id,transient=true,owner=live.owner,raid=rid,item=live.i,link=live.ref or live.i,guid=live.guid,prices=prices,osFactor=factor,
             startedAt=live.e-live.duration,endsAt=live.e,status=live.s=='bidding' and 'bidding' or 'review',bids={},
             dropKey=live.dk,dropUnit=live.du,osBids=A.Model.Copy(live.os)}
         if s.status=='review' then

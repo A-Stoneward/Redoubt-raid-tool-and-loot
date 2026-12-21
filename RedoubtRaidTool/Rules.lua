@@ -275,3 +275,20 @@ function R.PriceText(quotes,factor)
     if #order==1 then return price(order[1]) end
     return table.concat(parts,'; ')
 end
+-- Group-only clients receive PriceText before (or without) the guild receipt.
+-- Decode only announced amounts for display. A single price on T1 is still
+-- restricted to that token's classes, even while the item cache is cold.
+function R.AnnouncedCosts(item,class,text)
+    if type(text)~='string' or (tierClasses[item] and not tierClasses[item][class]) then return end
+    for part in text:gmatch('[^;]+') do
+        local names,amount=part:match('^%s*([%a/]+): (.+)$')
+        if not names or (names=='Others' and class~='HUNTER')
+            or ('/'..names:upper()..'/'):find('/'..class..'/',1,true) then
+            amount=amount or part
+            local ms,os=amount:match('^(%d+) GP MS / (%d+) GP OS$')
+            ms,os=tonumber(ms or amount:match('^(%d+) GP$')),tonumber(os)
+            if ms and ms<=100000000 and (not os or os<=ms) then return ms,os end
+            return
+        end
+    end
+end
