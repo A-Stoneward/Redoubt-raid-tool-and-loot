@@ -253,8 +253,9 @@ function L.DisposeDrop(row,outcome)
     notify(s)
     return s
 end
-local function storedCharacter(d,member)
-    local chars={};for name in pairs(d.characters)do chars[#chars+1]={name=name} end
+local function storedCharacter(d,member,index)
+    local chars=index and index.chars[C.RosterNameKey(member.name)] or {}
+    if not index then for name in pairs(d.characters)do chars[#chars+1]={name=name} end end
     local row,err=C.MatchMember(member.name,chars)
     return row and row.name,err
 end
@@ -269,16 +270,17 @@ local function matchOffline(name,rows,guid)
     if exact and not exact.guid and exact.online==false and C.FullNameKey(exact.name)==C.FullNameKey(name) then return exact end
     return nil,why
 end
-function L.Candidate(d,name,raidRoster,guildRoster,guid)
+function L.Candidate(d,name,raidRoster,guildRoster,guid,index)
     local roster,err=matchOffline(name,raidRoster or L.Roster(),guid)
     if not roster then return nil,err end
     if roster.otherGuild then return nil,'PUG: not a guild member' end
     local members=guildRoster or guildRosterData()
+    if index then members=index.members[C.RosterNameKey(roster.name)] or {} end
     local member,reason=C.MatchMember(roster.name,members)
     if roster.guid and (not member or member.guid) then member,reason=C.MatchMember(roster.name,members,roster.guid) end
     if not member then return nil,reason or 'Guild roster unavailable' end
-    local character,why=storedCharacter(d,member)
-    if not character and why~='Ambiguous identity' then character,why=storedCharacter(d,roster) end
+    local character,why=storedCharacter(d,member,index)
+    if not character and why~='Ambiguous identity' then character,why=storedCharacter(d,roster,index) end
     if not character then return nil,why=='Ambiguous identity' and why or 'Main is missing; check the Officer Note or wait for Main sync' end
     local role=A.Model.GuildRole(member.rank);if role=='unknown' then return nil,'Unknown guild rank: '..tostring(member.rank) end
     local main=d.characters[character];local p=d.players[main]
@@ -384,32 +386,76 @@ function L.BidRows(s,ranked)
     local rows={};for _,r in ipairs(ranked or L.Ranked(s)) do rows[#rows+1]={r.character,r.main,r.pr,r.role,r.rank} end
     return rows
 end
+-- Never serialize this lookup index. Local chat is a preview; Finish and
+-- Confirm independently resolve eligibility against fresh server rosters.
+local function addRow(map,row)
+    local k=C.RosterNameKey(row.name);if not k then return end
+    local bucket=map[k] or {};map[k]=bucket;bucket[#bucket+1]=row
+end
+local function reflect(o,s,rows)
+    o.r=rows;o.os=A.Model.Copy(s.osBids);o.waiting=L.WaitingNames(s)
+end
+function L.BeginBids(o,owned)
+    local d=A.Data();local v=L.preview
+    if not v or v.id~=o.id or v.scope~=o.scope or v.db~=d then
+        local guild=C.SharedGuildMembers()
+        v={db=d,id=o.id,scope=o.scope,roster=L.Roster(),guild=guild,chars={},members={},candidates={},localBids={bids={}}}
+        for _,r in ipairs(guild) do addRow(v.members,r) end
+        for n in pairs(d.characters) do addRow(v.chars,{name=n}) end
+        for _,row in ipairs(v.roster) do
+            local c=L.Candidate(d,row.name,{row},guild,row.guid,v)
+            if c then v.candidates[row.name]=c end
+        end
+        L.preview=v
+    end
+    local s=owned or v.localBids
+    if s.bidSnapshot then reflect(o,s,s.bidSnapshot) end
+    return v
+end
 function L.Bid(message,sender,guid)
     message=C.Text(message);sender=C.Text(sender);if not message or not sender or not A.db then return end
     message=message:match('^%s*(.-)%s*$'):lower()
     local os=message=='os'
     if not os and message~='+' and message~='-' and message~='−' then return end
-    local d=A.Data();local s=L.Active(d);if not s or now()>=s.endsAt then return end
-    if os and s.osFactor==nil then return end
-    local offered=A.Group and A.Group.ActiveOffer();if offered and not same(offered.owner,C.Actor()) then return end
-    if not A.Access.CanEdit(d) or not L.IsML() or d.activeRaid~=s.raid then return end
-    L.SyncRoster(d)
     if #sender>200 or sender:find('[%c|]') then return end
+    local d=A.Data();local owned=L.Active(d)
+    local g=A.Group;local offered=g and g.ActiveOffer()
+    if owned then
+        if now()>=owned.endsAt or d.activeRaid~=owned.raid or not L.IsML() or not A.Access.CanEdit(d) then return end
+        if offered and (offered.sid~=owned.id or not same(offered.owner,C.Actor())) then return end
+        if not offered then offered={id=owned.id,scope=owned.raid} end
+        if os and owned.osFactor==nil then return end
+    elseif not offered or same(offered.owner,C.Actor()) or (os and not g.SupportsOS(offered)) then return end
+    local v=L.BeginBids(offered,owned)
+    local s=owned or v.localBids
     guid=C.Text(guid)
-    local roster=L.Roster();local row=C.MatchMember(sender,roster,guid) or (not guid and C.ChatMember(sender,roster))
+    local row=C.MatchMember(sender,v.roster,guid) or (not guid and C.ChatMember(sender,v.roster))
+    if not row then
+        v.roster=L.Roster()
+        row=C.MatchMember(sender,v.roster,guid) or (not guid and C.ChatMember(sender,v.roster))
+    end
     if row and row.otherGuild then return end
     local who=row and row.name or sender
-    local c=row and L.Candidate(d,who,roster,nil,guid)
+    local c=row and v.candidates[who]
+    -- ML rechecks the one resolved account against current local data. The
+    -- guild lookup is a small per-character bucket, not a new roster scan.
+    if row and (owned or not c or (guid and c.guid and c.guid~=guid)) then
+        c=L.Candidate(d,who,{row},v.guild,guid,v);v.candidates[who]=c
+    end
     forget(s,sender,c and c.main,guid)
     if who~=sender then forget(s,who,c and c.main,guid) end
+    local rows={}
+    for _,r in ipairs(s.bidSnapshot or {}) do if s.bids[r[1]] then rows[#rows+1]=r end end
     if message=='+' or os then
-        if priced(s,c) then s.bids[c.character]=true;markOS(s,c.character,os)
-        elseif c and C.ValidClass(c.class) then A.Print('No GP price for '..C.CharacterLabel(who).."'s class.")
+        if priced(s,c) then
+            s.bids[c.character]=true;markOS(s,c.character,os)
+            rows[#rows+1]={c.character,c.main,c.pr,c.role,c.rank}
+        elseif c and C.ValidClass(c.class) then
+            if owned then A.Print('No GP price for '..C.CharacterLabel(who).."'s class.") end
         else remember(s,who,guid,os) end
     end
-    L.ResolveBids(s)
-    s.bidSnapshot=L.BidRows(s)
-    if A.Group then A.Group.Publish(s) end
+    s.bidSnapshot=sortBids(rows,s.osBids)
+    reflect(offered,s,s.bidSnapshot)
     if A.UI and A.UI.lootTabShown then A.UI.RefreshLootTab() end
 end
 -- Check actual eligibility, not just row position: a player may have left
@@ -782,11 +828,17 @@ function L.Tick()
                 and next(offer.waitingBids or {}) and same(offer.owner,C.Actor()) and A.Access.CanEdit(d) then
                 if not refreshed then L.SyncRoster(d);refreshed=true end
                 if L.ResolveBids(offer) then
-                    if offer.status=='bidding' then offer.bidSnapshot=L.BidRows(offer)
+                    if offer.status=='bidding' then
+                        offer.bidSnapshot=L.BidRows(offer)
+                        local o=A.Group and A.Group.ActiveOffer()
+                        if o and o.sid==offer.id then reflect(o,offer,offer.bidSnapshot) end
+                        if A.UI and A.UI.lootTabShown then A.UI.RefreshLootTab() end
                     elseif not next(offer.waitingBids or {}) and offer.status=='review' then
                         local ranked=L.Ranked(offer);if ranked[1] then L.Assign(offer,ranked[1].character) end
                     end
-                    if A.Group then A.Group.Publish(offer,true) end;notify(offer)
+                    if offer.status~='bidding' then
+                        if A.Group then A.Group.Publish(offer,true) end;notify(offer)
+                    end
                 end
             end
         end

@@ -74,6 +74,7 @@ local function finish(r,result)
         D.End(r,nil,result~='discovery timed out',result=='discovery timed out' and D.Error('discover') or 'no compatible replies')
     end
     r.finalResult=result;H.last=summary
+    if r.mode=='login' and A.Perf.login then A.Perf.login.finished=true end
     if r.mode=='full' and (r.debug or result=='discovery timed out' or #names>(r.completed or 0)) then D.Snapshot(r,'Last full sync ('..result..')') end
     H.Record(('%s %d ms; first reply %s ms; last apply %s ms; RX/TX %d/%d transactions; %d bytes / %d packets; pending %d; peak step %.2f ms'):format(summary,ms(clock()-r.start),r.first and ms(r.first-r.start) or '-',r.applied and ms(r.applied-r.start) or '-',A.SyncTrace.Received(r),r.tx,r.bytes,r.parts,gaps(A.Sync),r.peak))
     if r.mode=='login' then for p in pairs(r.selected) do H.io.packet({t='hd',run=r.id},p,2) end end
@@ -109,7 +110,9 @@ local function okid(id)return type(id)=='string' and #id<=40 and id:match('^[%d%
 local function heard(r,peer,rank)
     if r.mode=='login' and (r.chosen or r.broadcastAt and clock()>r.broadcastAt+10) then return end
     if r.peers[peer]==nil then r.usefulAt=clock() end
-    D.First(r,peer);r.first=r.first or clock();r.peers[peer]=rank and true or false
+    D.First(r,peer);r.first=r.first or clock();
+    if r.mode=='login' and A.Perf.login then A.Perf.login.reply=r.first-(r.broadcastAt or r.start) end
+    r.peers[peer]=rank and true or false
     local k=C.RosterNameKey(peer);if k then r.answered=r.answered or {};r.answered[k]=true end
     if r.mode=='full' and A.Versions.Allows(peer) and not r.selected[peer] then
         A.FullHistory.Enqueue(r,peer);D.FetchPrevious(peer)

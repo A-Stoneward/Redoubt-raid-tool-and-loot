@@ -1178,7 +1178,7 @@ end
 -- @return the extra bits of LZ77 distance deflate codes.
 -- @return the count of each LZ77 distance deflate code.
 local function GetBlockLZ77Result(level, string_table, hash_tables, block_start,
-		block_end, offset, dictionary)
+		block_end, offset, dictionary, step)
 	local config = _compression_level_configs[level]
 	local config_use_lazy
 		, config_good_prev_length
@@ -1249,7 +1249,9 @@ local function GetBlockLZ77Result(level, string_table, hash_tables, block_start,
 	-- not lazy evaluation, which is easier to understand.
 	-- I put them together, so it is a bit harder to understand.
 	-- because I think this is easier for me to maintain it.
+	local checkpoint = index
 	while (index <= index_end) do
+		if step and index>=checkpoint then step();checkpoint=index+256 end
 		local string_table_index = index - offset
 		local offset_minus_three = offset - 3
 		prev_len = cur_len
@@ -1521,7 +1523,7 @@ local function CompressDynamicHuffmanBlock(WriteBits, is_last_block
 		, rle_codes_huffman_bitlens, rle_codes_huffman_codes
 		, rle_deflate_codes, rle_extra_bits
 		, lcodes_huffman_bitlens, lcodes_huffman_codes
-		, dcodes_huffman_bitlens, dcodes_huffman_codes)
+		, dcodes_huffman_bitlens, dcodes_huffman_codes, step)
 
 	WriteBits(is_last_block and 1 or 0, 1) -- Last block identifier
 	WriteBits(2, 2) -- Dynamic Huffman block identifier
@@ -1553,6 +1555,7 @@ local function CompressDynamicHuffmanBlock(WriteBits, is_last_block
 	local dist_code_with_extra_count = 0
 
 	for i=1, #lcodes do
+		if step and i%256==0 then step() end
 		local deflate_codee = lcodes[i]
 		local huffman_code = lcodes_huffman_codes[deflate_codee]
 		local huffman_bitlen = lcodes_huffman_bitlens[deflate_codee]
@@ -1620,13 +1623,14 @@ end
 -- @param lcodes literal/LZ77_length deflate codes
 -- @param decodes LZ77 distance deflate codes
 local function CompressFixedHuffmanBlock(WriteBits, is_last_block,
-		lcodes, lextra_bits, dcodes, dextra_bits)
+		lcodes, lextra_bits, dcodes, dextra_bits, step)
 	WriteBits(is_last_block and 1 or 0, 1) -- Last block identifier
 	WriteBits(1, 2) -- Fixed Huffman block identifier
 	local length_code_count = 0
 	local length_code_with_extra_count = 0
 	local dist_code_with_extra_count = 0
 	for i=1, #lcodes do
+		if step and i%256==0 then step() end
 		local deflate_code = lcodes[i]
 		local huffman_code = _fix_block_literal_huffman_code[deflate_code]
 		local huffman_bitlen = _fix_block_literal_huffman_bitlen[deflate_code]
@@ -1708,7 +1712,7 @@ end
 -- This function determines whether to use store/fixed/dynamic blocks by
 -- calculating the block size of each block type and chooses the smallest one.
 local function Deflate(configs, WriteBits, WriteString, FlushWriter, str
-	, dictionary)
+	, dictionary, step)
 	local string_table = {}
 	local hash_tables = {}
 	local is_last_block = nil
@@ -1801,7 +1805,7 @@ local function Deflate(configs, WriteBits, WriteString, FlushWriter, str
 			else
 				lcodes, lextra_bits, lcodes_counts, dcodes, dextra_bits
 				, dcodes_counts = GetBlockLZ77Result(level, string_table
-				, hash_tables, block_start, block_end, offset, dictionary
+				, hash_tables, block_start, block_end, offset, dictionary, step
 				)
 			end
 
@@ -1810,6 +1814,7 @@ local function Deflate(configs, WriteBits, WriteString, FlushWriter, str
 				, rle_extra_bits, lcodes_huffman_bitlens, lcodes_huffman_codes
 				, dcodes_huffman_bitlens, dcodes_huffman_codes =
 				GetBlockDynamicHuffmanHeader(lcodes_counts, dcodes_counts)
+			if step then step() end
 			dynamic_block_bitlen = GetDynamicHuffmanBlockSize(
 					lcodes, dcodes, HCLEN, rle_codes_huffman_bitlens
 					, rle_deflate_codes, lcodes_huffman_bitlens
@@ -1835,7 +1840,7 @@ local function Deflate(configs, WriteBits, WriteString, FlushWriter, str
 		elseif strategy ~= "dynamic" and (
 			strategy == "fixed" or fixed_block_bitlen == min_bitlen) then
 			CompressFixedHuffmanBlock(WriteBits, is_last_block,
-					lcodes, lextra_bits, dcodes, dextra_bits)
+					lcodes, lextra_bits, dcodes, dextra_bits, step)
 			total_bitlen = total_bitlen + fixed_block_bitlen
 		elseif strategy == "dynamic" or dynamic_block_bitlen == min_bitlen then
 			CompressDynamicHuffmanBlock(WriteBits, is_last_block, lcodes
@@ -1843,7 +1848,7 @@ local function Deflate(configs, WriteBits, WriteString, FlushWriter, str
 				, rle_codes_huffman_bitlens, rle_codes_huffman_codes
 				, rle_deflate_codes, rle_extra_bits
 				, lcodes_huffman_bitlens, lcodes_huffman_codes
-				, dcodes_huffman_bitlens, dcodes_huffman_codes)
+				, dcodes_huffman_bitlens, dcodes_huffman_codes, step)
 			total_bitlen = total_bitlen + dynamic_block_bitlen
 		end
 
@@ -1912,9 +1917,9 @@ end
 
 -- @see LibDeflate:CompressDeflate(str, configs)
 -- @see LibDeflate:CompressDeflateWithDict(str, dictionary, configs)
-local function CompressDeflateInternal(str, dictionary, configs)
+local function CompressDeflateInternal(str, dictionary, configs, step)
 	local WriteBits, WriteString, FlushWriter = CreateWriter()
-	Deflate(configs, WriteBits, WriteString, FlushWriter, str, dictionary)
+	Deflate(configs, WriteBits, WriteString, FlushWriter, str, dictionary, step)
 	local total_bitlen, result = FlushWriter(_FLUSH_MODE_OUTPUT)
 	local padding_bitlen = (8-total_bitlen%8)%8
 	return result, padding_bitlen
@@ -1991,13 +1996,13 @@ end
 -- to the compressed data.
 -- @see compression_configs
 -- @see LibDeflate:DecompressDeflate
-function LibDeflate:CompressDeflate(str, configs)
+function LibDeflate:CompressDeflate(str, configs, step)
 	local arg_valid, arg_err = IsValidArguments(str, false, nil, true, configs)
 	if not arg_valid then
 		error(("Usage: LibDeflate:CompressDeflate(str, configs): "
 			..arg_err), 2)
 	end
-	return CompressDeflateInternal(str, nil, configs)
+	return CompressDeflateInternal(str, nil, configs, step)
 end
 
 --- Compress using the raw deflate format with a preset dictionary.

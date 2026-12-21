@@ -15,7 +15,7 @@ local function set(p,id,status)
     p.status[id]=status
     p.bad[id]=status=='-' or nil
 end
-function P.Attach(g,force)
+function P.Attach(g,force,step)
     local c=g.historyFingerprint
     if type(c)~='table' or c.format~=2 or c.scope~=g.scope or c.season~=g.season
         or type(c.verified)~='table' or type(c.blocks)~='table' then
@@ -24,6 +24,7 @@ function P.Attach(g,force)
     local p={g=g,cache=c,status={},bad={},members={},lists={},dirty={},unknown={},n=0}
     P.p=p
     for id,e in pairs(g.entries) do
+        if step then step() end
         if not X.ValidHex(id,64) then p.invalidKey=true
         else
             local k=id:sub(1,2);p.n=p.n+1
@@ -77,9 +78,9 @@ local function task(p)
         end
     end
 end
-function P.Work()
+function P.Work(stop)
     local p=P.p;if not p or p.root or p.invalidKey then return end
-    local deadline=A.HistorySync.CPU()+1.5
+    local deadline=stop or A.HistorySync.CPU()+1.5
     for i=1,32 do
         if not p.job then local fn,id,e=task(p);p.job={co=coroutine.create(fn),id=id,e=e} end
         local j=p.job
@@ -107,7 +108,7 @@ function P.Audit()
     local p=P.p;if p.audit then return end
     -- Do not lose the old verified receipt for unrelated rows in a normal sync.
     -- An explicit audit intentionally discards it and checks actual stored bodies.
-    p.g.startup=nil;p.g.historyFingerprint=nil;P.Attach(p.g,true);P.p.audit=true
+    p.g.startup=nil;p.g.historyFingerprint=nil;p.g.sectionCache=nil;p.g.mainDigests=nil;A.HistorySections.Reset();A.MainDirectory.Changed();P.Attach(p.g,true);P.p.audit=true
     A.FullHistory.epoch=A.FullHistory.epoch+1
     A.Print('Checking local history in the background.')
 end

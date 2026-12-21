@@ -207,7 +207,7 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
-if arg[1]=='release106' or arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
+if arg[1]=='release107' or arg[1]=='release106' or arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
  assert(loadfile('tests/'..arg[1]..'.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link,ranks)
  return
 end
@@ -419,6 +419,18 @@ if arg[1]=='archives' or arg[1]=='login85' or arg[1]=='diverged' or arg[1]=='bot
  for id,e in pairs(a.Sync.store.entries)do assert(fresh.Journal.Equal(e,fresh.Sync.store.entries[id])) end
  assert(fresh.Data().lootSessions[sid].deliveredAt);assert(fresh.Data().players[main[2]].gp==60+gp+(both and 3 or 0) and d.players[main[2]].gp==60+gp+(arg[1]=='both' and 3 or 0))
  assert(arg[1]~='archloss' or archiveLost,'did not drop an archive fragment')
+ if arg[1]=='archives' then
+    local saved=a.Model.Copy(a.db)
+    local reloaded=make(1,nil,saved);local U=reloaded.HistorySections
+    while U.Pending() do reloaded.Sync.Work() end
+    assert(U.compressed==0 and U.hits>0)
+    local key='r'..('%.0f'):format(rid);local sec=assert(U.groups[key])
+    assert(sec.archive and U.Select(key,sec,sec.list,function()end)==sec.archive)
+    assert(U.compressed==0,'second transfer must reuse the archive')
+    sec.archive[1].b85='corrupt'
+    assert(U.Select(key,sec,sec.list,function()end) and U.compressed==1)
+    print('PASS: archive reused after reload; damaged local bytes rebuilt on request')
+ end
  if arg[1]=='repair85' then assert(not fresh.Sync.store.damaged);print('PASS: repaired local content from original verified peer copy')
  else assert(kinds.sections85 and kinds.getSec85 and kinds.end85) end;print('PASS: verified section exchange, preserved IDs, award, GP and delivered state',kinds.getSec85)
 end

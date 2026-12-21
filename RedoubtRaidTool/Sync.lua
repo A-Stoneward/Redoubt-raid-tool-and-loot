@@ -16,7 +16,7 @@ local function guild()
 end
 local function member(name)
     if not name or name=='' then return end
-    if not S.members or now()-(S.rosterAt or 0)>5 then S.members=C.GuildMembers();A.Versions.Roster(S.members);S.rosterAt=now();S.memberNames={} end
+    if not S.members or now()-(S.rosterAt or 0)>5 then S.members=C.SharedGuildMembers();A.Versions.Roster(S.members);S.rosterAt=now();S.memberNames={} end
     if not name then return end
     local row=S.memberNames[name]
     if not row then row=C.ChatMember(name,S.members);if row then S.memberNames[name]=row end end
@@ -36,6 +36,7 @@ function S.GuildPeer(name)
 end
 -- Only freshly observed server rows enter the permission/peer cache.
 function S.UseRoster(rows)
+    if S.members==rows and S.firstRoster then return end
     S.members=rows;S.memberNames={};S.rosterAt=now();A.Versions.Roster(rows)
     if S.bound and not S.firstRoster and C.ChatMember(C.Actor(),rows) then
         S.firstRoster=true;S.lastHello=nil
@@ -239,15 +240,17 @@ local function resetIndex(head,step)
     S.store.displayMains={};S.displayView=nil;N.Changed()
     S.notes={};S.noteRefs={};S.noteClock=0;S.notesByGUID=nil
     local proofs=S.store.noteProofs or {};S.store.noteProofs={}
-    for _,e in ipairs(notes) do indexNotes(e) end
+    for _,e in ipairs(notes) do if step then step() end;indexNotes(e) end
     -- Same trust boundary as saved verified journal entries. Keep only the
     -- still-referenced, previously verified directory proofs outside the journal.
     for id,e in pairs(proofs) do
+        if step then step() end
         if type(e)=='table' and type(e.body)=='table' and not S.store.entries[id] and e.id==id and e.body.v==5 and e.body.season==A.season and e.body.g==S.scope then
             indexNotes(e);if S.noteRefs[id] then S.store.noteProofs[id]=e end
         end
     end
     for k,r in pairs(S.store.directoryLinks or {}) do
+        if step then step() end
         if not (S.store.damaged or {})[r.entry.id] then applyLink(k,r) end
     end
     S.digest=nil;S.historyOrder=nil
@@ -391,6 +394,7 @@ local function bind(step)
             S.loadingStore=S.store;S.loadingAt=now();S.loadingCPU=H.CPU()
             S.projections={};S.replayCount=0;S.incrementalCount=0
         end
+        S.loadPhase='precision'
         while not R.Ready(d) do coroutine.yield() end
         -- The old signature was outside the hashed body. Never rewrite body,
         -- ID, sequence, dependencies, author or balances during this migration.
@@ -400,17 +404,20 @@ local function bind(step)
             S.store.certs=nil;S.store.seals=nil;S.store.historyFingerprint=nil
             S.store.contentOnly=true
         end
+        S.loadPhase='receipts'
         for id,env in pairs(S.store.entries)do
+            step()
             if type(env)~='table' or type(env.body)~='table' or not X.ValidHex(env.body.pk,64)
                 or type(env.body.clock)~='number' or type(env.body.seq)~='number' or type(env.body.by)~='string' or type(env.body.deps)~='table' then
                 S.store.damaged=S.store.damaged or {};S.store.damaged[id]=true
             elseif not currentEntry(env) then return false end
         end
-        for id,env in pairs(S.store.entries) do if not (S.store.damaged and S.store.damaged[id]) and env.body.g~=scope then return false end end
+        for id,env in pairs(S.store.entries) do step();if not (S.store.damaged and S.store.damaged[id]) and env.body.g~=scope then return false end end
         S.store.scope=scope
         S.eventIndex=nil;S.held=nil
-        A.HistoryFingerprint.Attach(S.store)
+        A.HistoryFingerprint.Attach(S.store,nil,step)
         S.profileCache=type(S.store.startup)=='table' and S.store.startup.profileRules==1
+        S.loadPhase='local cache'
         local cacheJob=coroutine.create(function() return A.Startup.Restore(d,R.run,step) end)
         local restored,ref,head,patch
         repeat
@@ -418,6 +425,7 @@ local function bind(step)
             if coroutine.status(cacheJob)~='dead' then coroutine.yield() end
         until coroutine.status(cacheJob)=='dead'
         if not restored then ref,head=nil,nil end
+        S.loadPhase='writer index'
         local fast=resetIndex(head,step)
         if fast then
             -- A restored snapshot is private: keep live writes independent of it.
@@ -439,6 +447,7 @@ local function bind(step)
         if d.pendingSetup then for _,env in pairs(S.store.entries)do
             if type(env)=='table' and type(env.body)=='table' and type(env.body.op)=='table' and env.body.op.restore then d.pendingSetup=nil;break end
         end end
+        S.loadPhase='projection'
         if not fast and not S.store.damaged and next(S.store.entries) then
             local worker=coroutine.create(function() return projectAll(S.store.entries,nil,step,'startup') end)
             local ok,state,held
@@ -500,10 +509,14 @@ function S.Bind()
             return bind(function() if H.CPU()>=j.stop then coroutine.yield() end end)
         end)
     elseif coroutine.status(j.co)=='running' or coroutine.status(j.co)=='normal' then return false end
-    j.stop=H.CPU()+1.5
+    local from=H.CPU()
+    j.stop=S.frameStop or from+1.3
+    if j.stop<=from then return false end
     local ok,result=coroutine.resume(j.co)
+    A.Perf.Sample(S.loadPhase or 'bind',from)
     if coroutine.status(j.co)~='dead' then return false end
     S.loadingJob=nil
+    S.early=ok and result and j.early or nil
     if not ok then error(result,0) end
     return result
 end
@@ -803,7 +816,7 @@ function S.Flush()
             if next(meta) then emit(meta) end
             if boss or attendance or progress then emit({events=op.events}) else for _,e in ipairs(op.events) do emit({events={e}}) end end
         else emit(op) end
-        S.d.journalOrder=1;J.AcceptDelta(S.meta,edits,op);J.Advance(S.canonical,S.d,op,edits)
+        S.d.journalOrder=1;J.AcceptDelta(S.meta,edits,op);J.Advance(S.canonical,S.d,op,edits);A.Startup.Advance(S.canonical)
         if S.eventIndex then for id,v in pairs(edits.loot or {}) do
             if v.eventID then S.guidIndex[v.guid]=v.status~='undone' and id or nil end
         end end
@@ -894,7 +907,7 @@ local function stage(env,peer,verified)
     end
 end
 local function workOne(stop)
-    if not (S.verifyQueue and S.verifyQueue[1]) then A.FullHistory.Work();return end
+    if not (S.verifyQueue and S.verifyQueue[1]) then A.FullHistory.Work(stop);return end
     local q=S.verifyQueue;local task=q and q[1];if not task then return end
     local start=H.CPU();X.deadline=stop or start+1.3;X.steps=0
     local v=H.metrics[task.id];if v then v.started=v.started or now() end
@@ -919,8 +932,8 @@ local function workOne(stop)
     local cost=H.CPU()-start;H.FrameTime(cost,'verify + store',#q+1)
     if H.Enabled() then S.verifyPeak=math.max(S.verifyPeak or 0,cost);S.verifyCPU=(S.verifyCPU or 0)+cost end
 end
-function S.Work()
-    local stop=H.CPU()+(S.workBudget or 1.3)
+function S.Work(stop)
+    stop=stop or H.CPU()+(S.workBudget or 1.3)
     if S.projectJob and (S.projectJob.reason=='live' or not (S.verifyQueue and S.verifyQueue[1])) then S.StepProjection(stop);return end
     repeat
         workOne(stop)
@@ -994,7 +1007,7 @@ local function incremental(env,step)
             if not commit then return end
             step('publish delta')
             local bids=localBidsFor(S.d,view)
-            commit();keepLocalBids(S.d,bids)
+            commit();A.Startup.Advance(S.canonical);keepLocalBids(S.d,bids)
             S.incrementalCount=S.incrementalCount+1
             return true
         end
@@ -1074,7 +1087,7 @@ local function apply()
         end
         if next(S.staged) and (S.dirty or S.store.needsProjection) then S.applyAt=now()+.35 end
     end)
-    S.StepProjection(H.CPU()+(S.workBudget or 1.3))
+    if not S.frameStop or H.CPU()<S.frameStop then S.StepProjection(S.frameStop or H.CPU()+1.3) end
 end
 local function later(key,delay,fn)
     if not S.timers[key] then S.timers[key]={at=now()+delay,fn=fn} end
@@ -1194,9 +1207,17 @@ function S.Receive(prefix,message,ch,peer)
     -- The raid prefix carries only checkpoints, with its own send allowance.
     local raidPrefix=prefix==S.prefix..'R' and (ch=='RAID' or ch=='PARTY')
     if not raidPrefix and (prefix~=S.prefix or (ch~='GUILD' and ch~='WHISPER')) then return end
-    if not S.Bind() then return end
     message=C.Text(message);peer=C.Text(peer);if not message or #message>255 or not peer then return end
     if C.RosterNameKey(peer)==C.RosterNameKey(C.Actor()) then return end
+    -- Do not advance a whole login slice for each incoming message. Hold a
+    -- bounded burst for the active profile and run normal checks after bind.
+    if S.loadingJob then
+        local j=S.loadingJob
+        j.early=j.early or {}
+        if #j.early<256 then j.early[#j.early+1]={prefix,message,ch,peer} end
+        return
+    end
+    if not S.Bind() then return end
     local row=member(peer)
     if not row then
         S.diag.unknown=S.diag.unknown+1;S.diag.unmatched=peer
@@ -1474,7 +1495,7 @@ function S.Tick()
     end
     if not N.asked and not S.firstRoster and (not N.rosterRetry or now()>=N.rosterRetry) then
         N.rosterRetry=now()+2
-        local rows,complete=C.GuildMembers();if complete then S.UseRoster(rows) end
+        local rows,complete=C.SharedGuildMembers();if complete then S.UseRoster(rows) end
     end
     mark=lap(mark,'roster + fragment cleanup')
     N.Tick(S.firstRoster)
@@ -1684,6 +1705,7 @@ directoryIO.apply=function(k,r)
 end
 function S.Init()
     if S.frame then return end
+    if not A.Perf.login then A.Perf.BeginLogin() end
     S.nonce=tostring(C.Now())..'-'..tostring(math.random(1,99999999))
     local fn=C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix or RegisterAddonMessagePrefix
     if fn then
@@ -1698,7 +1720,7 @@ function S.Init()
         local ok,err
         local start=(H.Enabled() or A.SyncDebug.Enabled()) and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
         elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush();A.Startup.Save(S) end)
-        else S.members=nil;S.rankRetry=nil
+        else C.InvalidateRoster();S.members=nil;S.rankRetry=nil
             if event~='GUILD_ROSTER_UPDATE' then S.lastHello=nil;S.firstRoster=nil
             end -- Core coalesces roster events and supplies fresh rows via UseRoster.
             return
@@ -1706,40 +1728,52 @@ function S.Init()
         if start then H.FrameTime(H.CPU()-start,event) end
         if not ok then report(err)end
     end)
-    local elapsed=0;f:SetScript('OnUpdate',function(_,dt)
-        S.clock=S.clock+dt
+    local elapsed=0
+    local function task(name,fn,...)
+        local at=H.CPU()
+        local ok,err=pcall(A.Perf.Run,name,fn,...)
+        if not ok then report(err) end
+        A.Perf.Sample(name,at)
+        if H.run and H.run.debug then H.FrameTime(H.CPU()-at,name,#(S.verifyQueue or {})) end
+    end
+    f:SetScript('OnUpdate',function(_,dt)
+        S.clock=S.clock+dt;elapsed=elapsed+dt
+        local from=H.CPU()
+        local budget=H.run and H.run.mode=='full' and dt<.034 and not (InCombatLockdown and InCombatLockdown()) and 3 or 1.3
+        S.frameStop=from+budget
         if S.loadingJob then
             local ok,err=pcall(S.Bind)
             if not ok then report(err) end
-            return
-        end
-        local fp=A.HistoryFingerprint.p
-        if (A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey) or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending() then
-            S.workBudget=H.run and H.run.mode=='full' and dt<.034 and not (InCombatLockdown and InCombatLockdown()) and 3 or 1.3
-            local start=H.run and H.run.debug and H.CPU()
-            local phase=start and (S.verifyQueue[1] and 'verify queue' or S.projectJob and 'project history' or A.FullHistory.tasks[1] and 'history codec' or 'fingerprint / sections')
-            local ok,err=pcall(A.Perf.Run,'work',S.Work)
-            if start then H.FrameTime(H.CPU()-start,phase,#S.verifyQueue) end
-            if not ok then report(err) end end
-        if N.work and N.work[1] then
-            local start=H.run and H.run.debug and H.CPU()
-            A.Perf.Run('mains',N.Work)
-            if start then H.FrameTime(H.CPU()-start,'main directory work',#N.work) end
-        end
-        elapsed=elapsed+dt
-        if elapsed>=.08 then
-            elapsed=0
-            local start=(H.Enabled() or A.SyncDebug.Enabled()) and H.CPU();local ok,err=pcall(A.Perf.Run,'tick',S.Tick);if start then H.FrameTime(H.CPU()-start,'sync tick') end;if not ok then report(err) end
-            if H.run and H.run.mode=='full' then local good,why=pcall(H.Watchdog);if not good then report(why) end end
-        end
-        if S.outPending then local t=now()
-            if t>=(S.sendAfter or 0) and (not S.lastSend or t-S.lastSend>=.1-1e-8) then
-                local start=H.run and H.run.debug and H.CPU()
-                local ok,err=pcall(A.Perf.Run,'send',S.Pump,t)
-                if start then H.FrameTime(H.CPU()-start,'send packet',#S.queue) end
-                if not ok then report(err) end
+        else
+            if elapsed>=.08 then
+                elapsed=0;task('tick',S.Tick)
+                if H.run and H.run.mode=='full' then task('watchdog',H.Watchdog) end
             end
+            if S.early then
+                for i=1,4 do
+                    if H.CPU()>=S.frameStop then break end
+                    local msg=table.remove(S.early,1)
+                    if not msg then S.early=nil;break end
+                    task('login inbox',S.Receive,msg[1],msg[2],msg[3],msg[4])
+                    if not S.early then break end
+                end
+            end
+            if S.outPending and H.CPU()<S.frameStop then
+                local t=now()
+                if t>=(S.sendAfter or 0) and (not S.lastSend or t-S.lastSend>=.1-1e-8) then task('send',S.Pump,t) end
+            end
+            -- Alternate first turn so a long queue cannot starve the directory.
+            local main=N.work and N.work[1]
+            local fp=A.HistoryFingerprint.p
+            local work=not S.loadingJob and ((A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey)
+                or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending())
+            if main and work then S.mainFirst=not S.mainFirst end
+            if main and S.mainFirst and H.CPU()<S.frameStop then task('mains',N.Work,S.frameStop) end
+            if work and H.CPU()<S.frameStop then task('work',S.Work,S.frameStop) end
+            if main and not S.mainFirst and H.CPU()<S.frameStop then task('mains',N.Work,S.frameStop) end
         end
+        S.frameStop=nil
+        A.Perf.Frame(from,budget)
     end)
-    S.Bind()
+    local from=H.CPU();S.Bind();A.Perf.Frame(from,1.3)
 end

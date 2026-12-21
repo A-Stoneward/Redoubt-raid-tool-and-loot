@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.6'
+A.version='1.0.7'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -128,11 +128,11 @@ function A.RaidRoster()
 end
 function A.SyncRaid(requestGuild,observeNotes)
     if requestGuild then A.Compat.RequestGuildRoster() end
-    local guild,complete,observed,online=A.Compat.GuildMembers(requestGuild or observeNotes)
+    local guild,complete,observed,online=A.Compat.SharedGuildMembers(requestGuild or observeNotes)
     if complete and A.Sync then A.Sync.UseRoster(guild) end
     if observed and A.Sync then A.Sync.PublishNotes(A.Data(),observed,online)
     elseif complete and (requestGuild or observeNotes) and A.MainDirectory.observed then A.MainDirectory.Observe(A.Data(),nil) end
-    if complete then A.Data().guildSnapshot=A.Model.Copy(guild) end
+    if complete and not A.Journal.Equal(A.Data().guildSnapshot,guild) then A.Data().guildSnapshot=A.Model.Copy(guild) end
     A.guildComplete=complete
     A.currentGuildMembers=complete and guild or A.Data().guildSnapshot or guild
     local raidRoster=A.RaidRoster()
@@ -266,11 +266,11 @@ local function scheduleRoster(request)
     wantGuild=wantGuild or request
     if rosterQueued then return end
     rosterQueued=true
-    if C_Timer and C_Timer.After then C_Timer.After(.12,refreshRoster)
+    if C_Timer and C_Timer.After then C_Timer.After(.35,refreshRoster)
     else
         local elapsed=0
         frame:SetScript('OnUpdate',function(self,dt)
-            elapsed=elapsed+dt;if elapsed>=.12 then self:SetScript('OnUpdate',nil);refreshRoster() end
+            elapsed=elapsed+dt;if elapsed>=.35 then self:SetScript('OnUpdate',nil);refreshRoster() end
         end)
     end
 end
@@ -278,6 +278,8 @@ frame:RegisterEvent('ADDON_LOADED')
 frame:SetScript('OnEvent',function(_,event,name,success)
     if event=='ADDON_LOADED' then
         if name~=addon then return end
+        A.Perf.BeginLogin()
+        local initStart=A.HistorySync.CPU()
         SLASH_REDOUBTRAID1='/rr'; SLASH_REDOUBTRAID2='/redoubtraid'; SLASH_REDOUBTRAID3='/redoubt'; SlashCmdList.REDOUBTRAID=A.Command
         local ok,err=pcall(function()
             A.didReset=false
@@ -316,6 +318,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
         frame:RegisterEvent('GROUP_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_ENTERING_WORLD');pcall(frame.RegisterEvent,frame,'PARTY_LEADER_CHANGED')
         frame:RegisterEvent('GUILD_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_GUILD_UPDATE');frame:RegisterEvent('GET_ITEM_INFO_RECEIVED')
         frame:UnregisterEvent('ADDON_LOADED')
+        A.Perf.Sample('addon init',initStart)
         if A.didReset then A.Print('Nova prazdna databaze a historie pripravena. Reset se nebude opakovat.') end
         A.Print(A.version..' pripraven. /rr')
     elseif event=='PARTY_LEADER_CHANGED' and A.db then

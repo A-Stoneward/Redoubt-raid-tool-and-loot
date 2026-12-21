@@ -339,6 +339,20 @@ function C.GuildMembers(observe)
     if view or positive then return rows,complete,changes,online end
     return rows,complete
 end
+-- Short-lived read-through for UI/sync consumers. Permissions and final
+-- awards continue to call GuildMembers directly for a fresh server read.
+local shared
+function C.InvalidateRoster() shared=nil end
+function C.SharedGuildMembers(observe)
+    local t=GetTime and GetTime() or C.Now()
+    if shared and shared.db==A.db and t-shared.at<.75 and (not observe or shared.observe) then
+        if observe then return shared.rows,true,shared.notes,shared.online end
+        return shared.rows,true
+    end
+    local rows,complete,notes,online=C.GuildMembers(observe)
+    shared=complete and {db=A.db,at=t,rows=rows,observe=observe,notes=notes,online=online} or nil
+    return rows,complete,notes,online
+end
 function C.RaidRoster()
     if not IsInRaid or not IsInRaid() then return {} end
     local rows={};local own=guildOf('player')

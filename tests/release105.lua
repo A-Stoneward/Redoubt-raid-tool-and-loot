@@ -9,8 +9,11 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link,ranks
  for i,ep in ipairs({40,40,60,900}) do
     M.MainPoints(d,main[i],'ep',ep,'Prio',names[1],clock());S.Commit(d)
  end
+ wait('prio synced',function()return all(function(c)return c.Data().players[main[4]].ep==900 end)end)
+ for _,c in ipairs(chars) do c.Compat.InvalidateRoster() end
  local s=L.Start(link,0,1)
- for _,i in ipairs({4,1,3,2}) do L.Bid(i==4 and 'os' or '+',names[i]) end
+ wait('open',function()return all(function(c,i)return i>20 or c.Group.ActiveOffer() end)end)
+ for _,i in ipairs({4,1,3,2}) do for j=1,20 do chars[j].Loot.Bid(i==4 and 'os' or '+',names[i]) end end
  local function ordered(rows)
     for n,i in ipairs({3,2,1,4}) do if not rows[n] or rows[n][1]~=names[i] then return false end end
     return rows[2][4]=='alt' and rows[1][3]>rows[2][3] and rows[2][3]==rows[3][3]

@@ -219,10 +219,11 @@ end
 local function schedule(c,fn)
     F.tasks[#F.tasks+1]={c=c,co=coroutine.create(fn)}
 end
-function F.Work()
+function F.Work(stop)
+    stop=stop or H.CPU()+(A.Sync.workBudget or 1.3)
     local q=F.tasks
-    if not q or not q[1] then if P.p and not P.p.root and not P.p.invalidKey then P.Work() elseif A.HistorySections.Pending() then A.HistorySections.Work(H.CPU()+(A.Sync.workBudget or 1.3)) end;return end
-    F.deadline=H.CPU()+(A.Sync.workBudget or 1.3)
+    if not q or not q[1] then if P.p and not P.p.root and not P.p.invalidKey then P.Work(stop) elseif A.HistorySections.Pending() then A.HistorySections.Work(stop) end;return end
+    F.deadline=stop
     repeat
         local task=table.remove(q,1)
         if not closed(task.c) then
@@ -445,8 +446,29 @@ local function fill(c,tx)
     end
     split(rows,ids)
 end
+-- Compression is demand-driven and shares the normal cancellable transfer queue.
+local function prepareSections(c,groups)
+    local tx=c.tx;tx.preparing=true
+    schedule(c,function()
+        if c.tx~=tx then return end
+        local ready,rest={},{}
+        for _,group in ipairs(groups) do
+            local chunks=A.HistorySections.Select(group.key,group.sec,group.ids,slice)
+            if c.tx~=tx then return end
+            if chunks then
+                for _,p in ipairs(chunks) do
+                    c.batchSeq=(c.batchSeq or 0)+1
+                    ready[#ready+1]={packet={token=c.batchSeq,len=p.len,b85=p.b85},ids=p.ids,token=c.batchSeq}
+                end
+            else
+                for _,id in ipairs(group.ids) do rest[#rest+1]=id end
+            end
+        end
+        tx.ready=ready;tx.ids=rest;tx.archive=#ready>0 and #rest==0;tx.preparing=nil
+    end)
+end
 local function pump(c,t)
-    local tx=c.tx;if not tx then return end
+    local tx=c.tx;if not tx or tx.preparing then return end
     tx.ready=tx.ready or {}
     local active=0
     local function transmit(b)
@@ -579,14 +601,7 @@ local function onFast(c,o,k)
         for _,id in ipairs(o.have)do if not hex(id,64) then return true end;have[id]=true;if not sec.ids[id] then extra[#extra+1]=id end end
         for _,id in ipairs(sec.list)do if not have[id] then miss[#miss+1]=id end end
         startTx(c,nil,byWriter(miss),#miss)
-        local chunks=A.HistorySections.Select(sec,miss)
-        if chunks then
-            c.tx.archive=true;c.tx.ids={};c.tx.ready={}
-            for _,p in ipairs(chunks)do
-                c.batchSeq=(c.batchSeq or 0)+1
-                c.tx.ready[#c.tx.ready+1]={packet={token=c.batchSeq,len=p.len,b85=p.b85},ids=p.ids,token=c.batchSeq}
-            end
-        end
+        prepareSections(c,{{key=key,sec=sec,ids=c.tx.ids}})
         c.tx.secEnd={key=key,request=o.request,root=o.root,extra=extra};return true
     elseif k=='end85' and c.initiator and c.secWait then
         local q=c.secWait
@@ -1163,16 +1178,17 @@ local function tickPeer(r,c,t)
         send(c,'progressPlan',{pt=total},'progressPlan:'..total,2)
         local ids=byWriter(sorted(c.give));startTx(c,nil,ids,total)
         if c.section then
-            local ready,rest,seen={},{},{}
-            for _,id in ipairs(ids) do local key=A.HistorySections.Key(A.Sync.store.entries[id])
-                local sec=A.HistorySections.groups[key]
-                if sec and sec.archive and not c.section.index[key] and not seen[key] then
-                    seen[key]=true;for _,p in ipairs(sec.archive) do c.batchSeq=(c.batchSeq or 0)+1
-                        ready[#ready+1]={packet={token=c.batchSeq,len=p.len,b85=p.b85},ids=p.ids,token=c.batchSeq}
-                    end
-                elseif not seen[key] then rest[#rest+1]=id end
+            local groups,index={},{}
+            for _,id in ipairs(ids) do
+                local key=A.HistorySections.Key(A.Sync.store.entries[id])
+                local group=index[key]
+                if not group then
+                    group={key=key,sec=A.HistorySections.groups[key],ids={}}
+                    groups[#groups+1]=group;index[key]=group
+                end
+                group.ids[#group.ids+1]=id
             end
-            c.tx.ready=ready;c.tx.ids=rest
+            prepareSections(c,groups)
         end
         pump(c,t)
     elseif c.remote.root==v.root and rebuild(c) then

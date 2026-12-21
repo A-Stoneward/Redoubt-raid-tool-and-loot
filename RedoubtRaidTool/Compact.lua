@@ -228,7 +228,7 @@ function Q.Batch(rows,step)
     local raw=runs(rows,step);local kind=raw and 'm' or 'g'
     if not raw then raw=A.Wire.EncodeRecords(rows,step,true) end
     if #raw>24576 then return end
-    local enc=D:EncodeForPrint(D:CompressDeflate(raw,{level=4}))
+    local enc=D:EncodeForPrint(D:CompressDeflate(raw,{level=4},step))
     if #enc<=6144 then return kind..enc,#raw end
 end
 function Q.Unbatch(s,len,step)
@@ -279,7 +279,7 @@ function Q.Batch85(rows,step)
     local raw=runs(rows,step);local kind='m'
     if not raw then raw=columns(rows,step);kind='c' end
     if #raw>24576 then return end
-    local wire=D:EncodeForWoWAddonChannel(D:CompressDeflate(raw,{level=4}))
+    local wire=D:EncodeForWoWAddonChannel(D:CompressDeflate(raw,{level=4},step))
     if #wire<=6144 then return kind..wire,#raw end
 end
 function Q.Unbatch85(s,len,step,receipts)

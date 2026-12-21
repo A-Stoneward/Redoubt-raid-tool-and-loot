@@ -128,15 +128,31 @@ function P.Remember(g,e)
     if patch then g.exactNumbers=g.exactNumbers or {};g.exactNumbers[e.id]=patch
     elseif g.exactNumbers then g.exactNumbers[e.id]=nil end
 end
+local function slice()
+    if X.deadline and A.HistorySync.CPU()>=X.deadline then coroutine.yield() end
+end
+-- A pcall boundary cannot be yielded across in WoW Lua. Resume a private
+-- worker so a large saved numeric patch can be decoded across frames.
+local function recover(fn)
+    local co=coroutine.create(fn)
+    repeat
+        local ok,value=coroutine.resume(co)
+        if not ok or coroutine.status(co)=='dead' then return ok,value end
+        coroutine.yield()
+    until false
+end
 local function repair(r,id,e)
     assert(type(e)=='table' and e.id==id and X.ValidHex(id,64) and type(e.body)=='table')
     local b=e.body
     local patch=r.g.exactNumbers and r.g.exactNumbers[id]
     if patch and r.receipts and not r.retrying then
-        local ok,corrected=pcall(function()
-            local tag=type(patch)=='string' and B.Checksum(patch) or B.Encode(patch):match('CHECKSUM (%d+)')
+        local ok,corrected=recover(function()
+            local tag
+            if r.receiptFormat==1 then
+                tag=type(patch)=='string' and B.Checksum(patch,slice) or B.Encode(patch,slice):match('CHECKSUM (%d+)')
+            else tag=A.Startup.PrecisionTag(patch,slice) end
             assert(r.receipts[id]==tag and r.g.historyFingerprint.verified[id])
-            if type(patch)=='string' then return B.Decode(patch) end
+            if type(patch)=='string' then return B.DecodeSliced(patch,slice) end
             return restore(b,patch,true)
         end)
         if ok then
@@ -146,8 +162,8 @@ local function repair(r,id,e)
         r.g.startup=nil;r.receipts=nil;r.retrying=true
     end
     if patch then
-        local ok,c=pcall(function()
-            if type(patch)=='string' then return B.Decode(patch) end
+        local ok,c=recover(function()
+            if type(patch)=='string' then return B.DecodeSliced(patch,slice) end
             return restore(b,patch)
         end)
         if ok and c==b and not r.legacy and not r.retrying then return end
@@ -179,9 +195,9 @@ function P.Ready(d)
         local mark,fp=g.startup,g.historyFingerprint
         r.cached=0
         if not r.legacy and not (g.damaged or g.needsProjection or g.inbox or g.openReceipts or d.pendingSetup)
-            and type(mark)=='table' and mark.format==A.Startup.format and mark.profile==A.db.profile and mark.profileRules==1
+            and type(mark)=='table' and (mark.format==A.Startup.format or mark.format==1) and mark.profile==A.db.profile and mark.profileRules==1
             and type(mark.precision)=='table' and type(fp)=='table' and fp.root and fp.root==mark.root and fp.n==mark.n then
-            r.receipts=mark.precision
+            r.receipts=mark.precision;r.receiptFormat=mark.format
             for id in pairs(r.receipts) do
                 if not (g.entries[id] and g.exactNumbers and g.exactNumbers[id]) then
                     r.receipts=nil;g.startup=nil;r.legacy=true;r.ids={}
@@ -192,7 +208,7 @@ function P.Ready(d)
         end
         P.run=r
     end
-    local deadline=A.HistorySync.CPU()+1.5
+    local deadline=A.Sync.frameStop or A.HistorySync.CPU()+1.5
     local steps=0
     repeat
         steps=steps+1

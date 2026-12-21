@@ -44,12 +44,13 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
         return found==1 and v.quote.osFactor==s.quote.osFactor
     end)end)
  end
+ wait('prio synced',function()return all(function(c)return c.Data().players[main[2]].ep==d.players[main[2]].ep end)end)
  local s=start(1,19)
  for _,os in ipairs({true,false}) do
     local c=chars[os and 2 or 3]
     c.Group.SendBid(c.Group.ActiveOffer(),os)
     local msg=chat[#chat];assert(msg[2]==(os and 'os' or '+') and msg[3]=='RAID')
-    L.Bid(msg[2],names[msg[1]])
+    for j=1,20 do chars[j].Loot.Bid(msg[2],names[msg[1]]) end
  end
  wait('MS above higher PR OS',function()return all(function(c,i)
     if i>20 then return true end

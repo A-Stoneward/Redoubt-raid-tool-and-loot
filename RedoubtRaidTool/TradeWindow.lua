@@ -59,30 +59,31 @@ end
 local function itemName(link)
     local name=link and link:match('%[(.-)%]');return name or link or '?'
 end
--- Each tradeable item in the bags with the seconds left on its trade timer.
-function T.Scan(force)
-    if not A.db or not A.Loot then return T.items end
-    local now=GetTime and GetTime() or C.Now()
-    if not force and T.scannedAt and now-T.scannedAt<5 then return T.items end
-    T.scannedAt=now
-    local d=A.Data();local list={}
-    local ignored=O.Profile().tradeIgnored or {}
-    for _,item in ipairs((A.Loot.Bags())) do
-        local lines=tooltipLines(item.bag,item.slot)
-        for _,l in ipairs(lines) do
-            local rest=l:match(tradePattern())
-            if rest then
-                local seconds=T.ParseDuration(rest)
-                local s=sessionFor(d,item.guid)
-                list[#list+1]={link=item.link,name=itemName(item.link),bag=item.bag,slot=item.slot,guid=item.guid,
-                    seconds=seconds,raw=rest,expires=seconds and now+seconds,session=s,ignored=item.guid and ignored[item.guid] or false}
-                break
-            end
+local function inspect(d,list,item,now,ignored)
+    local lines=tooltipLines(item.bag,item.slot)
+    for _,l in ipairs(lines) do
+        local rest=l:match(tradePattern())
+        if rest then
+            local seconds=T.ParseDuration(rest)
+            local s=sessionFor(d,item.guid)
+            list[#list+1]={link=item.link,name=itemName(item.link),bag=item.bag,slot=item.slot,guid=item.guid,
+                seconds=seconds,raw=rest,expires=seconds and now+seconds,session=s,ignored=item.guid and ignored[item.guid] or false}
+            break
         end
     end
+end
+local function publish(list)
     table.sort(list,function(a,b) return (a.seconds or 1e9)<(b.seconds or 1e9) end)
     T.items=list
     return list
+end
+-- Explicit Tools/command requests can still inspect the bags outside a raid.
+function T.Scan(force)
+    if not force or not A.db or not A.Loot then return T.items end
+    local now=GetTime and GetTime() or C.Now()
+    local d,list,ignored=A.Data(),{},O.Profile().tradeIgnored or {}
+    for _,item in ipairs((A.Loot.Bags())) do inspect(d,list,item,now,ignored) end
+    return publish(list)
 end
 local function state(e)
     local s=e.session
@@ -120,10 +121,7 @@ local function needsAction(e)
     if not s then return T.wasML==true end
     return s.status=='pending' or s.status=='review' or s.status=='bidding' or (s.status=='awarded' and not s.deliveredAt)
 end
-function T.Check()
-    if not A.db then return end
-    if A.Loot.MasterUnit and A.Loot.MasterUnit() and A.Loot.IsML() then T.wasML=true end
-    local list=T.Scan(false)
+local function warn(list)
     local now=GetTime and GetTime() or C.Now()
     for _,e in ipairs(list) do
         if e.seconds and needsAction(e) then
@@ -151,18 +149,63 @@ function T.IgnoreListed()
     return n
 end
 function T.ResetIgnored() O.Profile().tradeIgnored={};for _,e in ipairs(T.items) do e.ignored=false end end
+local function participant()
+    local g=A.Group
+    if not A.db or not g or not g.binding or not g.HasParty() then return end
+    local d=A.Data()
+    local id=g.BoundRaid(d)
+    if id then return id,d end
+end
+local function advance(id,d)
+    local job=T.job
+    if not job then
+        if A.Loot.MasterUnit() and A.Loot.IsML() then T.wasML=true end
+        job={list={},bag=0,slot=0,tracked={}};T.job=job
+        for _,s in pairs(A.Loot.CurrentSessions(d)) do
+            if s.raid==id and s.guid then job.tracked[s.guid]=true end
+        end
+    end
+    local slots=(C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+    local start=debugprofilestop and debugprofilestop()
+    for i=1,4 do
+        job.count=job.count or call(slots,job.bag) or 0
+        if job.slot>=job.count then
+            job.bag=job.bag+1;job.slot=0;job.count=nil
+            if job.bag>(NUM_BAG_SLOTS or 4) then
+                T.job=nil;warn(publish(job.list));return
+            end
+        else
+            job.slot=job.slot+1
+            local item=A.Loot.BagItem(job.bag,job.slot)
+            if item then
+                local _,_,q=C.ItemDetails(item.link)
+                if job.tracked[item.guid] or q==4 or q==5 then
+                    inspect(d,job.list,item,GetTime and GetTime() or C.Now(),O.Profile().tradeIgnored or {})
+                end
+            end
+        end
+        if start and debugprofilestop()-start>=.4 then break end
+    end
+end
 function T.Init()
     if T.frame then return end
     local f=CreateFrame('Frame');T.frame=f
     pcall(f.RegisterEvent,f,'BAG_UPDATE_DELAYED');pcall(f.RegisterEvent,f,'PLAYER_ENTERING_WORLD')
-    f:SetScript('OnEvent',function() T.dirty=true end)
-    local elapsed=0
+    f:SetScript('OnEvent',function() T.dirty=true;T.job=nil end)
+    local elapsed,poll=0,0
     f:SetScript('OnUpdate',function(_,dt)
-        elapsed=elapsed+dt
-        -- Full scan once a minute, or five seconds after the bags changed.
-        if elapsed>=60 or (T.dirty and elapsed>=5) then
-            elapsed=0;T.dirty=false
-            local ok,err=pcall(T.Check);if not ok then A.Print('Trade window: '..tostring(err)) end
+        elapsed=elapsed+dt;poll=poll+dt
+        if not T.job and poll<1 then return end
+        poll=0
+        local id,d=participant()
+        if id~=T.raid or d~=T.database then
+            T.job=nil;T.wasML=nil;T.raid=id;T.database=d;elapsed=60
+        end
+        if not id then return end
+        if T.job or elapsed>=60 or (T.dirty and elapsed>=5) then
+            if not T.job then elapsed=0;T.dirty=false end
+            local ok,err=pcall(advance,id,d)
+            if not ok then T.job=nil;A.Print('Trade window: '..tostring(err)) end
         end
     end)
 end

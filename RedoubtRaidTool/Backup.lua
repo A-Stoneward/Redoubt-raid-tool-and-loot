@@ -1,18 +1,19 @@
 local _,A=...
 local B={MAX_BYTES=8*1024*1024};A.Backup=B
 -- Data-only, deterministic format. Never evaluate imported Lua or execute text.
-local function checksum(s)
+local function checksum(s,step)
     local a,b=1,0
-    for i=1,#s do a=(a+s:byte(i))%65521;b=(b+a)%65521 end
+    for i=1,#s do if step and i%1024==0 then step() end;a=(a+s:byte(i))%65521;b=(b+a)%65521 end
     return string.format('%.0f',b*65536+a)
 end
 local function finite(n) return type(n)=='number' and n==n and math.abs(n)<math.huge end
 local function escape(s) return (s:gsub('[%%%z\1-\31\127]',function(c) return string.format('%%%02X',c:byte()) end)) end
-function B.Encode(value)
+function B.Encode(value,step)
+    if type(step)~='function' then step=nil end
     local out,visiting,nodes,bytes={}, {},0,0
     local function emit(s) bytes=bytes+#s+1;assert(bytes<=B.MAX_BYTES-100,'Backup exceeds 8 MB.');out[#out+1]=s end
     local function write(v,depth)
-        nodes=nodes+1;assert(nodes<=400000 and depth<=40,'Backup is too complex.')
+        nodes=nodes+1;if step and nodes%64==0 then step() end;assert(nodes<=400000 and depth<=40,'Backup is too complex.')
         local t=type(v)
         if t=='string' then emit('S'..escape(v))
         elseif t=='number' then assert(finite(v),'Invalid backup number.');emit('N'..string.format('%.17g',v))
@@ -27,17 +28,17 @@ function B.Encode(value)
     end
     write(value,0)
     local body=table.concat(out,'\n')
-    return 'RRTBACKUP 1\nCHECKSUM '..checksum(body)..'\n'..body
+    return 'RRTBACKUP 1\nCHECKSUM '..checksum(body,step)..'\n'..body
 end
-local function decode(raw)
+local function decode(raw,step)
     assert(type(raw)=='string' and #raw<=B.MAX_BYTES,'Backup is empty or exceeds 8 MB.')
     raw=raw:gsub('^\239\187\191',''):gsub('\r\n','\n'):gsub('\n+$','')
     local expected,body=raw:match('^RRTBACKUP 1\nCHECKSUM (%d+)\n(.*)$')
     assert(expected,'Use a full RRTBACKUP 1 file, not the old audit export.')
-    assert(checksum(body)==expected,'Backup checksum failed. Copy the complete, unmodified text.')
+    assert(checksum(body,step)==expected,'Backup checksum failed. Copy the complete, unmodified text.')
     local pos,nodes=1,0
     local function read(depth)
-        nodes=nodes+1;assert(nodes<=400000 and depth<=40,'Backup is too complex.')
+        nodes=nodes+1;if step and nodes%64==0 then step() end;assert(nodes<=400000 and depth<=40,'Backup is too complex.')
         assert(pos<=#body,'Truncated backup.')
         local finish=body:find('\n',pos,true) or (#body+1)
         local line=body:sub(pos,finish-1);pos=finish+1
@@ -61,7 +62,8 @@ local function decode(raw)
     local result=read(0);assert(pos>#body,'Unexpected data after backup.');return result
 end
 -- Data-only decoder also used by the bounded guild sync protocol.
-B.Decode=decode
+B.Decode=function(raw)return decode(raw)end
+B.DecodeSliced=decode
 B.Checksum=checksum
 local function tab(v) assert(type(v)=='table','Missing or invalid backup table.');return v end
 local function str(v) assert(type(v)=='string' and #v>0 and #v<=200 and not v:find('[%z\r\n\t]'),'Invalid name or text in backup.');return v end

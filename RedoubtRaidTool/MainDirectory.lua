@@ -89,10 +89,11 @@ local function finish(r,why)
     for tag,j in pairs(A.Sync.jobs) do if j.main9 and j.target==r.peer and j.mainRun==r.run then A.Sync.jobs[tag]=nil end end
     r.closed=true;N.metrics.wait=why;N.metrics.finish=clock();N.rx=nil
 end
-function N.Work()
+function N.Work(stop)
     local task=table.remove(N.work,1);if not task or task.owner and task.owner.closed then return end
-    N.deadline=A.HistorySync.CPU()+1.3
-    local ok,e=coroutine.resume(task.co)
+    N.deadline=stop or A.HistorySync.CPU()+1.3
+    X.deadline=N.deadline;X.steps=0
+    local ok,e=coroutine.resume(task.co);X.deadline=nil
     if not ok then
         if task.owner and task.owner==N.rx then finish(N.rx,'incomplete: invalid directory') end
         N.metrics.error='directory task failed'
@@ -142,13 +143,34 @@ local function snapshot()
         local gen=N.gen;local leaf,values={},{};local active,count=0,0
         -- Copy row pointers before yielding: indexNotes can change the table between frames.
         local pinned={};for k,r in pairs(A.Sync.notes) do pinned[k]=r end
+        local store=A.Sync.store
+        local saved=store.mainDigests
+        if type(saved)~='table' or saved.scope~=A.Sync.scope or saved.season~=A.season
+            or type(saved.rows)~='table' then saved={rows={}} end
+        local keep=saved.n~=nil and valid(saved.hash,32) and saved.check==B.Checksum(saved.hash)
+        local disk={}
         for k,r in pairs(pinned) do
-            local v=project(k,r);values[k]=v;local stamp=N.stamps[k]
-            if not stamp or stamp.ref~=r then stamp={ref=r,h=rowHash(v)};N.stamps[k]=stamp end
+            local v=project(k,r);values[k]=v
+            local stamp=N.stamps[k];local prev=saved.rows[k]
+            if type(prev)=='table' and prev.id==v[4] and prev.main==v[2] and prev.guid==v[3]
+                and prev.by==v[6] and prev.clock==v[5] and valid(prev.h,32) and prev.check==B.Checksum(k..prev.h) then
+                stamp={ref=r,h=prev.h}
+            else
+                keep=false
+                if not stamp or stamp.ref~=r then stamp={ref=r,h=rowHash(v)} end
+            end
+            N.stamps[k]=stamp
+            disk[k]={id=v[4],main=v[2],guid=v[3],by=v[6],clock=v[5],h=stamp.h,check=B.Checksum(k..stamp.h)}
             leaf[k]=stamp.h;count=count+1;if v[2] then active=active+1 end;step()
         end
-        local hash,keys=rootOf(leaf)
-        if gen==N.gen then N.cached={hash=hash,keys=keys,v=values,h=leaf,n=count,active=active} end
+        local hash,keys
+        if keep and count==saved.n then
+            hash=saved.hash;keys={};for k in pairs(leaf) do keys[#keys+1]=k end;table.sort(keys)
+        else hash,keys=rootOf(leaf) end
+        if gen==N.gen and store==A.Sync.store then
+            store.mainDigests={scope=A.Sync.scope,season=A.season,n=count,hash=hash,check=B.Checksum(hash),rows=disk}
+            N.cached={hash=hash,keys=keys,v=values,h=leaf,n=count,active=active}
+        end
     end
     return N.cached
 end

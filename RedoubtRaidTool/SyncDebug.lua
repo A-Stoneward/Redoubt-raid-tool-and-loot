@@ -264,6 +264,9 @@ function D.Text()
     if #inbound>0 then table.sort(inbound);table.insert(a,1,'Serving incoming sync:\n'..table.concat(inbound,'\n')) end
     if A.HistorySync.run then table.insert(a,1,'Current sync:\n'..D.Live(A.HistorySync.run)) end
     if D.Enabled() then
+        a[#a+1]=A.Perf.LoginText()
+        local u=A.HistorySections
+        a[#a+1]=('Sections: %d cached, %d computed; raid archives built on request: %d'):format(u.hits or 0,u.built or 0,u.compressed or 0)
         a[#a+1]=A.MainDirectory.Debug()
         local s=A.Sync
         a[#a+1]=('Projection: %d incremental, %d full replays\n'):format(s.incrementalCount or 0,s.replayCount or 0)..table.concat(s.projections or {},'\n')

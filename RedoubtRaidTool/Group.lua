@@ -156,6 +156,7 @@ local function closeScope(k)
     if G.current and not G.offers[G.current] then G.current=nil end
 end
 function G.Reset()
+    A.Loot.preview=nil
     G.fastWait=nil;G.repeatOpen=nil;G.results=nil;G.fastReply=nil
     G.readyVersion=nil
     if A.DropWire then A.DropWire.Reset() end
@@ -175,10 +176,37 @@ function G.Ready()
     end
     G.readyVersion=rosterVersion;if completeRows or not G.peers then G.peers=peers end;G.database=d;return true
 end
+-- Close is a single authoritative snapshot. Keep the 1.0.6 encoding
+-- in mixed raids; a client never has to merge separate pieces of bid state.
+local function encodeGroup(p)
+    if p.t=='L' and (p.s=='pending' or p.s=='review') then
+        local compact=true
+        for _,r in ipairs(roster()) do
+            if A.Versions.Peer(r.name) and not A.Versions.CompactClose(r.name) then compact=false;break end
+        end
+        if compact then
+            local raw=A.Wire.Encode(p)
+            if #raw<=A.HistoryBatch.rawMax then
+                local z=A.HistoryBatch.Pack(raw)
+                if #z<=A.HistoryBatch.packedMax then return 'L7|'..#raw..'|'..z end
+            end
+        end
+    end
+    return B.Encode(p):gsub('%%','%%25'):gsub('\n','%%0A')
+end
+local function decodeGroup(raw)
+    if raw:sub(1,3)=='L7|' then
+        local n,z=raw:match('^L7|(%d+)|(.+)$')
+        local p=A.Wire.Decode(A.HistoryBatch.Unpack(z,tonumber(n)))
+        assert(p.t=='L' and (p.s=='pending' or p.s=='review'))
+        return p
+    end
+    return B.Decode((raw:gsub('%%0A','\n'):gsub('%%25','%%')))
+end
 local function enqueue(payload,topic)
     if not G.Ready() or not G.registered then return end
     G.serial=G.serial+1;payload.season=A.season;payload.v=G.serial;payload.at=now()
-    local raw=B.Encode(payload):gsub('%%','%%25'):gsub('\n','%%0A')
+    local raw=encodeGroup(payload)
     if #raw>23040 then return end
     -- Keep the in-flight transfer intact; replace only unsent snapshots.
     if topic then for i=#G.queue,1,-1 do if G.queue[i].topic==topic then table.remove(G.queue,i) end end end
@@ -390,7 +418,7 @@ local function fastAccept(p,sender)
     else o.s='awarded';o.dk=p.dk;o.du=p.du;o.w=p.w;o.gp=p.gp;o.main=p.main;o.given=p.given;o.guid=p.guid end
     G.offers[id]=o
     local m=G.RunMemory(p.scope);if m then m.offers=m.offers or {};m.offers[id]=o end
-    if start then openVisible(o) end
+    if start then openVisible(o);A.Loot.BeginBids(o) end
     refresh()
 end
 local function fastMessage(msg,sender)
@@ -445,30 +473,22 @@ function G.Publish(s,replay)
     local inGroup=G.Ready()
     if not inGroup and not replay then return end
     local token='loot-'..string.format('%.0f',s.id)..'-'..s.startedAt
-    local rows=s.finalBids or (s.status=='bidding' and s.bidSnapshot) or (previous and s.status~='bidding' and previous.rows) or A.Loot.BidRows(s)
+    -- A replay during bidding announces only the offer, never a bidder list.
+    local bidding=s.status=='bidding'
+    local rows=bidding and {} or s.finalBids or A.Loot.BidRows(s)
     local _,_,quality=C.ItemDetails(s.link or s.item)
-    local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices,s.osFactor),given=s.deliveredAt~=nil}
-    state.specs=specMask(s.osBids,rows,state.waiting)
+    local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=bidding and {} or A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices,s.osFactor),given=s.deliveredAt~=nil}
+    if not bidding then state.specs=specMask(s.osBids,rows,state.waiting) end
     local sig=B.Encode(state)
-    local full=replay or not previous or s.status~='bidding'
-    if replay or not previous or previous.signature~=sig or (s.status=='bidding' and full) then
-        if not inGroup then return end
-        local wire=state
-        -- Each delta describes changes since the last full snapshot (not the
-        -- last delta). Superseded, lost, or reordered intermediate bids are safe.
-        if not full then
-            wire={};for key,value in pairs(state) do if key~='r' then wire[key]=value end end
-            wire.t='LD';wire.base=previous.base;wire.patch=A.Journal.RowDiff(previous.baseRows,rows) or {at={},del={}}
-        end
-        -- Keep a queued baseline independent of its coalescible deltas. A
-        -- receiver that missed it will get the full heartbeat/close regardless.
-        if not enqueue(wire,token..(full and ':full' or ':diff')) then return end
-        state.at=wire.at;state.v=wire.v
-        G.published[s]={signature=sig,token=token,sent=G.clock,rows=rows,status=s.status,gp=s.gp,winner=s.winner,
-            fullAt=full and G.clock or previous.fullAt,base=full and wire.v or previous.base,baseRows=full and rows or previous.baseRows}
+    if replay or not previous or previous.signature~=sig then
+        if not inGroup or not enqueue(state,token..':full') then return end
+        G.published[s]={signature=sig,token=token,sent=G.clock,status=s.status,gp=s.gp,winner=s.winner}
         state.os=A.Model.Copy(s.osBids)
         state.owner=C.Actor();state.id=key(state.owner)..':'..token;G.offers[state.id]=state
-        if not previous and s.status=='bidding' then local best=G.ActiveOffer();openVisible(best or state) end
+        if bidding then
+            A.Loot.BeginBids(state,s)
+            if not previous then local best=G.ActiveOffer();openVisible(best or state) end
+        end
         refresh()
     end
 end
@@ -682,7 +702,8 @@ function G.Accept(p,sender)
     if old and old.s=='awarded' and (p.s=='bidding' or p.s=='review' or p.s=='pending') then
         -- A close snapshot may be overtaken by the compact result. Keep its
         -- validated bidder list for this exact session without reopening bidding.
-        if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and #rows>=#old.r then
+        if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and old.sid==p.sid and (not old.closeV or p.v>old.closeV) then
+            old.closeV=p.v
             old.r=rows;old.os=os;old.waiting=waiting;refresh()
         end
         return
@@ -701,6 +722,7 @@ function G.Accept(p,sender)
     G.offers[id]={id=id,scope=p.scope,owner=sender,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
     if p.s=='bidding' then
         G.offers[id].base=baseVersion or p.v;G.offers[id].baseRows=baseRows or rows
+        if not baseVersion and #rows==0 and #waiting==0 then A.Loot.BeginBids(G.offers[id]) end
     end
     if C.FullNameKey(sender)==C.FullNameKey(A.Drops.Master()) then
         local m=G.RunMemory(current);if m then m.offers=m.offers or {};m.offers[id]=G.offers[id] end
@@ -725,8 +747,7 @@ function G.Receive(prefix,message,channel,sender)
     if not transfer.parts[part] then transfer.parts[part]=data;transfer.count=transfer.count+1 end
     if transfer.count==total then
         G.incoming[token]=nil;G.seen[token]=G.clock
-        local raw=table.concat(transfer.parts):gsub('%%0A','\n'):gsub('%%25','%%')
-        local ok,p=pcall(B.Decode,raw);if ok then G.Accept(p,sender) end
+        local ok,p=pcall(decodeGroup,table.concat(transfer.parts));if ok then G.Accept(p,sender) end
     end
 end
 -- Roster APIs can briefly be empty during login, zoning and /reload. Only
@@ -881,6 +902,7 @@ function G.Tick(dt)
         if m and m.offers then for id,o in pairs(m.offers) do
             if o.scope==k and not G.offers[id] then G.offers[id]=o end
         end end
+        if A.Loot.preview and A.Loot.preview.scope~=k then A.Loot.preview=nil end
         G.lastScope=k;G.tabIndex=nil;G.current=nil
         if A.UI and A.UI.bossRows and A.UI.view=='Raid' then A.UI.RefreshRaid() end
         if k and G.registered then enqueue({t='Q'},'raid-query') end

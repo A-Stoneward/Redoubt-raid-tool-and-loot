@@ -48,3 +48,32 @@ function P.Command(rest)
     if rest=='start' then return P.Start() elseif rest=='stop' then return P.Stop() end
     return 'Use /rr perf start, then /rr perf stop.'
 end
+
+-- CPU samples are elapsed profiler time inside callbacks, never wait between frames.
+local function ms()return A.HistorySync.CPU() end
+local function wall()return GetTime and GetTime() or 0 end
+function P.BeginLogin()
+    P.login={start=wall(),phases={},peak=0,over=0,cpu=0,frames=0}
+end
+function P.Sample(label,from)
+    local s=P.login;if not s or s.done then return end
+    local dt=math.max(0,ms()-from)
+    local v=s.phases[label] or {cpu=0,peak=0}
+    v.cpu=v.cpu+dt;v.peak=math.max(dt,v.peak);s.phases[label]=v
+end
+function P.Frame(from,budget)
+    local s=P.login;if not s or s.done then return end
+    local dt=math.max(0,ms()-from)
+    s.frames=s.frames+1;s.cpu=s.cpu+dt;s.peak=math.max(dt,s.peak)
+    if dt>budget then s.over=s.over+1 end
+    if s.finished or (wall()-s.start>60 and not A.HistorySync.run) then s.done=wall() end
+end
+function P.LoginText()
+    local s=P.login;if not s then return 'Login: not sampled' end
+    local lines={}
+    for k,v in pairs(s.phases) do lines[#lines+1]=('%s %.2f/%.2f'):format(k,v.cpu,v.peak) end
+    table.sort(lines)
+    return ('Login: %s | elapsed %.2fs; sync CPU %.2f ms; peak sync frame %.2f ms; %d/%d over budget; first partner reply %s\nPhase CPU/peak step ms: %s'):format(
+        A.Sync.startupMode or 'loading',(s.done or wall())-s.start,s.cpu,s.peak,s.over,s.frames,
+        s.reply and ('%.0f ms'):format(s.reply*1000) or '-',table.concat(lines,', '))
+end
