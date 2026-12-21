@@ -2529,9 +2529,10 @@ function U.Create()
     button(exp,'Select text',PAGE_WIDTH-406,L.contentHeight-52,160,32,function() U.exportEdit:SetFocus();U.exportEdit:HighlightText() end)
     U.generateBackupButton=button(exp,'Generate backup',PAGE_WIDTH-238,L.contentHeight-52,220,32,function()
         A.Safe(function()
-            local raw,summary=A.Backup.Create(A.Data(),A.GuildMembers(),A.db.profile,A.Compat.Now())
+            local profile=A.Group.LocalStore().profile
+            local raw,summary=A.Backup.Create(A.Data(),A.GuildMembers(),profile,A.Compat.Now())
             U.exportEdit:SetText(raw);U.exportEdit:SetFocus();U.exportEdit:HighlightText()
-            U.exportSummary:SetText(string.format('%s  /  %s  /  %d guild characters  /  %d player accounts  /  %d events  /  %d raids',A.db.profile,dateText(summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids))
+            U.exportSummary:SetText(string.format('%s  /  %s  /  %d guild characters  /  %d player accounts  /  %d events  /  %d raids',profile,dateText(summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids))
         end)
     end,true)
     local imp=S.CreateSection(f,'Guild Backup / Import',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Import=imp
@@ -2546,7 +2547,7 @@ function U.Create()
                 assert(not committed,'This backup was already restored.')
                 A.RestoreBackup(bundle,d,state);committed=true
                 U.Status('Guild state and complete history restored.')
-            end,string.format('Source: %s / %s\n%d guild characters / %d player accounts\n%d history events / %d raids\nReplaces %s with this snapshot.',bundle.profile,date('%Y-%m-%d %H:%M',summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids,A.db.profile),4)
+            end,string.format('Source: %s / %s\n%d guild characters / %d player accounts\n%d history events / %d raids\nReplaces %s with this snapshot.',bundle.profile,date('%Y-%m-%d %H:%M',summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids,A.Group.LocalStore().profile),4)
         end)
     end,true)
     local page=S.CreateSection(f,'Display & Tools',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Settings=page
@@ -2601,6 +2602,36 @@ function U.ApplyPosition()
     if p then f:SetPoint(p[1],UIParent,p[2],p[3],p[4]) else f:SetPoint('CENTER') end
 end
 function U.Reset() U.Create(); U.ApplyPosition(); U.frame:Show(); U.Refresh() end
+-- Revoke confirmations and drafts now, before the next guild can reuse the
+-- same player or raid IDs. The caller redraws after binding the new database.
+function U.ProfileChanged()
+    U.LootWarning(nil);U.MainWarning(nil)
+    U.discord,U.reviewCopyIndex,U.commandHistory,U.selected,U.browseLoot=nil,nil,nil,nil,nil
+    U.historyDatabase,U.historySearchCollapsed,U.historyRequests,U.dropDatabase=nil,nil,nil,nil
+    U.offset,U.guildOffset,U.lootOffset,U.historyOffset,U.dropOffset=0,0,0,0,0
+    if U.dialog then U.dialog.callback=nil end
+    for _,key in ipairs({'dialog','instancePicker','breakPicker','attendancePicker','bossPicker','commandPopup'}) do
+        local p=U[key]
+        if p then p:Hide();p.database=nil end
+    end
+    if not U.frame then return end
+    U.activeRaidName:SetText('None');U.shared:Hide()
+    if U.view~='Consumables' and U.pages[U.view] then U.pages[U.view]:Hide() end
+    local detail=U.pages.Loot.detail
+    if detail then detail:Hide();detail.session=nil;detail.database=nil;detail.card.offer=nil end
+    local p=U.lootTabPanel
+    p.list,p.scope,p.card.offer,p.card.offerID=nil,nil,nil,nil
+    p.card:Hide()
+    U.pointSettings.database=nil;U.pointSettings.dirty=false
+    for _,edit in ipairs(U.pointSettings.fields) do edit:ClearFocus() end
+    for _,edit in ipairs({U.commandEdit,U.exportEdit,U.importEdit,U.helpEdit}) do edit:ClearFocus();edit:SetText('') end
+    U.helpEdit:SetText(A.Help);U.exportSummary:SetText('Generate a snapshot of the current profile.')
+    for _,edit in ipairs({U.search,U.guildSearch,U.lootSearch,U.historySearch}) do
+        -- Search handlers rebuild views, so suppress them during detachment.
+        local changed=edit:GetScript('OnTextChanged')
+        edit:ClearFocus();edit:SetScript('OnTextChanged',nil);edit:SetText('');edit:SetScript('OnTextChanged',changed)
+    end
+end
 -- Discord: the addon cannot post anything itself. It prepares messages below
 -- Discord's length limit; an officer copies them into the channel by hand.
 local function discordMessage()

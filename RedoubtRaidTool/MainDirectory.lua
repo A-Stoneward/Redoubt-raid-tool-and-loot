@@ -104,6 +104,11 @@ function N.Work(stop)
     elseif coroutine.status(task.co)~='dead' then N.work[#N.work+1]=task end
 end
 function N.Changed()N.gen=(N.gen or 0)+1;N.cached=nil end
+function N.Unbind()
+    N.io=nil;N.requests={};N.work={};N.rx=nil;N.rosterStamp=nil
+    N.observed=nil;N.observedStore=nil;N.metrics=nil
+    N.asked=false;N.rosterRetry=nil;N.Changed()
+end
 function N.Bind(io)
     N.io=io;N.serial=N.serial or 0;N.requests={};N.work={};N.rx=nil;N.rosterStamp=nil
     N.asked=false;N.cleanup=nil;N.rosterRetry=nil;N.seenRecords={};N.shown={};N.stamps={};N.Changed()
@@ -393,7 +398,7 @@ function N.Handle(o,peer,ch)
     end,r)
 end
 function N.Debug()
-    local m=N.metrics;if not m then return 'Main directory: waiting for guild.' end
+    local m=N.metrics;if not m then return 'Main directory: '..(A.Sync.bindStatus or 'waiting for guild')..'.' end
     local function ms(x)return x and ('%.2fs'):format(x-m.start) or '-' end
     return ('Main directory: %s | source %s | partner %s | offered %s revisions; applied %d; first/last applied %s/%s; shown %d characters, first/last change %s/%s; finished %s | RX %d packets/%d B; TX %d packets/%d B%s'):format(
         m.wait or 'local lookup',m.source or '-',m.partner or '-',tostring(m.expected or '-'),m.applied,ms(m.first),ms(m.last),m.shown,ms(m.ui),ms(m.lastUI),ms(m.finish),m.rx,m.rxBytes,m.tx,m.txBytes,m.error and ' | '..m.error or '')

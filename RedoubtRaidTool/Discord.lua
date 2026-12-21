@@ -7,8 +7,9 @@ local C,M=A.Compat,A.Model
 local LIMIT=1900 -- Discord accepts 2000 characters per message
 local function key(id)return ('%.0f'):format(id) end
 local function posted()
-    local all=A.db.discordPosted or {};A.db.discordPosted=all
-    local t=all[A.db.profile] or {};all[A.db.profile]=t;return t
+    local db=A.Group.LocalStore()
+    local all=db.discordPosted or {};db.discordPosted=all
+    local t=all[db.profile] or {};all[db.profile]=t;return t
 end
 local function amount(n)
     local s=('%+.2f'):format(n):gsub('%.?0+$','');return s

@@ -65,6 +65,7 @@ function M.OpenSeason(db)
             if tools then
                 tools.deaths=nil
                 for _,p in pairs(tools.profiles or {}) do
+                    p.deaths=nil
                     p.tradeIgnored=nil
                     local s=p.standby
                     if s then s.list=nil;s.byRaid=nil;s.awarded=nil end

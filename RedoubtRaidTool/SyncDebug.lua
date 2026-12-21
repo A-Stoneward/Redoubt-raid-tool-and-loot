@@ -265,6 +265,12 @@ function D.Text()
     if A.HistorySync.run then table.insert(a,1,'Current sync:\n'..D.Live(A.HistorySync.run)) end
     if D.Enabled() then
         a[#a+1]=A.Perf.LoginText()
+        local sync=A.Sync
+        local status=sync.bindStatus or (sync.bound and 'connected' or 'waiting')
+        local profile=sync.suspended and '(paused)' or A.db.profile
+        a[#a+1]=('Guild sync: %s | guild %s | realm %s | profile %s%s'):format(status,
+            A.GuildProfiles.Guild() or '-',A.GuildProfiles.Realm()~='' and A.GuildProfiles.Realm() or '(empty)',
+            profile,sync.profileNotice and (' | '..sync.profileNotice) or '')
         local u=A.HistorySections
         a[#a+1]=('Sections: %d cached, %d computed; raid archives built on request: %d'):format(u.hits or 0,u.built or 0,u.compressed or 0)
         a[#a+1]=A.MainDirectory.Debug()

@@ -4,6 +4,14 @@ local _,A=...
 -- itself is built by UI.lua through the navigation entry's build function.
 local T={tab='standby',statsDays=nil,auditDays=30,discord=nil};A.ToolsUI=T
 local O=A.OfficerTools
+function T.ProfileChanged()
+    T.discord,T.discordIndex=nil,nil
+    for _,key in ipairs({'output','standbyEdit','inviteEdit','keywordEdit','pctEdit'}) do
+        local edit=T[key]
+        if edit then edit:ClearFocus();edit:SetText('') end
+    end
+    if T.statsNote then T.statsNote:SetText('') end
+end
 if A.Skin then -- absent in the headless simulator
     local nav=A.Skin.layout.navigation
     local at=#nav+1;for i,item in ipairs(nav) do if item.id=='Export' then at=i;break end end

@@ -1,7 +1,7 @@
 local _,A=...
 local P={};A.Access=P
 function P.CanEdit(database)
-
+    if A.Sync and A.Sync.suspended then return false,'Waiting for guild identity' end
     if IsInGuild and not IsInGuild() then return false,'Not in a guild' end
     -- Never authorize from imported/cached rank data or the account's Main rank.
     local rank
@@ -42,11 +42,15 @@ function P.RaidInProgress(d)
     return d.activeRaid
 end
 local function liveProfile(database)
+    if database and A.Sync and database==A.Sync.guest then return true end
     for _,profile in pairs(A.db and A.db.profiles or {}) do if profile==database then return true end end
 end
 function P.Require(database)
     -- Detached models are used for validation; every live database
     -- entry point still checks the actual logged-in character immediately.
+    if A.Sync and A.Sync.guest and database==A.Sync.guest then
+        error('Guild identity unavailable. No change was recorded.')
+    end
     if liveProfile(database) then
         assert(not A.LocalHistory.Recovery(database),A.LocalHistory.readOnly)
         local ok,rank=P.CanEdit(database)

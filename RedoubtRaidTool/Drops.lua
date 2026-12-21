@@ -1,6 +1,12 @@
 local _,A=...
 local D={};A.Drops=D
 local C=A.Compat
+function D.ProfileChanged()
+    D.open,D.pendingQuality,D.encounter,D.nythusChest=nil,nil,nil,nil
+    D.database,D.raidID,D.scope=nil,nil,nil
+    D.checkpoint,D.live,D.feed=nil,nil,nil
+    D.bossGUIDs,D.killTimes={},{}
+end
 local function readable(v) if issecretvalue and issecretvalue(v) then return nil end;return v end
 local function call(fn,...) if not fn then return end;local ok,a,b,c,d,e=pcall(fn,...);if ok then return readable(a),readable(b),readable(c),readable(d),readable(e) end end
 local function key(name)return C.FullNameKey(name)end

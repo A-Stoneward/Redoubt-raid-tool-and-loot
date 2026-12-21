@@ -5,16 +5,30 @@ local _,A=...
 -- the same manual entries as "/rr Main +5 ep reason".
 local O={};A.OfficerTools=O
 local C=A.Compat
+local generation=0
+function O.ProfileChanged()
+    generation=generation+1
+    local invites,ready,trade=A.Invites,A.Readiness,A.TradeWindow
+    if invites then invites.queue,invites.log,invites.pending,invites.waitSince={},{},0,nil end
+    if ready then ready.results,ready.nonce,ready.askedAt={},nil,nil end
+    if trade then
+        trade.items,trade.warned,trade.job,trade.wasML={},{},nil,nil
+        trade.database,trade.raid=nil,nil
+    end
+    if A.Deaths then A.Deaths.attempt=nil end
+    if A.ToolsUI and A.ToolsUI.ProfileChanged then A.ToolsUI.ProfileChanged() end
+end
 function O.Store()
-    local all=A.db.officerTools
-    if type(all)~='table' then all={};A.db.officerTools=all end
-    return all
+    local db=A.Group.LocalStore()
+    local all=db.officerTools
+    if type(all)~='table' then all={};db.officerTools=all end
+    return all,db.profile
 end
 -- Per profile (guild database) settings.
 function O.Profile()
-    local all=O.Store();all.profiles=all.profiles or {}
-    local p=all.profiles[A.db.profile]
-    if type(p)~='table' then p={};all.profiles[A.db.profile]=p end
+    local all,key=O.Store();all.profiles=all.profiles or {}
+    local p=all.profiles[key]
+    if type(p)~='table' then p={};all.profiles[key]=p end
     return p
 end
 function O.Trim(s) return type(s)=='string' and s:match('^%s*(.-)%s*$') or '' end
@@ -45,7 +59,11 @@ function O.MainName(d,key)
     return A.Model.DisplayMain(d,key) or '?'
 end
 function O.After(seconds,fn)
-    if C_Timer and C_Timer.After then C_Timer.After(seconds,fn) else fn() end
+    if not (C_Timer and C_Timer.After) then return fn() end
+    local d,scheduled=A.Data(),generation
+    C_Timer.After(seconds,function()
+        if scheduled==generation and d==A.Data() then fn() end
+    end)
 end
 -- Discord accepts 2000 characters per message; tables stay in code blocks.
 function O.Pack(lines,header,code)

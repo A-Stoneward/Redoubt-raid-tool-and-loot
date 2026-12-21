@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.12'
+A.version='1.0.13'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -71,6 +71,7 @@ Reference item level and reference GP both default to 100. Edit them independent
 T1 tokens use the epic reward's slot and item level. Head of Onyxia has a fixed price (default 30 GP in Settings).
 Other items without a pricing rule can be bid on for 0 GP. A confirmed win still appears in Award History.
 Award History shows each recorded drop and its outcome. After bidding closes, confirm the winner or record Disenchant / Guild Bank for an item without bidders.
+The current guild selects its own profile automatically. Changing guilds keeps each history separate.
 Settings affect new awards only. They are saved per profile and included in Export / Import.
 /rr Main wiped: configurable in EP values (default -10 EP), with reason "wipnul celý raid". EP minimum remains 0.
 Use the shared Main account name, not an alt's character name. Names may contain spaces.
@@ -98,7 +99,7 @@ Copy it into BackupTool.html to save a TXT file outside WoW.
 Import: open TXT in BackupTool.html, copy into Import, then review and confirm.
 Restore replaces the current profile; it never replays EP/GP awards.]]
 function A.Print(s) DEFAULT_CHAT_FRAME:AddMessage('|cffff5555Redoubt:|r '..tostring(s)) end
-function A.Data() return A.db.profiles[A.db.profile] end
+function A.Data() return A.Sync.guest or A.db.profiles[A.db.profile] end
 function A.GuildMembers() return A.currentGuildMembers or A.Data().guildSnapshot or {} end
 function A.RestoreBackup(bundle,expectedDatabase,expectedState)
     if A.Access then A.Access.Require(expectedDatabase) end
@@ -127,6 +128,8 @@ function A.RaidRoster()
     return A.Compat.RaidRoster()
 end
 function A.SyncRaid(requestGuild,observeNotes)
+    -- Roster callbacks can precede both PLAYER_GUILD_UPDATE and the next tick.
+    A.Sync.SelectGuild()
     if requestGuild then A.Compat.RequestGuildRoster() end
     local guild,complete,observed,online=A.Compat.SharedGuildMembers(requestGuild or observeNotes)
     if complete and A.Sync then A.Sync.UseRoster(guild) end
@@ -288,7 +291,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
             A.didReset=false
             if not RedoubtRaidDB or (RedoubtRaidDB.schema~=2 and RedoubtRaidDB.season==nil and RedoubtRaidDB.dataResetId~=A.dataResetId) then
                 local ui=RedoubtRaidDB and type(RedoubtRaidDB.ui)=='table' and A.Model.Copy(RedoubtRaidDB.ui) or {scale=1}
-                RedoubtRaidDB={schema=2,dataResetId=A.dataResetId,profile='Redoubt',profiles={Redoubt=A.Model.New()},ui=ui}
+                RedoubtRaidDB={schema=2,dataResetId=A.dataResetId,profile='Default',profiles={Default=A.Model.New()},ui=ui}
                 A.didReset=true
             end
             RedoubtRaidDB_Pre02=nil
@@ -298,6 +301,12 @@ frame:SetScript('OnEvent',function(_,event,name,success)
             A.db.ui.demoSize=nil;A.db.ui.demoGuildSetup=nil -- discard obsolete local preferences
             A.db.ui.customClassIcons=nil; A.db.ui.bundledClassIcons=nil
             assert(A.db.profiles and A.db.profiles[A.db.profile],'Chybi aktivni databaze.')
+            local tools=A.db.officerTools
+            if tools and tools.deaths then
+                tools.profiles=tools.profiles or {}
+                local p=tools.profiles[A.db.profile] or {};tools.profiles[A.db.profile]=p
+                p.deaths=p.deaths or tools.deaths;tools.deaths=nil
+            end
             if A.LocalHistory.ApplyRequested(A.db) then
                 A.Print('Local history cleared. Guild copies are unchanged. Use Full history sync to recover records, or sync at your next login.')
             end
@@ -308,6 +317,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
             end
         end)
         if not ok then A.db=nil; A.Print(err); return end
+        A.Sync.SelectGuild()
         if A.UI and A.UI.CreateMinimapButton then A.UI.CreateMinimapButton() end
         if A.Monitor then A.Monitor.Init() end
         if A.Buffs then A.Buffs.Init() end
@@ -345,6 +355,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
             end
         end
     elseif A.db then
+        if event=='PLAYER_ENTERING_WORLD' or event=='PLAYER_GUILD_UPDATE' then A.Sync.SelectGuild() end
         if event=='PLAYER_ENTERING_WORLD' then A.HistorySync.World(name,success) end
         -- Roster updates register new identities once; they never award points.
         local world=event=='PLAYER_ENTERING_WORLD' or event=='PLAYER_GUILD_UPDATE'

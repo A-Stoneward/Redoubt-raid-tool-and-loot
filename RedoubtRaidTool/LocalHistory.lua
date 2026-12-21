@@ -22,7 +22,7 @@ end
 function L.Request(expected,word)
     assert(word=='DELETE','Type DELETE to clear local history.')
     local db=A.db
-    assert(db and A.Data()==expected and not db.pendingLocalHistoryClear,'Profile changed. Reopen Settings.')
+    assert(db and A.Data()==expected and db.profiles[db.profile]==expected and not db.pendingLocalHistoryClear,'Profile changed. Reopen Settings.')
     local s=A.Sync
     assert(not (s and s.d==expected and next(s.created or {})),
         'A local change is still being saved. Try again after it completes.')

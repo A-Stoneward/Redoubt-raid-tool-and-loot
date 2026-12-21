@@ -103,13 +103,10 @@ function H.Manual(d,e)
     once(d,e.id,line)
 end
 function H.LootNotice(d,e) once(d,e.id,H.PointLine(d,e)) end
-local function breakKey()
-    return (A.db.profile or '')..':'..(C.FullNameKey(C.Actor()) or '')
-end
 local function breakStore()
-
-    A.db.localBreaks=A.db.localBreaks or {}
-    return A.db.localBreaks,breakKey()
+    local db=A.Group.LocalStore()
+    db.localBreaks=db.localBreaks or {}
+    return db.localBreaks,(db.profile or '')..':'..(C.FullNameKey(C.Actor()) or '')
 end
 function H.Break(d,id,raid,at,minutes,grouped,leader)
     local store,key=breakStore();local old=store[key]

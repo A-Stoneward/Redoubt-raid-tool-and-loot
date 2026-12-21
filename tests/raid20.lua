@@ -57,11 +57,18 @@ local function make(i,source,saved,setup)
  A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
  for f in src:gmatch('[^\r\n]+') do if f:match('%.lua$') then local loader=assert(loadfile(dir..f,'t',E))
  if not ({['UI.lua']=true,['Core.lua']=true,['Theme.lua']=true,['BuffAlert.lua']=true})[f] then loader('RRT',A) end end end
- A.Data=function()return A.db.profiles.Guild end;A.Roster=A.Compat.Roster;A.RaidRoster=A.Roster;A.GuildMembers=A.Compat.GuildMembers
+ A.Data=function()return A.Sync.guest or A.db.profiles[A.db.profile] end;A.Roster=A.Compat.Roster;A.RaidRoster=A.Roster;A.GuildMembers=A.Compat.GuildMembers
  A.SyncRaid=function()A.Model.SyncRaid(A.Data(),A.Roster(),A.GuildMembers(),names[i],clock(),true) end
  A.db=saved or {profile='Guild',schema=2,profiles={Guild=A.Model.New()},ui={syncDebug=i==22}};A.Model.OpenSeason(A.db)
  if setup then setup(E,i,unit) end
- A.Sync.Init();while not A.Sync.Bind() do end;A.Group.Init();A.Sync.nonce=clock()..'-'..i
+ A.Sync.Init()
+ -- Guild-switch tests advance the game clock themselves, including time
+ -- spent waiting for a missing realm, roster or guild.
+ if arg[1]~='release113' then
+    local attempts=0
+    while not A.Sync.Bind() do attempts=attempts+1;assert(attempts<100000,'guild bind stalled') end
+ end
+ A.Group.Init();A.Sync.nonce=clock()..'-'..i
  return A
 end
 local frame=1/20
@@ -99,6 +106,10 @@ local function some(s,pat) for _,v in ipairs(s) do if v:find(pat,1,true) then re
 local function ticks(n)for _=1,math.ceil(n/frame) do step() end end
 local function history(c,id) local n=0;for _,g in ipairs(c.Model.HistoryFolders(c.Data())) do for _,row in ipairs(g.rows) do if row.event.id==id then n=n+1 end end end;return n end
 local function job(c,id) for eid,x in pairs(c.Sync.store.entries) do for _,y in ipairs(x.body.op and x.body.op.events or {}) do if y.id==id then local j=assert(c.Sync.jobs['E:*:'..eid]);return j.direct or j.id,eid end end end end
+if arg[1]=='release113' then
+ assert(loadfile('tests/release113.lua'))()(make,names,ranks,clock,function(dt)T=T+dt end,previous)
+ return
+end
 if arg[1]=='trace104' then
  assert(loadfile('tests/trace104.lua'))()(chars,make,names,main,ticks,clock)
  return

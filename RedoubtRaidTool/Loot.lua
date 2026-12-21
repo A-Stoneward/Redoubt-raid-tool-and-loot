@@ -168,6 +168,10 @@ function L.Invalidate()
     index=nil
     if A.Group then A.Group.tabIndex=nil end
 end
+function L.ProfileChanged()
+    L.tradeRequest,L.trade,L.delivery,L.retryAt,L.closed=nil,nil,nil,nil,nil
+    L.Invalidate()
+end
 -- The bag shortcut identifies one physical copy. Never infer a replacement
 -- from the item link, drop row, slot number, or a previous auction's name.
 local function replace(d,old)
@@ -186,7 +190,8 @@ local function replace(d,old)
         assert(not (d.lootSessions or {})[old.id],'Replacement pending guild sync.')
     else d.lootSessions[old.id]=nil end
     if L.tradeRequest and L.tradeRequest.id==old.id then L.tradeRequest=nil end
-    if A.db.lootCountdown and A.db.lootCountdown.id==old.id then A.db.lootCountdown=nil end
+    local db=A.Group.LocalStore()
+    if db.lootCountdown and db.lootCountdown.profile==db.profile and db.lootCountdown.id==old.id then db.lootCountdown=nil end
     if A.Group and A.Group.repeatOpen and A.Group.repeatOpen.session.id==old.id then A.Group.repeatOpen=nil end
     L.preview=nil;L.Invalidate()
 end
@@ -867,13 +872,14 @@ function L.Countdown(d,s)
     if not s or s.status~='bidding' or s.raid~=d.activeRaid or not same(s.owner,C.Actor()) then return end
     local left=math.ceil(s.endsAt-now())
     if left<1 or left>5 then return end
-    local stamp=A.db.lootCountdown
+    local db=A.Group.LocalStore()
+    local stamp=db.lootCountdown
     local who=C.FullNameKey(C.Actor())
-    if stamp and stamp.owner==who and stamp.id==s.id and stamp.deadline==s.endsAt and left>=stamp.left then return end
+    if stamp and stamp.profile==db.profile and stamp.owner==who and stamp.id==s.id and stamp.deadline==s.endsAt and left>=stamp.left then return end
     local ch=A.Group and A.Group.Channel()
     if not ch or not L.IsML() or not A.Group.CurrentScope() then return end
     local send=(C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
-    if send then A.db.lootCountdown={id=s.id,deadline=s.endsAt,owner=who,left=left};pcall(send,tostring(left),ch) end
+    if send then db.lootCountdown={profile=db.profile,id=s.id,deadline=s.endsAt,owner=who,left=left};pcall(send,tostring(left),ch) end
 end
 function L.Tick()
     if not A.db then return end

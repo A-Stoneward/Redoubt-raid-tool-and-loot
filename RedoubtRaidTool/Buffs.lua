@@ -289,6 +289,11 @@ end
 local detailKeys={'STR','AGI','Crit','AP','RAP','HP','Armor','HP5','SP','Fire','Frost','Nature','Shadow','Holy','MP5','Heal','Alcohol','Arthas','Force','Poison','Imbue','Familiar','StaffImbue'}
 local specialLabels={Alcohol='Stamina alcohol',Arthas='Gift of Arthas',Force='Elixir of Minor Force',Poison='Weapon poison',Imbue='Weapon imbue',Familiar='Cat Familiar',StaffImbue='Mage staff imbue'}
 local reports={}
+function B.ProfileChanged()
+    reports,B.profiles,B.replies={},{},{}
+    B.awake,B.channel,B.lastState,B.own,B.sending,B.ask,B.force=nil,nil,nil,nil,nil,nil,nil
+    if A.BuffAlert then A.BuffAlert.Session(nil);A.BuffAlert.Hide() end
+end
 function B.MissingDetail(row,key)
     if row.excluded or row.states[key].code~='N' then return end
     local labels={}
@@ -548,13 +553,14 @@ function B.Announce(scope)
     local n,lines=B.ReportLines(B.Snapshot(),scope)
     local title=scope=='raid' and 'Missing raid buffs' or scope=='consumes' and 'Missing consumables' or 'Missing buffs'
     send(title..' ('..n..')','RAID_WARNING')
-    local i=1
+    local i,d=1,A.Data()
     local function nextLine()
-        if not B.CanReport() or not lines[i] then B.sending=nil;return end
+        if B.sending~=lines then return end
+        if A.Data()~=d or not B.CanReport() or not lines[i] then B.sending=nil;return end
         send(lines[i],'RAID');i=i+1
         if lines[i] then C_Timer.After(0.8,nextLine) else B.sending=nil end
     end
-    if #lines>0 then B.sending=true;C_Timer.After(0.3,nextLine) end
+    if #lines>0 then B.sending=lines;C_Timer.After(0.3,nextLine) end
 end
 function B.Init()
     if B.frame then return end

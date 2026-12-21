@@ -10,12 +10,14 @@ local function currentEntry(e)
 end
 local function now()return GetTime and GetTime() or S.clock end
 local function actor()return C.FullNameKey(C.Actor())end
-local function guild()
-    if not GetGuildInfo or (IsInGuild and not IsInGuild()) then return end
-    return C.Text((GetGuildInfo('player')))
+local GP=A.GuildProfiles
+local guild=GP.Guild
+local function channel(g)return GP.Scope(g or S.guild) end
+local function currentGuild()
+    return S.bound and S.d==A.Data() and S.guild==guild() and S.scope==channel()
 end
 local function verifiedRoster()
-    if not S.bound or not S.guild or S.guild~=guild() then return end
+    if not currentGuild() then return end
     if not S.members or now()-(S.rosterAt or 0)>5 then
         local rows,complete=C.SharedGuildMembers()
         if not complete then S.members=nil;return end
@@ -47,7 +49,7 @@ end
 -- RAID and PARTY include guests. Route group data through GUILD unless
 -- every slot is positively identified; receivers still check group scope.
 function S.GroupTransport(ch)
-    if not ch or not S.bound or not S.guild or S.guild~=guild() then return nil end
+    if not ch or not currentGuild() then return nil end
     local n=GetNumGroupMembers and GetNumGroupMembers()
     if (issecretvalue and issecretvalue(n)) or not n or n<1 then return 'GUILD' end
     local rows=C.Roster()
@@ -79,7 +81,6 @@ local function seenRoute(k,address,handshake)
     end
 end
 local function officer(row)return row and C.WriterRank(row.rank) end
-local function channel(g)return (g or S.guild)..'\031'..(C.Text(GetNormalizedRealmName and GetNormalizedRealmName()) or C.Text(GetRealmName and GetRealmName()) or '')end
 local function report(err)
     local s=tostring(err)
     if H.run then H.run.fault=s:gsub('[%c|]',' '):sub(1,180);H.run.faultAt=now() end
@@ -101,9 +102,17 @@ end
 -- Store only pointers to accepted originals, never a second copy of an Officer Note.
 -- This index is local to the profile's guild/realm/season and never grants write authority.
 local function rememberDisplay(key,id)
-    local ix=S.store.displayMains
+    local ix=S.buildDisplay or S.store.displayMains
     if ix then ix[key]=id end
     S.displayView=nil
+end
+local function releaseNote(id)
+    S.noteRefs[id]=S.noteRefs[id]-1
+    if S.noteRefs[id]==0 then
+        S.noteRefs[id]=nil
+        local proofs=S.buildProofs or S.store.noteProofs
+        proofs[id]=nil
+    end
 end
 local function indexNotes(e)
     local b=e.body;local rows=b.v==5 and b.op and b.op.mainNotes
@@ -116,10 +125,7 @@ local function indexNotes(e)
         if not prev or J.Compare(prev.entry,e) or (prev.entry.id==e.id and not prev.entry.body.op) then
             local link=S.store.directoryLinks and S.store.directoryLinks[key]
             if link and (link.entry.id==e.id or J.Compare(link.entry,e)) then S.store.directoryLinks[key]=nil end
-            if prev then
-                local id=prev.entry.id;S.noteRefs[id]=S.noteRefs[id]-1
-                if S.noteRefs[id]==0 then S.noteRefs[id]=nil;S.store.noteProofs[id]=nil end
-            end
+            if prev then releaseNote(prev.entry.id) end
             rememberDisplay(key,e.id);S.notes[key]={value=v,entry=e};S.noteRefs[e.id]=(S.noteRefs[e.id] or 0)+1
             N.Changed();S.notesByGUID=nil;S.noteClock=math.max(S.noteClock,b.clock)
         end
@@ -129,10 +135,7 @@ end
 local function applyLink(key,r)
     local old=S.notes[key]
     if old and not J.Compare(old.entry,r.entry) then return false end
-    if old then
-        local id=old.entry.id;S.noteRefs[id]=S.noteRefs[id]-1
-        if S.noteRefs[id]==0 then S.noteRefs[id]=nil;S.store.noteProofs[id]=nil end
-    end
+    if old then releaseNote(old.entry.id) end
     S.notes[key]=r;S.noteRefs[r.entry.id]=(S.noteRefs[r.entry.id] or 0)+1
     S.noteClock=math.max(S.noteClock,r.entry.body.clock);S.notesByGUID=nil;S.displayView=nil
     N.Changed();return true
@@ -258,22 +261,26 @@ local function resetIndex(head,step)
     -- must never leave the next packet looking at half a writer sequence.
     S.streams,S.head,S.high,S.maxClock,S.lastEntry,S.store.openReceipts=streams,headMap,high,maxClock,lastEntry,open
     if S.displayView then S.displayChanged=true end
-    S.store.displayMains={};S.displayView=nil;N.Changed()
+    -- Switching guilds can cancel this coroutine at any step. Publish the
+    -- rebuilt display index and proofs together, once both are complete.
+    S.buildDisplay={};S.buildProofs={};S.displayView=nil;N.Changed()
     S.notes={};S.noteRefs={};S.noteClock=0;S.notesByGUID=nil
-    local proofs=S.store.noteProofs or {};S.store.noteProofs={}
+    local proofs=S.store.noteProofs or {}
     for _,e in ipairs(notes) do if step then step() end;indexNotes(e) end
     -- Same trust boundary as saved verified journal entries. Keep only the
     -- still-referenced, previously verified directory proofs outside the journal.
     for id,e in pairs(proofs) do
         if step then step() end
         if type(e)=='table' and type(e.body)=='table' and not S.store.entries[id] and e.id==id and e.body.v==5 and e.body.season==A.season and e.body.g==S.scope then
-            indexNotes(e);if S.noteRefs[id] then S.store.noteProofs[id]=e end
+            indexNotes(e);if S.noteRefs[id] then S.buildProofs[id]=e end
         end
     end
     for k,r in pairs(S.store.directoryLinks or {}) do
         if step then step() end
         if not (S.store.damaged or {})[r.entry.id] then applyLink(k,r) end
     end
+    S.store.displayMains,S.store.noteProofs=S.buildDisplay,S.buildProofs
+    S.buildDisplay=nil;S.buildProofs=nil;S.displayView=nil
     S.digest=nil;S.historyOrder=nil
     return head~=nil
 end
@@ -404,27 +411,102 @@ local function mismatch(d,verified,step)
     for k,p in pairs(verified.players)do if not d.players[k] and (p.ep~=0 or p.gp~=50) then return T.Balance(k,nil,p) end end
     return false
 end
-local function bind(step)
-    if not A.db then return false end
-    local g=guild();if not g then return false end
-    local d=A.Data();if d.season~=A.season then return false end
-    if d.guildSync and d.guildSync.guild~=g then
-        if S.otherGuild~=g then S.otherGuild=g;report('This profile belongs to a different guild; guild sync is paused.') end
-        return false
+-- Stop every consumer of the previous profile before publishing the next
+-- one. No logout flush here: the live guild may already be different.
+local function detach()
+    local old=A.Data()
+    S.inactive=true;S.bound=false
+    H.Reset(io)
+    H.loginConsumed=nil;H.loginWanted=nil;H.lines=nil
+    A.Versions.Reset(nil);A.HistoryFingerprint.p=nil
+    A.Startup.running=nil;R.run=nil
+    N.Unbind()
+    S.outPending=false;S.queue={};S.jobs={};S.rx={};S.rxBytes=0
+    S.verifying={};S.verifyQueue={};S.projectJob=nil;S.projectError=nil
+    S.early=nil;S.loadingJob=nil;S.loadingStore=nil;S.loadPhase=nil
+    S.members=nil;S.guildMapRows=nil;S.guildMap=nil;S.firstRoster=nil;S.own=nil
+    S.lastHello=nil;S.notesScanned=nil;S.rankRetry=nil;S.notes=nil;S.displayView=nil
+    S.buildDisplay=nil;S.buildProofs=nil;S.notesByGUID=nil;S.noteRefs=nil
+    S.canonical=nil;S.meta=nil;S.head=nil;S.high=nil;S.streams=nil;S.lastEntry=nil
+    S.pending={};S.staged={};S.awardRepeat={};S.eventIndex=nil;S.held=nil
+    S.profileNotice=nil;T.review=nil;T.served=nil
+    S.displayChanged=nil;S.rebuildAt=nil;S.rebuildReason=nil;S.applyAt=nil
+    S.startupMode=nil;S.startupMs=nil;S.dirty=false;S.created={};S.routes={}
+    S.d=nil;S.store=nil;S.guild=nil;S.scope=nil
+    S.selectedDB=nil;S.selectedScope=nil
+    S.nonce=tostring(C.Now())..'-'..tostring(math.random(1,99999999))
+    S.projections={};S.replayCount=0;S.incrementalCount=0
+    A.currentRaidMembers=nil;A.currentGuildMembers=nil;A.guildComplete=false
+    C.InvalidateRoster();C.guildRequestedAt=nil
+    if A.Group and A.Group.ProfileChanged then A.Group.ProfileChanged(old) end
+end
+
+function S.SelectGuild()
+    local db=A.db;if not db then return end
+    local g,scope,wait=GP.Current(now())
+    if not g then
+        S.bindStatus=wait
+        if IsInGuild and not IsInGuild() then S.rejoin=true end
+        if not S.suspended then
+            if S.selectedDB then detach();S.rejoin=true end
+            S.suspended=true;S.guest=M.New();S.refreshProfile=true
+        end
+        return
     end
-    local scope=channel(g)
-    if d.guildSync and d.guildSync.scope and d.guildSync.scope~=scope then return false end
+    local current=db.profiles[db.profile]
+    if S.conflict and S.conflict.db==current and S.conflict.scope==scope then
+        S.bindStatus=S.conflict.reason
+        return
+    end
+    S.conflict=nil
+    if S.selectedScope==scope and S.selectedDB==current then return g,scope end
+    local name=GP.Choose(db,g,scope)
+    local switched=name~=db.profile or S.rejoin or (S.selectedScope and S.selectedScope~=scope)
+    local changed=S.selectedDB or S.suspended
+    if changed then
+        local wanted=H.loginWanted
+        detach()
+        H.loginWanted=wanted
+    end
+    S.suspended=nil;S.guest=nil;S.rejoin=nil
+    db.profile=name
+    local d=db.profiles[name]
+    S.selectedDB=d;S.selectedScope=scope
+    if not d.guildSync then d.guildSync={v=3,season=A.season,guild=g,scope=scope,entries={}} end
+    if switched then
+        H.loginConsumed=nil;H.loginWanted=true
+        local was=current.guildSync and current.guildSync.guild
+        S.profileNotice=was and was~=g and ('switched from '..was..' to '..g) or ('selected profile for '..g)
+    end
+    if changed or switched then S.refreshProfile=true end
+    S.bindStatus='loading guild profile'
+    return g,scope
+end
+
+local function bind(g,scope,d,step)
+    local old=d.guildSync
+    if d.season~=A.season or old.season~=A.season or old.v~=3 then
+        S.bindStatus='incompatible guild profile or season';return false
+    end
+    if old.guild~=g or (old.scope and old.scope~=scope) then
+        S.bindStatus='stored guild or realm conflict';return false
+    end
     if S.d~=d or S.scope~=scope or not S.bound then
         if C.Actor()=='local' then return false end
         S.bound=false
         S.d=d;S.guild=g;S.scope=scope
-        local old=d.guildSync;if not old then
-            d.guildSync={v=3,season=A.season,guild=g,entries={}}
-        elseif old.season~=A.season or old.v~=3 then return false end
         S.store=d.guildSync;T.review=nil;T.served=nil
         if S.loadingStore~=S.store then
             S.loadingStore=S.store;S.loadingAt=now();S.loadingCPU=H.CPU()
             S.projections={};S.replayCount=0;S.incrementalCount=0
+        end
+        S.loadPhase='guild check'
+        for id,env in pairs(S.store.entries) do
+            step()
+            local body=type(env)=='table' and env.body
+            if type(body)=='table' and type(body.g)=='string' and body.g~=scope then
+                S.bindStatus='stored history belongs to another guild or realm';return false
+            end
         end
         S.loadPhase='precision'
         while not R.Ready(d) do coroutine.yield() end
@@ -442,9 +524,11 @@ local function bind(step)
             if type(env)~='table' or type(env.body)~='table' or not X.ValidHex(env.body.pk,64)
                 or type(env.body.clock)~='number' or type(env.body.seq)~='number' or type(env.body.by)~='string' or type(env.body.deps)~='table' then
                 S.store.damaged=S.store.damaged or {};S.store.damaged[id]=true
-            elseif not currentEntry(env) then return false end
+            elseif not currentEntry(env) then S.bindStatus='incompatible history entry';return false
+            elseif not (S.store.damaged and S.store.damaged[id]) and env.body.g~=scope then
+                S.bindStatus='stored history belongs to another guild or realm';return false
+            end
         end
-        for id,env in pairs(S.store.entries) do step();if not (S.store.damaged and S.store.damaged[id]) and env.body.g~=scope then return false end end
         S.store.scope=scope
         S.eventIndex=nil;S.held=nil
         A.HistoryFingerprint.Attach(S.store,nil,step)
@@ -522,23 +606,24 @@ local function bind(step)
         S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};H.Reset(io);A.Versions.Reset(scope)
         S.startupMode=fast and 'cached' or 'replay';S.startupMs=math.max(H.CPU()-S.loadingCPU,1000*(now()-S.loadingAt))
         S.loadingStore=nil;S.tail=nil;S.transfer=nil;S.retries={};S.blocked={};S.pendingLive=nil
-        S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;N.Bind(directoryIO);if A.Group then A.Group.RefreshBinding(d) end
+        S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;S.bindStatus=nil;N.Bind(directoryIO);if A.Group then A.Group.RefreshBinding(d) end
     end
     return true
 end
 -- A cold startup (migration, unclean logout, repair) gets the same bounded
 -- worker as a network replay. Do not start it over at every roster callback.
 function S.Bind()
-    if not A.db then return false end
+    local g,scope=S.SelectGuild()
+    if not g then return false end
     local d=A.Data()
     if not d then return false end
-    if S.bound and S.d==d and S.guild==guild() and S.scope==channel(S.guild) and d.season==A.season
+    if S.bound and S.d==d and S.guild==g and S.scope==scope and d.season==A.season
         and S.store==d.guildSync and S.store.guild==S.guild and S.store.scope==S.scope then return true end
     local j=S.loadingJob
-    if not j or j.d~=d or j.guild~=guild() then
-        j={d=d,guild=guild()};S.loadingJob=j
+    if not j or j.d~=d or j.scope~=scope then
+        j={d=d,scope=scope};S.loadingJob=j
         j.co=coroutine.create(function()
-            return bind(function() if H.CPU()>=j.stop then coroutine.yield() end end)
+            return bind(g,scope,d,function() if H.CPU()>=j.stop then coroutine.yield() end end)
         end)
     elseif coroutine.status(j.co)=='running' or coroutine.status(j.co)=='normal' then return false end
     local from=H.CPU()
@@ -550,6 +635,13 @@ function S.Bind()
     S.loadingJob=nil
     S.early=ok and result and j.early or nil
     if not ok then error(result,0) end
+    if not result and S.bindStatus and S.bindStatus~='loading guild profile' then
+        -- Quarantine contradictory metadata without modifying the saved
+        -- profile or repeatedly scanning a rejected journal each frame.
+        S.conflict={db=d,scope=scope,reason=S.bindStatus}
+        detach()
+        S.suspended=true;S.guest=M.New();S.refreshProfile=true
+    end
     return result
 end
 function S.Authored(d,e)
@@ -1200,7 +1292,7 @@ local function handle(obj,peer,row,ch,first)
     elseif obj.t=='entry' then
         if type(obj.e)~='table' or type(obj.e.body)~='table' or obj.e.body.season~=A.season then return end
         local e=obj.e
-        if not currentEntry(e) then return end
+        if not currentEntry(e) or e.body.g~=S.scope then return end
         if e.sig~=nil or type(e.body.by)~='string' then return end
         -- Live: the server supplies the sender; never accept an authored change
         -- from a member. Historical relays use the negotiated FullHistory path.
@@ -1260,6 +1352,7 @@ function S.Receive(prefix,message,ch,peer)
     -- bounded burst for the active profile and run normal checks after bind.
     if S.loadingJob then
         local j=S.loadingJob
+        if j.scope~=GP.Scope(guild()) or j.d~=A.Data() then return end
         j.early=j.early or {}
         if #j.early<256 then j.early[#j.early+1]={prefix,message,ch,peer} end
         return
@@ -1484,7 +1577,7 @@ end
 function S.Pump(t)
     if not S.outPending or S.inactive or not S.bound or not S.registered or t<(S.sendAfter or 0)
         or S.lastSend and t-S.lastSend<.1-1e-8 then return end
-    if S.d~=A.Data() or guild()~=S.guild then return end
+    if not currentGuild() then return end
     if not S.queue[1] and not next(S.jobs) then S.outPending=false;return end
     S.lastSend=t;transmit()
     S.outPending=S.queue[1]~=nil or next(S.jobs)~=nil
@@ -1521,7 +1614,14 @@ local function lap(start,name)
 end
 function S.Tick()
     local mark=H.run and H.run.debug and H.CPU()
-    if not S.Bind() or not S.registered then S.inactive=true;return end
+    local bound=S.Bind()
+    if S.refreshProfile and (bound or S.suspended) then
+        S.refreshProfile=nil
+        if bound then C.RequestGuildRoster() end
+        local u=A.UI
+        if u and u.frame and u.frame:IsVisible() then u.Refresh() end
+    end
+    if not bound or not S.registered then S.inactive=true;return end
     if S.inactive then S.inactive=nil;S.lastHello=nil end
     S.Flush()
     mark=lap(mark,'bind + flush')
@@ -1593,7 +1693,7 @@ function S.Tick()
 end
 function S.MainStatus()
     if not S.registered then return 'Main sync: channel unavailable' end
-    if not S.Bind() then return 'Main sync: waiting for guild' end
+    if not S.Bind() then return 'Main sync: '..(S.bindStatus or 'waiting for guild') end
     local count=0;for _,r in pairs(S.notes) do if r.value.main then count=count+1 end end
     local s=S.diag;local m=N.metrics or {};return 'Main sync: '..count..' confirmed character links | directory sent '..(m.tx or 0)..', received '..(m.rx or 0)..' | '..(m.wait or 'local lookup')..' | directory partner: '..(m.partner or 'none')..
         (s.unmatched and (' | unmatched: '..s.unmatched..' ('..s.unknown..')') or '')..
@@ -1602,7 +1702,7 @@ end
 function S.HistoryStatus()
     if not S.registered or not S.Bind() then
         local r=R.run;if r and not r.done then return ('History sync: checking stored records %d/%d'):format(r.i-1,#r.ids) end
-        return 'History sync: waiting for guild'
+        return 'History sync: '..(S.bindStatus or 'waiting for guild')
     end
     local n,waiting=0,0;for _,v in pairs(S.head) do n=n+v.n end;for _ in pairs(S.staged) do waiting=waiting+1 end
     for _ in pairs(S.store.openReceipts or {}) do n=n+1 end
@@ -1636,6 +1736,7 @@ function S.FullCheck(e,checked)
 end
 function S.FullPut(e,context)
     if not currentEntry(e) then return nil,'record belongs to another season or protocol' end
+    if e.body.g~=S.scope or not currentGuild() then return nil,'record belongs to another guild or realm' end
     local old=S.store.entries[e.id]
     if old and not (S.store.damaged and S.store.damaged[e.id]) then return end
     if not consistent(e) then
@@ -1778,6 +1879,7 @@ function S.Init()
         local start=(H.Enabled() or A.SyncDebug.Enabled()) and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
         elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush();A.Startup.Save(S) end)
         else C.InvalidateRoster();S.members=nil;S.rankRetry=nil
+            S.SelectGuild()
             if event~='GUILD_ROSTER_UPDATE' then S.lastHello=nil;S.firstRoster=nil
             end -- Core coalesces roster events and supplies fresh rows via UseRoster.
             return
@@ -1824,6 +1926,9 @@ function S.Init()
             local fp=A.HistoryFingerprint.p
             local work=not S.loadingJob and ((A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey)
                 or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending())
+            if (main or work) and not currentGuild() then
+                S.SelectGuild();main=nil;work=nil
+            end
             if main and work then S.mainFirst=not S.mainFirst end
             if main and S.mainFirst and H.CPU()<S.frameStop then task('mains',N.Work,S.frameStop) end
             if work and H.CPU()<S.frameStop then task('work',S.Work,S.frameStop) end

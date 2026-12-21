@@ -11,7 +11,7 @@ local function readable(v) if issecretvalue and issecretvalue(v) then return nil
 local function call(fn,...) if not fn then return end;local ok,v=pcall(fn,...);if ok then return readable(v) end end
 local function norm(n) return type(n)=='string' and n:lower():gsub('[^%w]','') or nil end
 local function store()
-    local s=O.Store();if type(s.deaths)~='table' then s.deaths={} end
+    local s=O.Profile();if type(s.deaths)~='table' then s.deaths={} end
     local now=C.Now()
     for k,v in pairs(s.deaths) do if type(v)~='table' or not v.at or now-v.at>KEEP then s.deaths[k]=nil end end
     return s.deaths

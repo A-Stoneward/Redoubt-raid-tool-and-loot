@@ -62,13 +62,22 @@ local function raidScope(d,id)
     local r=id and d.raids[id]
     if r then return scope(id,r.start,r.owner or A.Drops.Owner(d,id)) end
 end
+-- Never use the last saved guild's run, timers or officer settings while its
+-- profile is suspended. Party-only state can still live in memory.
+local guestStore
+function G.LocalStore()
+    if not (A.Sync and A.Sync.suspended) then return A.db end
+    guestStore=guestStore or {profile='Guest'}
+    return guestStore
+end
 -- One current/last run per character and profile. Never serialize a DB/frame reference.
 local function memory()
     if not A.db then return end
     local actor=C.FullNameKey(C.Actor());if not actor or actor=='local' then return end
-    local key=(A.db.profile or '')..':'..actor
-    A.db.groupRuns=A.db.groupRuns or {}
-    return A.db.groupRuns,key
+    local db=G.LocalStore()
+    local key=(db.profile or '')..':'..actor
+    db.groupRuns=db.groupRuns or {}
+    return db.groupRuns,key
 end
 function G.RunMemory(k,r,id)
     local store,key=memory();if not store or not k then return end
@@ -161,12 +170,29 @@ local function closeScope(k)
     for id,o in pairs(G.offers) do if o.scope==k then G.offers[id]=nil end end
     if G.current and not G.offers[G.current] then G.current=nil end
 end
-function G.Reset()
+function G.Reset(silent)
     A.Loot.preview=nil
     G.copyScope=nil;G.copies=nil;G.fastWait=nil;G.repeatOpen=nil;G.results=nil;G.fastReply=nil
     G.readyVersion=nil
     if A.DropWire then A.DropWire.Reset() end
-    G.waitingOffers=nil;G.remoteRaid=nil;G.queue={};G.incoming={};G.offers={};G.published=setmetatable({},{__mode='k'});G.active=nil;G.current=nil;G.peers=nil;G.asked=nil;G.lastReply=nil;G.alerts=nil;G.relayed=nil;refresh()
+    G.waitingOffers=nil;G.remoteRaid=nil;G.queue={};G.incoming={};G.offers={};G.published=setmetatable({},{__mode='k'});G.active=nil;G.current=nil;G.peers=nil;G.asked=nil;G.lastReply=nil;G.alerts=nil;G.relayed=nil
+    if not silent then refresh() end
+end
+-- Detach without ending the stored raid or redrawing the outgoing profile.
+-- Keep the physical party GUID and transport duplicate filter across rebinds.
+function G.ProfileChanged(oldDB)
+    if oldDB then oldDB.activeRaid=nil end
+    G.Reset(true)
+    guestStore,cachedRows,cacheDB=nil,nil,nil
+    G.database,G.bindingDB,G.binding,G.lastScope,G.lastRunNotice=nil,nil,nil,nil,nil
+    G.departure,G.leaveAt,G.lostStamp,G.disbanding=nil,nil,nil,nil
+    G.lootScope,G.warnedNames,G.warnedMethod,G.stacked=nil,nil,nil,nil
+    G.closedRaids={}
+    if A.Chat then A.Chat.since=now() end
+    for _,name in ipairs({'Loot','Drops','Buffs','OfficerTools','UI'}) do
+        local module=A[name]
+        if module and module.ProfileChanged then module.ProfileChanged() end
+    end
 end
 function G.Ready()
     local d=A.db and A.Data();local channel=G.Channel()
