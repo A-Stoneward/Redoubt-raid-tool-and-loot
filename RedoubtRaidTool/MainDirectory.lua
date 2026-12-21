@@ -194,6 +194,30 @@ local function pages(q,k,items,extra)
         send(k,q,body,k..':'..(extra or 0)..':'..page);step()
     end
 end
+-- A compact request is also a valid legacy full-directory request. Keep
+-- pages bounded on both sides; a revision and author shared by many rows
+-- use a single dictionary entry per page.
+local function compressed(q,items)
+    local blocks={}
+    local function split(first,last)
+        local rows={}
+        for i=first,last do rows[#rows+1]=items[i] end
+        local wire=A.Wire.Encode(rows,step,true)
+        local packed=#wire<=24576 and A.Deflate:EncodeForPrint(A.Deflate:CompressDeflate(wire,{level=4},step))
+        if packed and #packed<=6144 then
+            blocks[#blocks+1]={z=packed,len=#wire,h=q.pin.hash}
+        else
+            local mid=math.floor((first+last)/2);assert(mid<last)
+            split(first,mid);split(mid+1,last)
+        end
+        step()
+    end
+    for i=1,#items,160 do split(i,math.min(i+159,#items)) end
+    for i,body in ipairs(blocks) do
+        body.page=i;body.pages=#blocks
+        send('bundle',q,body,'bundle:'..i);step()
+    end
+end
 function N.Query(why)
     if N.rx then return end
     N.asked=true;N.serial=N.serial+1
@@ -260,22 +284,28 @@ function N.Raw(m,peer,rank,ch)
 end
 function N.Tick(ready)
     local t=clock()
-    if ready and not N.asked then N.Query() end
+    if ready and not N.asked then
+        if N.rosterStamp and t-N.rosterStamp<=5 and A.Access.CanEdit(A.Sync.d)
+            and not A.LocalHistory.Recovery(A.Sync.d) and not A.Sync.store.damaged then
+            N.asked=true;N.metrics.finish=t;N.metrics.wait='complete';N.metrics.source='local Officer Notes'
+            N.metrics.roster=N.rosterStamp
+        else N.Query() end
+    end
     local r=N.rx
     if r and not r.peer and r.queryAt then
         local best,chosen
         for p,o in pairs(r.offers) do
             if A.Sync.GuildPeer(p) and (not best or o.score>best.score or o.score==best.score and (o.n>best.n or o.n==best.n and p<chosen)) then best=o;chosen=p end
         end
-        if best and (best.score==2 or t-r.queryAt>=10) then
+        if best and (best.score==2 or t-r.queryAt>=2.5) then
             r.peer=chosen;r.offer=best;r.at=t
             N.metrics.partner=chosen;N.metrics.expected=best.n;N.metrics.source=best.score==2 and 'officer directory' or 'confirmed guild directory'
             schedule(function()
                 local pin=snapshot();if r.closed then return end
                 if best.hash==pin.hash then finish(r,'same directory');return end
-                r.empty=pin.n==0;r.hashes={};r.data={};r.seen={};r.wanted={};r.remaining=0
-                N.metrics.wait=r.empty and 'receiving directory' or 'comparing character revisions'
-                send('get',r,{h=best.hash,empty=r.empty},'get')
+                r.empty=true;r.hashes={};r.data={};r.seen={};r.wanted={};r.remaining=0
+                N.metrics.wait='receiving directory'
+                send('get',r,{h=best.hash,empty=true,compact=1},'get')
             end,r)
         elseif t-r.queryAt>=10 then finish(r,'no compatible directory partner') end
     elseif r and (t-r.start>300 or r.peer and t-r.at>30) then finish(r,'incomplete: partner timed out') end
@@ -295,7 +325,8 @@ function N.Handle(o,peer,ch)
                 local items={};for _,k in ipairs(q.pin.keys) do local v=q.pin.v[k]
                     items[#items+1]=o.empty and v or {k,v[4],v[5],v[6],q.pin.h[k]};step()
                 end
-                pages(q,o.empty and 'data' or 'index',items)
+                if o.empty and o.compact==1 then compressed(q,items)
+                else pages(q,o.empty and 'data' or 'index',items) end
             end,q)
         else
             if not q.sent or not num(o.part,625) or o.part<1 or q.parts[o.part] or type(o.keys)~='table' or #o.keys>16 then return end
@@ -306,8 +337,30 @@ function N.Handle(o,peer,ch)
         end
         return
     end
-    if not r or r.run~=o.run or r.peer~=peer or not r.hashes or o.h~=r.offer.hash or
+    if o.k=='bundle' then
+        if not r or r.run~=o.run or r.peer~=peer or not r.hashes or o.h~=r.offer.hash or
+            not num(o.pages,r.offer.n) or not num(o.page,o.pages) or o.page<1 or
+            r.mode and r.mode~='bundle' or r.expected and r.expected~=o.pages or r.seen[o.page] then return end
+        r.mode='bundle';r.expected=o.pages;r.seen[o.page]=true;r.at=clock()
+        schedule(function()
+            assert(type(o.z)=='string' and #o.z<=6144)
+            local raw,extra=A.Deflate:InflateLimited(assert(A.Deflate:DecodeForPrint(o.z)),o.len)
+            assert(raw and #raw==o.len and extra==0)
+            local rows=A.Wire.Decode(raw,step)
+            assert(type(rows)=='table' and #rows>0 and #rows<=160)
+            for _,v in ipairs(rows) do
+                assert(checkData(v) and not r.data[v[1]])
+                r.data[v[1]]=v;r.hashes[v[1]]=rowHash(v);step()
+            end
+            r.n=(r.n or 0)+#rows;r.pages=(r.pages or 0)+1
+            assert(r.n<=r.offer.n)
+            if r.pages==r.expected then assert(r.n==r.offer.n);r.ready=true;complete(r) end
+        end,r)
+        return
+    end
+    if not r or r.mode=='bundle' or r.run~=o.run or r.peer~=peer or not r.hashes or o.h~=r.offer.hash or
         (o.k~='index' and o.k~='data') or not num(o.page,625) or not num(o.pages,625) or o.page<1 or o.page>o.pages then return end
+    r.mode='legacy'
     local original=r.empty or o.k=='index'
     if (r.empty and o.k~='data') or (original and (o.part or o.pages~=math.ceil(r.offer.n/16))) or
         (not original and (not num(o.part,625) or o.pages~=1 or not r.needs or not r.needs[o.part])) then return end

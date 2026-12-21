@@ -93,6 +93,26 @@ return function(a,make,names,main,ranks,clock,advance)
  end
  ranks[21]='Officer'
  print('PASS: member waits, three privileged ranks fast-finish once, wrong or absent root cannot finish')
+ -- Drop a reply from an already known compatible player. Require a fresh
+ -- root, not another version whisper, and actually consume the missing rows.
+ net={};wire={}
+ c=spawn(22,one);last=spawn(21,four);settle()
+ c.Versions.Receive('RV?|1.0.8|456-123','GUILD',key(21),{name=names[21]},function()end)
+ c.Sync.RefreshHistory();r=assert(c.HistorySync.run)
+ local whisper,fp=0,0
+ for i=1,1300 do
+  step(function(from,pre,msg,ch,to)
+   if from==21 and msg:sub(1,4)=='FV!|' then return false end
+   if from==22 and ch=='WHISPER' and c.Compat.RosterNameKey(to)==key(21) then
+    if msg:sub(1,4)=='RV?|' then whisper=whisper+1 end
+    if msg:sub(1,5)=='HF2?|' then fp=fp+1 end
+   end
+   return true
+  end)
+  if not c.HistorySync.run then break end
+ end
+ assert(whisper==0 and fp>=1 and r.completed==1 and r.rx==3 and c.FullHistory.ReadyRoot()==final,c.SyncDebug.Live(r))
+ print('PASS: cached version, lost discovery, fresh comparison and 3 missing records')
  local R=a.Rules;local item={item='item:90001',itemLevel=100,quality=4,equipLoc='INVTYPE_RELIC'}
  local cfg=R.Defaults();assert(R.OfferPrices({rules=cfg},item).ALL.cost==20)
  local frozen=R.Quote({rules=cfg},item,'SHAMAN');frozen.slot='totem'
@@ -169,12 +189,14 @@ return function(a,make,names,main,ranks,clock,advance)
  assert(net[3].HistorySync.last=='full sync over, synced 2 databases')
  assert(net[1].FullHistory.ReadyRoot()~=net[3].FullHistory.ReadyRoot())
  local v=net[1];local s=v.Sync
+ -- Keep discovery open while a selected member changes guild.
+ guilds[4]='A';v.Sync.frame:OnEvent('GUILD_ROSTER_UPDATE')
  v.Sync.RefreshHistory();local changed=v.HistorySync.run
  pump(20)
  assert(changed.selected[key(2)])
  local rejected
  v.HistorySync.io.raw('RV?|1.0.8|123-45-67',names[2],function(sent)rejected=not sent end)
- guilds[2]='B';net[2]=nil
+ guilds[4]='B';guilds[2]='B';net[2]=nil
  for _,b in pairs(net) do b.Sync.frame:OnEvent('GUILD_ROSTER_UPDATE') end
  for _,i in ipairs({2,3,5}) do
   assert(not s.GuildPeer(names[i]))

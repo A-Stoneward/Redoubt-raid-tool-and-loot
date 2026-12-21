@@ -6,6 +6,8 @@ local J,M=A.Journal,A.Model
 function J.Incremental(S,env,step)
     local o=env.body.op;local base,d=S.canonical,S.d
     if not o or o.restore or o.setup or d.pendingSetup or env.body.base then return end
+    -- A replacement can affect later decays and floor-clamped GP entries.
+    for _,s in pairs(o.loot or {}) do if s.replaced then return end end
     if not S.eventIndex then
         local ix,guids={},{}
         for id,s in pairs(base.lootSessions or {}) do step();if s.eventID and s.status~='undone' then guids[s.guid]=id end end

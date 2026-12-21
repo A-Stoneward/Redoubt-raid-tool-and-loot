@@ -88,7 +88,7 @@ return function(a,clients,names,main,rid,clock,wait,all,chat,corpse,link)
  assert(bid.status=='bidding' and bid.dropUnit==2 and bid.dropKey==bank.dropKey)
  assert(not pcall(a.Loot.DisposeDrop,second,'disenchanted'))
  wait('other copy still bids',function()return all(function(c,idx)
-  local x=c.Data().lootSessions or {};return x[bid.id] and x[bid.id].status=='bidding' and (idx>20 or #c.Group.TabSessions()==1)
+  local t=c.Group.TabSessions();return idx>20 and #t==0 or idx<=20 and #t==1 and t[1].sid==bid.id and t[1].s=='bidding'
  end)end)
  print('PASS: rare excluded, late legendary preserved, specific-copy dispositions replicated to 23, no warning/GP, second copy bids, consumable rules')
 end

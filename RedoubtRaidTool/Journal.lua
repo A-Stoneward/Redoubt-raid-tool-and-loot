@@ -16,6 +16,7 @@ function J.ID(d,nextID)
 end
 function J.State(d,step,skipLedger)
     local t={};for _,k in ipairs(fields)do if not skipLedger or k~='ledger' then t[k]=M.Copy(d[k],step) end end
+    for id,s in pairs(t.lootSessions or {}) do if s.transient then t.lootSessions[id]=nil end end
     for _,r in pairs(t.raids)do r.members=nil;r.participants=nil;r.breakUntil=nil end
     return t
 end
@@ -27,6 +28,7 @@ end
 -- Raid progress and balances are projections of the immutable event stream.
 function J.Meta(d,step)
     local t={players={},characters=M.Copy(d.characters,step),classes=M.Copy(d.classes,step),ranks=M.Copy(d.ranks,step),rules=M.Copy(d.rules,step),loot=M.Copy(d.lootSessions or {},step),drops={},rowRefs={}}
+    for id,s in pairs(t.loot) do if s.transient then t.loot[id]=nil end end
     for k,p in pairs(d.players)do if step then step() end; t.players[k]={name=p.name,rank=p.rank}end
     for id,r in pairs(d.raids)do if step then step() end; if r.drops then t.rowRefs[id]=r.drops;t.drops[id]={rows=M.Copy(r.drops,step),rev=r.dropRevision or 0,master=r.dropMaster,witness=r.dropWitness}end end
     return t
@@ -110,6 +112,7 @@ end
 function J.Delta(d,meta,count,touched)
     local o={};local edits={}
     local function diff(kind,id,value,previous)
+        if kind=='loot' and value.transient then return end
         if not equal(value,previous) then
             if kind=='loot' and previous and previous.status=='bidding' and value.status=='bidding' and J.BidDiff(previous,value) then return end
             local v=M.Copy(value);edits[kind]=edits[kind] or {};edits[kind][id]=v
@@ -399,6 +402,43 @@ local function orderEntries(t,step)
     return t
 end
 J.OrderEntries=orderEntries
+-- Never remove a transaction from the author's stream. A normal reversal
+-- also works on older peers. Here the replaced receipt and its reversal
+-- disappear together, including on a replay from a completely empty client.
+function J.RetireLoot(d,id,s,step)
+    local old=(d.lootSessions or {})[id]
+    if not old or old.guid~=s.guid or old.raid~=s.raid or old.owner~=s.owner then return end
+    if old.eventID then
+        if s.status~='undone' or not s.undoEvent or old.eventID~=s.eventID then return end
+        local keep,gp,reversed={},nil,false
+        for _,e in ipairs(d.ledger) do
+            if step then step() end
+            if e.lootSession==id then
+                gp=e.before
+            elseif e.undoLoot==id then
+                assert(e.id==s.undoEvent and e.main==old.main and e.currency=='gp' and
+                    (e.delta==-old.gp or e.after==M.MIN_GP and e.before-old.gp<=M.MIN_GP),'Invalid replacement receipt.')
+                reversed=true
+            else
+                if gp and e.main==old.main and e.currency=='gp' then
+                    local delta=e.requestedDelta or e.delta
+                    local nextGP=math.max(M.MIN_GP,math.min(100000000,e.decay and gp*.8 or gp+delta))
+                    e=M.Copy(e);e.before=gp;e.after=nextGP
+                    if e.kind~='loot' then
+                        if e.manual and nextGP~=gp+delta then e.requestedDelta=delta end
+                        e.delta=nextGP-gp
+                    end
+                    gp=nextGP
+                end
+                keep[#keep+1]=e
+            end
+        end
+        assert(gp and reversed,'Missing replacement receipt.')
+        d.players[old.main].gp=gp;d.ledger=keep
+    end
+    d.lootSessions[id]=nil
+    return true
+end
 function J.Project(entries,start,step)
     for _,env in pairs(entries)do if step then step() end; assert(env.body.season==A.season,'Entry belongs to a different history.') end
     if start then assert(start.season==A.season,'Wrong history baseline.') end
@@ -508,6 +548,9 @@ function J.Project(entries,start,step)
                 end
                 d.ledger[#d.ledger+1]=e
             end
+        end
+        for id,s in pairs(o.loot or {}) do
+            if s.replaced and C.FullNameKey(s.owner)==env.body.by and J.RetireLoot(d,id,s,step) and guids[s.guid]==id then guids[s.guid]=nil end
         end
         for id,v in pairs(o.drops or {})do applyDrops(d,id,v,env.body.by) end
     end

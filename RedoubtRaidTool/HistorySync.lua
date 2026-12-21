@@ -129,7 +129,14 @@ function H.Raw(m,peer,rank,ch)
         elseif op=='!' and ch=='WHISPER' and A.Versions.challenge==id then
             local ok,reply=A.Versions.Receive('RV!|'..ver..'|'..id,ch,peer,row,H.io.raw)
             local r=H.run
-            if ok and reply==id and r and r.id==id and not r.discoveryDone and A.Versions.Allows(peer) then
+            if ok and reply==id and r and r.id==id and not r.discoveryDone then
+                if not A.Versions.Allows(peer) then
+                    if r.mode=='full' then
+                        local k=C.RosterNameKey(peer)
+                        if k then r.answered=r.answered or {};r.answered[k]=true end
+                    end
+                    return true
+                end
                 heard(r,peer,rank)
                 if r.mode=='full' then
                     A.FullHistory.Discovery(r,r.selected[peer],root)
@@ -275,13 +282,22 @@ function H.Handle(o,peer,ch)
 end
 -- Version-only probes: no manifests or records go to an unconfirmed peer.
 -- Direct roster probes are exclusive to manual full scans.
-local function probeList(r,any)
+local function everyoneAnswered(r)
+    if not r.broadcastAt or not r.answered or not H.io.member(C.Actor()) then return false end
+    local self=C.RosterNameKey(C.Actor())
+    for _,row in ipairs(A.Sync.members or {}) do
+        local k=C.RosterNameKey(row.name)
+        if row.online and k~=self and (not k or not r.answered[k]) then return false end
+    end
+    return true
+end
+local function probeList(r)
     H.io.member(C.Actor()) -- refresh the shared roster cache if stale
     local list,seen={},{};local self=C.RosterNameKey(C.Actor())
     for _,row in ipairs(A.Sync.members or {}) do
         local k=C.RosterNameKey(row.name);local p=A.Versions.Peer(row.name)
         if row.online and k and k~=self and not seen[k] and not (r.answered and r.answered[k])
-            and (not p or A.Versions.Allows(row.name)) then
+            and not (r.tried and r.tried[k]) then
             seen[k]=true
             list[#list+1]={key=k,to=p and p.address or row.name:gsub('%-$',''),officer=C.WriterRank(row.rank) and true or false,known=p~=nil}
         end
@@ -294,18 +310,34 @@ local function probeList(r,any)
     return list
 end
 local function discoveryReady(r,t)
-    local any=false;for peer in pairs(r.peers) do if A.Versions.Allows(peer) then any=true;break end end
-    if not r.probes then
+    if everyoneAnswered(r) then r.probes=r.probes or {};r.pos=r.pos or 1;return true end
+    if not r.probes or r.roster~=A.Sync.members then
         if not r.broadcastAt and t-r.start<12 then return false end
         if r.broadcastAt and t-r.broadcastAt<3 then return false end
-        r.probes=probeList(r,any);r.pos=1;r.probeAt=t;r.lastProbe=t
+        r.tried=r.tried or {}
+        local pending=probeList(r);r.roster=A.Sync.members
+        r.probes=r.probes or {};r.pos=r.pos or 1
+        for i=#r.probes,r.pos,-1 do r.probes[i]=nil end
+        for _,p in ipairs(pending) do r.probes[#r.probes+1]=p end
+        r.probeAt=r.probeAt or t;r.lastProbe=r.lastProbe or t
     end
     if r.probeQueued then return false end
-    while r.probes[r.pos] and r.answered and r.answered[r.probes[r.pos].key] do r.pos=r.pos+1 end
+    while r.probes[r.pos] do
+        local p=r.probes[r.pos];local known=A.Versions.Peer(p.key)
+        if not (r.answered and r.answered[p.key]) then
+            if not known or known.offline then break end
+            -- Skip the version-only whisper. A cached version cannot prove
+            -- equality: queue a fresh fingerprint comparison for silent peers.
+            if A.Versions.Allows(p.key) and not r.selected[p.key] then
+                A.FullHistory.Enqueue(r,p.key)
+            end
+        end
+        r.tried[p.key]=true;r.pos=r.pos+1
+    end
     local p=r.probes[r.pos]
     if p then
         if t>=r.probeAt then
-            r.pos=r.pos+1;r.probeQueued=true;r.probeTarget=p.to
+            r.tried[p.key]=true;r.pos=r.pos+1;r.probeQueued=true;r.probeTarget=p.to
             H.io.raw('RV?|'..A.version..'|'..r.id,p.to,function(sent)
                 r.probeQueued=nil;r.probeAt=clock()+.2
                 if sent then r.lastProbe=clock() end
@@ -313,7 +345,7 @@ local function discoveryReady(r,t)
         end
         return false
     end
-    return t-r.lastProbe>=4
+    return t-r.lastProbe>=1.5
 end
 local function tick()
     local t=clock()
@@ -336,7 +368,7 @@ local function tick()
     A.FullHistory.Tick(t)
     local r=H.run;if not r then return end
     if r.mode=='full' then
-        if not r.discoveryDone and t>=r.discover then
+        if not r.discoveryDone then
             if discoveryReady(r,t) then r.discoveryDone=t
             elseif t-r.start>math.max(45,12+#(r.probes or {})*1.5) then r.discoveryDone=t;r.discoveryTimedOut=true end
         end

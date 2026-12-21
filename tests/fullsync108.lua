@@ -243,7 +243,7 @@ local function measure(n,silent,fps,mode)
  print(('RESULT %s %s %d FPS %d app %d silent | bind %.3f | RTT %.3f | last reply %.3f | matched %.3f | discovery %.3f | sync %.3f | including startup %.3f | confirmed %d | probes %d | FV? %d FV! %d HF2? %d | RX/TX %d/%d | %s'):format(c.version,mode,fps,n,silent,init,(r.first or 0)-(r.broadcastAt or 0),lastReply,lastMatched,(r.discoveryDone or 0)-r.start,T-r.start,T-start,count,probes,scans,response,requests,c.SyncTrace.Received(r),r.tx,tostring(h.last)))
  io.stdout:flush()
  assert(r.tx==0 and c.SyncTrace.Received(r)==0 and c.FullHistory.ReadyRoot()==root and not h.run)
- if mode=='full' and c.version=='1.0.8' then assert(lastMatched==lastReply and requests==0) end
+ if mode=='full' and c.version~='1.0.7' then assert(lastMatched==lastReply and requests==0) end
  if mode=='full' then assert(count==n and r.completed==n and #r.probes==silent and probes==silent and scans==1 and response==n and not h.last:find('partial'),table.concat(c.msgs,' | '))
  else assert(h.last=='login sync over, no updates') end
 end

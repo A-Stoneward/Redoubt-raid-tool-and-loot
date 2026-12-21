@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.8'
+A.version='1.0.9'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -131,7 +131,10 @@ function A.SyncRaid(requestGuild,observeNotes)
     local guild,complete,observed,online=A.Compat.SharedGuildMembers(requestGuild or observeNotes)
     if complete and A.Sync then A.Sync.UseRoster(guild) end
     if observed and A.Sync then A.Sync.PublishNotes(A.Data(),observed,online)
-    elseif complete and (requestGuild or observeNotes) and A.MainDirectory.observed then A.MainDirectory.Observe(A.Data(),nil) end
+    elseif requestGuild or observeNotes then
+        A.MainDirectory.rosterStamp=nil
+        if complete and A.MainDirectory.observed then A.MainDirectory.Observe(A.Data(),nil) end
+    end
     if complete and not A.Journal.Equal(A.Data().guildSnapshot,guild) then A.Data().guildSnapshot=A.Model.Copy(guild) end
     A.guildComplete=complete
     A.currentGuildMembers=complete and guild or A.Data().guildSnapshot or guild

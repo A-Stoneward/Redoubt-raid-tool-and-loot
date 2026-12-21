@@ -241,13 +241,17 @@ function D.BagReadiness(sp,zone,staff,countItem)
   local any=false;local pooled={}
   for _,rule in ipairs(sp.rules[key]) do
    if rule.hand~='staff' or staff~=false then
-    local req={name=rule.title or alternativeTitles[rule.detail] or rule.options[1].effect,have=0}
+    local req={items={},name=rule.title or alternativeTitles[rule.detail] or rule.options[1].effect,have=0}
     local seen,byEffect,parts={},{},{}
     for _,v in ipairs(rule.options) do
      local id=v.itemID
      if id and not seen[id] and (not v.localFlask or zones[zone]) then
       any=true;seen[id]=true
       local n=count(id)
+      local option={item=v,count=n}
+      req.items[#req.items+1]=option
+      section.items=section.items or {}
+      if not pooled[id] then section.items[#section.items+1]=option end
       accumulate(req,n)
       if not pooled[id] then accumulate(section,n);pooled[id]=true end
       if key=='food' or alternativeTitles[rule.detail] then
@@ -275,27 +279,71 @@ function D.BagReadiness(sp,zone,staff,countItem)
  end
  return overall,rows
 end
-function D.Guide(cls,sp)
- local sections={}
- for i,key in ipairs(D.keys) do
-  local rows={};sections[i]={headings[i][1],headings[i][2],rows}
-  for _,rule in ipairs(sp.rules[key]) do
-   if rule.hand=='staff' then
-    rows[#rows+1]={label='With a staff equipped, choose one:',note=true}
-   elseif rule.detail=='Poison' or rule.detail=='Imbue' then
-    rows[#rows+1]={label=rule.detail=='Poison' and 'One poison on each of both weapons:' or 'One imbue per equipped weapon:',note=true}
-   end
-   local last,restricted
-   for _,v in ipairs(rule.options) do
-    if v.localFlask and not restricted then
-     rows[#rows+1]={label='Hyjal / Barrow Deeps only:',note=true};restricted=true;last=nil
-    end
-    local effect=rule.title or v.effect
-    if not last or last.label~=effect then last={label=effect};rows[#rows+1]=last end
-    last[#last+1]=v
+-- Use the readiness rules for both views. Never turn unknown stock into a
+-- purchase recommendation. Spells (shaman imbues) have no bag requirement.
+function D.Supplies(sp,zone,staff,count)
+ local _,sections=D.BagReadiness(sp,zone,staff,count)
+ local plan={rows={},needs={},shopping={},ready=0,partial=0,missing=0,unknown=0}
+ local byID,choices={},{}
+ local function add(i,row)
+  row.category=headings[i][1];row.index=#plan.rows+1
+  plan.rows[row.index]=row
+  if row.status~='na' then plan[row.status]=plan[row.status]+1 end
+  if row.status=='partial' or row.status=='missing' then
+   row.need=row.target-row.have;row.left=row.need
+   plan.needs[#plan.needs+1]=row
+  end
+  for _,o in ipairs(row.items) do
+   local id=o.item.itemID
+   if id then
+    local x=byID[id]
+    if not x then x={item=o.item,rows={}};choices[#choices+1]=x;byID[id]=x end
+    x.rows[#x.rows+1]=row;o.covers=x.rows
    end
   end
-  if #rows==0 then rows[1]={label='None required',note=true} end
  end
- return sections
+ for i,s in ipairs(sections) do
+  if s.perRequirement then
+   for _,r in ipairs(s.details) do add(i,r) end
+   for _,rule in ipairs(sp.rules[D.keys[i]]) do
+    if rule.detail=='Imbue' then
+     local r={name='Weapon imbue',items={},status='na'}
+     for _,v in ipairs(rule.options) do r.items[#r.items+1]={item=v} end
+     add(i,r)
+    end
+   end
+  elseif s.status~='na' then
+   s.name=i==3 and 'Choose one' or i==4 and 'Per weapon' or #s.items>1 and 'Choose one' or s.items[1].item.effect
+   add(i,s)
+  end
+ end
+ -- Re-evaluate coverage after each purchase. Buy enough to finish the
+ -- smallest outstanding deficit first, then combine repeated suggestions.
+ while true do
+  local best,n,qty=nil,0
+  for _,x in ipairs(choices) do
+   local score,min=0,math.huge
+   for _,r in ipairs(x.rows) do if r.left and r.left>0 then
+    score=score+1;min=math.min(min,r.left)
+   end end
+   if score>n or score==n and x.buy and not (best and best.buy) then best,n,qty=x,score,min end
+  end
+  if n==0 then break end
+  if not best.buy then
+   best.buy={item=best.item,count=0,rows={},names={}}
+   plan.shopping[#plan.shopping+1]=best.buy
+  end
+  local b=best.buy;b.count=b.count+qty
+  for _,r in ipairs(best.rows) do if r.left and r.left>0 then
+   if not r.suggestion then
+    r.suggestion=b;b.rows[#b.rows+1]=r
+    b.names[#b.names+1]=r.name=='Choose one' and r.category or r.name
+   end
+   r.left=math.max(0,r.left-qty)
+  end end
+ end
+ table.sort(plan.shopping,function(a,b)return a.rows[1].index<b.rows[1].index end)
+ plan.total=plan.ready+plan.missing+plan.partial+plan.unknown
+ plan.after=plan.ready+#plan.needs
+ return plan
 end

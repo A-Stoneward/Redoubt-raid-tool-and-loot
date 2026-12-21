@@ -135,6 +135,9 @@ function P.Restore(d,repairs,step)
         or type(mark.patch)~='table' or type(mark.head)~='table' or not clean(d,g) or (repairs and repairs.fixed>0) then return end
     local v=A.HistoryFingerprint.View()
     if not v or v.g~=g or not v.root or v.root~=mark.root or v.n~=mark.n or next(v.bad) then return end
+    -- An older client can cache a visible reversal before it understands
+    -- replacements. Reproject only those caches; clean upgrades stay fast.
+    for _,s in pairs(d.lootSessions or {}) do if step then step() end;if s.replaced then return end end
     local state,check,_,a=snapshot(d,mark.head,v.root,mark.patch,step,mark.format==1)
     if check and check==mark.checksum then P.running=a;return state,mark.head,mark.patch end
 end

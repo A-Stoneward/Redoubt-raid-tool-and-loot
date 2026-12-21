@@ -149,7 +149,13 @@ G.closedRaids={}
 local function closeScope(k)
     if not k then return end
     G.closedRaids[k]=true
-    local m=G.RunMemory(k);if m then m.left=true;m.grouped=nil;m.capture=nil;m.feed=nil;m.offers=nil end
+    local m=G.RunMemory(k)
+    if m then
+        local d=A.Data()
+        for id,s in pairs(d.lootSessions or {}) do if s.transient and s.raid==m.id then d.lootSessions[id]=nil end end
+        A.Loot.Invalidate()
+    end
+    if m then m.left=true;m.grouped=nil;m.capture=nil;m.feed=nil;m.offers=nil;m.copies=nil end
     if G.remoteRaid and G.remoteRaid.scope==k then G.remoteRaid=nil end
     if m and G.binding==m.id then G.binding=nil;A.Data().activeRaid=nil end
     for id,o in pairs(G.offers) do if o.scope==k then G.offers[id]=nil end end
@@ -157,7 +163,7 @@ local function closeScope(k)
 end
 function G.Reset()
     A.Loot.preview=nil
-    G.fastWait=nil;G.repeatOpen=nil;G.results=nil;G.fastReply=nil
+    G.copyScope=nil;G.copies=nil;G.fastWait=nil;G.repeatOpen=nil;G.results=nil;G.fastReply=nil
     G.readyVersion=nil
     if A.DropWire then A.DropWire.Reset() end
     G.waitingOffers=nil;G.remoteRaid=nil;G.queue={};G.incoming={};G.offers={};G.published=setmetatable({},{__mode='k'});G.active=nil;G.current=nil;G.peers=nil;G.asked=nil;G.lastReply=nil;G.alerts=nil;G.relayed=nil;refresh()
@@ -252,6 +258,55 @@ function G.ActiveOffer()
     end
     return best
 end
+-- One monotonic session ID per physical item and raid, including the saved
+-- group snapshot. An older close/result must never resurrect the first bid.
+local function copies(k)
+    local m=G.RunMemory(k)
+    if m then m.copies=m.copies or {};return m.copies end
+    if G.copyScope~=k then G.copyScope=k;G.copies={} end
+    return G.copies
+end
+function G.TrackCopy(k,guid,sid,owner)
+    if not k or not guid then return true end
+    local ids=copies(k)
+    if ids[guid] and ids[guid]>sid then return false end
+    ids[guid]=sid
+    local m=G.RunMemory(k)
+    local function discard(offers)
+        for id,o in pairs(offers or {}) do
+            if o.scope==k and o.guid==guid and (o.sid<sid or o.sid==sid and owner and key(o.owner)~=key(owner)) then
+                offers[id]=nil
+                if G.current==id then G.current=nil end
+                if A.Loot.preview and A.Loot.preview.id==id then A.Loot.preview=nil end
+                local token=id:match(':(loot%-.+)$')
+                if token then
+                    for i=#G.queue,1,-1 do if G.queue[i].topic==token..':full' then table.remove(G.queue,i) end end
+                    for a in pairs(G.alerts or {}) do if a:sub(1,#token)==token then G.alerts[a]=nil end end
+                end
+            end
+        end
+    end
+    discard(G.offers);discard(m and m.offers)
+    local d=A.Data()
+    for id,s in pairs(A.Loot.CurrentSessions(d)) do
+        if s.guid==guid and s.transient and (id<sid or id==sid and owner and key(s.owner)~=key(owner)) then
+            d.lootSessions[id]=nil;A.Loot.Invalidate()
+        end
+    end
+    return true
+end
+-- A guild settlement can still arrive if the group open/close was lost.
+-- Do not keep a cached bid or a former winner visible after that settlement.
+function G.Settled(op)
+    if not op or not op.loot then return end
+    local d=A.Data();local k=G.CurrentScope()
+    if not k then return end
+    for id,s in pairs(op.loot) do if s.raid==d.activeRaid and s.guid then
+        local final=(d.lootSessions or {})[id]
+        if s.replaced and not final then G.TrackCopy(k,s.guid,id+1)
+        elseif final and final.guid==s.guid then G.TrackCopy(k,s.guid,id) end
+    end end
+end
 local function offerID(s) return key(s.originalOwner or s.owner)..':loot-'..string.format('%.0f',s.id)..'-'..s.startedAt end
 function G.Snapshot(d,s)
     local rows=s.finalBids
@@ -261,7 +316,7 @@ function G.Snapshot(d,s)
         for name in pairs(s.bids) do rows[#rows+1]={name,d.characters[name] or '—'} end
         table.sort(rows,function(a,b)return a[1]<b[1]end)
     end
-    return {id=offerID(s),sid=s.id,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
+    return {id=offerID(s),sid=s.id,guid=s.guid,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
         w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),gp=s.eventID and s.gp or nil,owner=s.owner,
         given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.osFactor),os=s.osBids}
 end
@@ -280,7 +335,7 @@ function G.TabSessions()
             end
         end
     end
-    local list,seen={},{}
+    local list,seen,ids={},{},copies(k)
     for id,sid in pairs(ix.ids) do
         seen[sid]=true
         local s=ix.src[sid];local currentID=key(s.owner)..':loot-'..string.format('%.0f',s.id)..'-'..s.startedAt
@@ -288,7 +343,7 @@ function G.TabSessions()
         local useWire=o and o.scope==k and o.i==s.item and
             ((progress[o.s]>progress[s.status]) or (o.s==s.status and (not s.eventID or o.given and not s.deliveredAt)))
         if useWire and key(s.owner)==key(C.Actor()) and o.s~=s.status then useWire=false end
-        list[#list+1]=useWire and o or G.Snapshot(d,s)
+        if not ids[s.guid] or ids[s.guid]<=sid then list[#list+1]=useWire and o or G.Snapshot(d,s) end
     end
     for id,o in pairs(G.offers) do if o.scope==k and not seen[o.sid] then seen[o.sid]=true;list[#list+1]=o end end
     table.sort(list,function(a,b)
@@ -329,7 +384,7 @@ end
 local function fastOpenPacket(d,s)
     local k=raidScope(d,s.raid);if not k or k~=G.CurrentScope() then return end
     local price=A.Rules.PriceText(s.prices,s.osFactor);if not plain(price,180) then return end
-    return table.concat({'O7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),price,G.nonce},'|')
+    return table.concat({'O7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),price,G.nonce,s.guid},'|')
 end
 function G.FastOpen(d,s)
     if not G.Ready() or not G.registered then return end
@@ -407,6 +462,7 @@ local function fastAccept(p,sender)
         end
         return
     end
+    if p.guid and (not plain(p.guid) or not G.TrackCopy(p.scope,p.guid,p.sid,sender)) then return end
     local old=G.offers[id]
     if old and (old.scope~=p.scope or old.i~=p.i or old.e~=p.e) then return end
     if start and old then return end
@@ -414,7 +470,7 @@ local function fastAccept(p,sender)
         or old.s=='awarded' and (old.w~=p.w or old.gp~=p.gp or old.given or not p.given)) then return end
     local o=old or {id=id,scope=p.scope,sid=p.sid,i=p.i,e=p.e,duration=p.e-p.started,owner=sender,r={},waiting={}}
     o.at=p.at or p.started;o.v=p.v or 0;o.run=p.run
-    if start then o.s='bidding';o.price=p.price;o.w=''
+    if start then o.guid=p.guid;o.s='bidding';o.price=p.price;o.w=''
     else o.s='awarded';o.dk=p.dk;o.du=p.du;o.w=p.w;o.gp=p.gp;o.main=p.main;o.given=p.given;o.guid=p.guid end
     G.offers[id]=o
     local m=G.RunMemory(p.scope);if m then m.offers=m.offers or {};m.offers[id]=o end
@@ -429,8 +485,8 @@ local function fastMessage(msg,sender)
             local row={sourceGUID=f[5],item='item:'..f[6],quality=tonumber(f[7]),quantity=tonumber(f[8]),time=tonumber(f[9]),source=f[10],mlCapture=true}
             if row.time and row.time>=r.start then A.DropDisplay.Accept(d,id,r.name,row,true,true) end
         end
-    elseif f[1]=='O7' and #f==8 then
-        fastAccept({t='O7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],price=f[7],run=f[8]},sender)
+    elseif f[1]=='O7' and (#f==8 or #f==9) then
+        fastAccept({t='O7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],price=f[7],run=f[8],guid=f[9]},sender)
     elseif f[1]=='F7' and #f==16 and (f[10]=='0' or f[10]=='1') then
         fastAccept({t='F7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],w=f[7],main=f[8],
             gp=tonumber(f[9]),given=f[10]=='1',guid=f[11],dk=f[12]~='' and f[12] or nil,du=tonumber(f[13]),run=f[14],v=tonumber(f[15]),at=tonumber(f[16])},sender)
@@ -478,6 +534,7 @@ function G.Publish(s,replay)
     local rows=bidding and {} or s.finalBids or A.Loot.BidRows(s)
     local _,_,quality=C.ItemDetails(s.link or s.item)
     local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=bidding and {} or A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices,s.osFactor),given=s.deliveredAt~=nil}
+    state.guid=s.guid;state.selected=s.choice and s.choice.character
     if not bidding then state.specs=specMask(s.osBids,rows,state.waiting) end
     local sig=B.Encode(state)
     if replay or not previous or previous.signature~=sig then
@@ -718,8 +775,10 @@ function G.Accept(p,sender)
     local horizon=now()+(p.duration or A.Rules.DefaultBidSeconds)+15
     local show=not old and p.s=='bidding' and p.e>now() and p.e<=horizon
     if not old and not show and (p.s=='bidding' or p.e>horizon) then return end
+    if p.selected~=nil and not plain(p.selected) then return end
+    if p.guid and (not plain(p.guid) or not fastSender(sender) or not G.TrackCopy(current,p.guid,p.sid,sender)) then return end
     if G.remoteRaid and G.remoteRaid.scope==current then G.remoteRaid.seen=now() end
-    G.offers[id]={id=id,scope=p.scope,owner=sender,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
+    G.offers[id]={id=id,scope=p.scope,owner=sender,guid=p.guid,selected=p.selected,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
     if p.s=='bidding' then
         G.offers[id].base=baseVersion or p.v;G.offers[id].baseRows=baseRows or rows
         if not baseVersion and #rows==0 and #waiting==0 then A.Loot.BeginBids(G.offers[id]) end
@@ -853,12 +912,34 @@ function G.Lifecycle(event,cat,guid)
     closeScope(m.scope);m.left='local';G.departure=nil;G.leaveAt=nil;G.lostStamp=nil
     if A.UI and A.UI.Refresh then A.UI.Refresh() end
 end
+local function missingMains(scope)
+    local n=A.MainDirectory
+    if not scope or not A.Data().activeRaid or not UnitIsGroupLeader or not IsInRaid or not IsInRaid() then return end
+    local lead=UnitIsGroupLeader('player')
+    if (issecretvalue and issecretvalue(lead)) or not lead or not n.metrics then return end
+    if not n.rosterStamp and (n.rx or not (n.metrics.wait=='complete' or n.metrics.wait=='same directory')) then return end
+    local d=A.Data();local directory=A.Model.Directory(d)
+    if not directory or not A.Sync.GuildPeer(C.Actor()) then return end
+    local list={}
+    for _,unit in ipairs(C.RaidRoster()) do
+        local m=A.Sync.GroupPeer(unit)
+        if m and not A.Model.MemberMain(d,m,directory) then list[#list+1]=C.CharacterLabel(m.name) end
+    end
+    table.sort(list)
+    return list[1] and table.concat(list,', ') or nil
+end
 local function checkLootMethod(scope)
     if scope==G.lootScope and (not scope or G.clock<(G.nextLootCheck or 0)) then return end
     G.lootScope=scope;G.nextLootCheck=G.clock+2
     local method=scope and A.Loot.OtherLootMethod() or nil
     if method~=G.warnedMethod and A.UI and A.UI.LootWarning then
         A.UI.LootWarning(method);G.warnedMethod=method
+    end
+    if A.UI and A.UI.MainWarning then
+        local names=missingMains(scope)
+        if G.warnedNames~=names or G.stacked~=(method~=nil) then
+            G.warnedNames=names;G.stacked=method~=nil;A.UI.MainWarning(names,G.stacked)
+        end
     end
 end
 function G.Tick(dt)
@@ -899,6 +980,11 @@ function G.Tick(dt)
     end
     if G.lastScope~=k then
         local m=G.RunMemory(k)
+        if m and m.offers and db.activeRaid then
+            for id,s in pairs(A.Loot.CurrentSessions(db)) do
+                if s.guid and m.copies and m.copies[s.guid] and m.copies[s.guid]<id then G.TrackCopy(k,s.guid,id) end
+            end
+        end
         if m and m.offers then for id,o in pairs(m.offers) do
             if o.scope==k and not G.offers[id] then G.offers[id]=o end
         end end

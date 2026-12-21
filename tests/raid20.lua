@@ -190,13 +190,13 @@ if multi then
  sb=b.Data().lootSessions[ib];b.Loot.Finish(sb);assert(sb.bids[names[12]],'B missing bid');b.Loot.Assign(sb,names[12])
  local ctl=b
  if arg[1]=='parallel' then
-     ctl=chars[12];wait('winner selection delivered',function()local s=ctl.Data().lootSessions[ib];return s and s.status=='pending' and s.choice end)
+     ctl=chars[12];wait('winner selection delivered',function()local s=ctl.Group.TabSessions()[1];return s and s.s=='pending' and s.selected==names[12] end)
      leaders[2]=12;masters[2]=12
      for _,v in ipairs(chars)do v.Group.Lifecycle('PLAYER_ENTERING_WORLD');v.Group.Lifecycle('PARTY_LEADER_CHANGED') end
      assert(not b.Access.CanControlRaid(b.Data()) and ctl.Access.CanControlRaid(ctl.Data()))
      assert(not b.Loot.CanConfirm(sb));ctl.Loot.Claim();sb=ctl.Data().lootSessions[ib]
      assert(sb.originalOwner==names[11] and sb.owner==names[12] and sb.bids[names[12]])
-     wait('ML handover, one window',function()return all(function(c,i)local v=c.Data().lootSessions[ib];local tab=c.Group.TabSessions();return v and v.owner==names[12] and (team(i)~=2 or #tab==1) end)end,45)
+     wait('ML handover, one window',function()return all(function(c,i)local tab=c.Group.TabSessions();return team(i)~=2 or (#tab==1 and tab[1].owner==names[12]) end)end,45)
  end
  sb=ctl.Data().lootSessions[ib];ctl.Loot.Confirm(sb);ctl.Sync.Commit(ctl.Data())
  assert(not ctl.Loot.CanConfirm(sb));ctl.Model.EndRaid(ctl.Data(),ctl.Compat.Actor(),clock());ctl.Sync.Commit(ctl.Data())
@@ -212,7 +212,7 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
-if arg[1]=='release107' or arg[1]=='release106' or arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
+if arg[1]=='release109' or arg[1]=='release107' or arg[1]=='release106' or arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
  assert(loadfile('tests/'..arg[1]..'.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link,ranks)
  return
 end
@@ -259,13 +259,13 @@ a.Drops.Scan();a.Drops.Scan()
 wait('corpse drop + source',function()return all(function(c)local v=c.Data().raids[rid].drops;return v and #v==1 and v[1].item=='item:16868' and v[1].source=='General Drakkisath' and some(c.msgs,'General Drakkisath dropped') end)end)
 assert(not pcall(chars[2].Model.MainPoints,chars[2].Data(),main[2],"gp",10,"unauthorized",names[2],clock()))
 local s=assert(a.Loot.Start(link,0,1,{order=1,unit=1,record=d.raids[rid].drops[1],item='item:16868'}));local sid=s.id
-wait('open loot session',function()return all(function(c,i)local v=c.Data().lootSessions and c.Data().lootSessions[sid];local tab=c.Group.TabSessions();return v and v.status=='bidding' and (i<=20 and #tab==1 or i>20 and #tab==0) end)end)
+wait('open loot session',function()return all(function(c,i)local v=c.Data().lootSessions and c.Data().lootSessions[sid];local tab=c.Group.TabSessions();return (not v or v.transient) and (i<=20 and #tab==1 and tab[1].s=='bidding' or i>20 and #tab==0) end)end)
 a.Loot.Bid('+',names[2]);a.Loot.Bid('+',names[3])
 if clock()<s.endsAt then ticks(s.endsAt-clock()+.2) end
 a.Loot.Finish(s);a.Loot.Assign(s,names[2])
-wait('closed bidding',function()return all(function(c)local v=(c.Data().lootSessions or {})[sid];return v and v.status=='pending' and v.bids[names[2]] and v.bids[names[3]] and not v.eventID end)end)
+wait('closed bidding',function()return all(function(c,i)local v=c.Group.TabSessions()[1];return i>20 and not v or v and v.s=='pending' and #v.r==2 end)end)
 a.Loot.Confirm(s);local award=s.eventID;local gp=s.gp;assert(award and gp>0)
-wait('confirmed award / GP',function()return all(function(c)local v=c.Data().lootSessions[sid];return v and v.winner==names[2] and v.eventID==award and history(c,award)==1 and c.Data().players[main[2]].gp==60+gp and some(c.msgs,'Loot award:') end)end)
+wait('confirmed award / GP',function()return all(function(c)local v=(c.Data().lootSessions or {})[sid];return v and v.winner==names[2] and v.eventID==award and history(c,award)==1 and c.Data().players[main[2]].gp==60+gp and some(c.msgs,'Loot award:') end)end)
 for i,c in ipairs(chars) do local list=c.Drops.AwardHistory(c.Data());local found=0;for _,v in ipairs(list) do if v.lootSession==sid and v.id==award and v.character==names[2] and v.delta==gp then found=found+1 end end;assert(found==1,'Award history projection '..i) end
 a.partner=2;a.Loot.TradeShow()
 a.env.GetTradePlayerItemLink=function(n)if n==1 then return link end end

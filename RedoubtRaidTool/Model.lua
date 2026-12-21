@@ -173,7 +173,7 @@ function M.RecordLoot(d,character,item,reason,actor,stamp,quote,session,expected
         player.gp=after
         if session then
             session.winner,session.main,session.quote,session.gp=character,main,quote,quote.cost
-            session.choice=nil;session.eventID=e.id;session.status='awarded'
+            session.transient=nil;session.choice=nil;session.eventID=e.id;session.status='awarded'
             if A.Sync and A.Sync.TouchLoot then A.Sync.TouchLoot(d,session.id) end
             if delivered then session.deliveredAt=session.deliveredAt or stamp end
         end
@@ -269,6 +269,7 @@ function M.MainPoints(d,main,currency,delta,reason,actor,stamp,guild,undo)
     end
     assert(key,'Neznamy Main. Pouzij jmeno ze sloupce Main / Officer Note. Pokud se guild roster jeste nacita, zkus prikaz znovu.')
     local p=registration and registration.players[key] or d.players[key];local balance=p[currency]+delta
+    if undo and undo.replaced then balance=math.max(M.MIN_GP,balance) end
     assert(balance>=(currency=='gp' and M.MIN_GP or 0) and balance<=100000000,'Vysledek bodu mimo rozsah: EP minimum 0, GP minimum 50.')
     -- Invalid commands never create accounts or partially link characters.
     if registration then
@@ -498,6 +499,7 @@ local function finishRaid(d,actor,stamp,id,departed)
     local raid=d.raids[id]
     assert(raid and not raid.finish,'Raid already ended.')
     local e=record(d,'raidEnd',{chatVersion=1,raid=id,departed=departed},actor,math.max(stamp or A.Compat.Now(),raid.start),function(e)
+        for sid,s in pairs(d.lootSessions or {}) do if s.raid==id and s.transient then d.lootSessions[sid]=nil end end
         raid.finish=e.time;raid.breakUntil=nil;d.lastRaid=id;if d.activeRaid==id then d.activeRaid=nil end
     end)
     if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end

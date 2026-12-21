@@ -339,6 +339,11 @@ end
 -- all business data and frozen authors; local trust/transport caches stay local.
 function B.Profile(database)
     local result={};for k,v in pairs(database)do if k~='guildSync' and k~='pendingSetup' and k~='activeRaid' then result[k]=v end end
+    if result.lootSessions then
+        local saved={}
+        for id,s in pairs(result.lootSessions) do if not s.transient then saved[id]=s end end
+        result.lootSessions=saved
+    end
     return result
 end
 function B.ProfileToken(database)return B.Encode(B.Profile(database))end

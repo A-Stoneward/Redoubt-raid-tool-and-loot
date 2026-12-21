@@ -27,7 +27,7 @@ end
 function F.Collect(op,meta,d,writer)
     local awards={};for _,e in ipairs(op.events or {}) do if e.kind=='loot' then awards[e.lootSession or 0]=e end end
     local out={}
-    for id,s in pairs(op.loot or {}) do if C.FullNameKey(s.owner)==writer then
+    for id,s in pairs(op.loot or {}) do if not s.replaced and C.FullNameKey(s.owner)==writer then
         local prev=meta.loot[id];local e=awards[id];local by=e and e.actorMain or A.Model.AuthorMain(d,s.owner) or C.CharacterLabel(s.owner)
         local r
         if e and s.eventID==e.id and s.item==e.item and s.winner==e.character and s.gp==e.delta then
@@ -73,6 +73,7 @@ function F.Decode(body,sender)
     if valid(r) then return r end
 end
 local function current(d,r)
+    if d.guildSync and d.guildSync.replacedReceipts and d.guildSync.replacedReceipts[r.session] then return true end
     local s=d.lootSessions and d.lootSessions[r.session]
     if not s then return false end
     if s.raid~=r.raid or s.item~=r.item or s.guid~=r.guid or C.RosterNameKey(s.owner)~=r.owner then return true end -- incompatible
@@ -103,7 +104,14 @@ function F.Accept(sync,r)
 end
 function F.Prune(d,op)
     if A.DropDisplay then A.DropDisplay.Prune(d,op) end
-    local store=d.guildSync;local cache=store and store.awardDisplay;if not cache then return end
+    local store=d.guildSync
+    if store and op then
+        for id,s in pairs(op.loot or {}) do if s.replaced then
+            store.replacedReceipts=store.replacedReceipts or {};store.replacedReceipts[id]=C.Now()+100
+        end end
+        for id,untilTime in pairs(store.replacedReceipts or {}) do if untilTime<C.Now() then store.replacedReceipts[id]=nil end end
+    end
+    local cache=store and store.awardDisplay;if not cache then return end
     -- A journal restore supersedes all display-only receipts.
     if op and op.restore then store.awardDisplay=nil;return end
     for k,r in pairs(cache) do

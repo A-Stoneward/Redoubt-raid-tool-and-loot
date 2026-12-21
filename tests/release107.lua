@@ -67,7 +67,7 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
     assert(s.choice.character~=names[4])
     L.Assign(s,names[4]);assert(L.Confirm(s) and not L.Confirm(s))
     wait('single manual award',function()return all(function(c)
-        local v=c.Data().lootSessions[s.id]
+        local v=(c.Data().lootSessions or {})[s.id]
         local count=0
         for _,e in ipairs(c.Data().ledger) do if e.id==s.eventID then count=count+1 end end
         return count==1 and v and v.winner==names[4] and c.Data().players[main[4]].gp==before+s.gp

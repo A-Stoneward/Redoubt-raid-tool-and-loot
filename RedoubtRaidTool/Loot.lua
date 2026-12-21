@@ -164,26 +164,67 @@ end
 local function awaitingTrade(s)
     return s.status=='awarded' and s.eventID and not s.deliveredAt
 end
-function L.Start(link,bag,slot,drop)
-    local d=A.Data();A.Access.Require(d);assert(L.IsML(),'Only the Master Looter can start bidding.');assert(d.activeRaid,'Start a raid first.');assert(not L.Active(d),'Finish the current loot session first.')
-    assert(not A.Group or not A.Group.ActiveOffer(),'A loot competition is already open in this group.')
+function L.Invalidate()
+    index=nil
+    if A.Group then A.Group.tabIndex=nil end
+end
+-- The bag shortcut identifies one physical copy. Never infer a replacement
+-- from the item link, drop row, slot number, or a previous auction's name.
+local function replace(d,old)
+    assert(not L.trade and not L.delivery,'Finish the trade first.')
+    if not old.transient then
+        assert(not (A.Group and A.Group.WaitResult()),'Wait for the previous result to be sent.')
+        A.Sync.Flush()
+        local saved=A.Sync.canonical and (A.Sync.canonical.lootSessions or {})[old.id]
+        assert(saved and saved.guid==old.guid and not A.Sync.dirty,'Wait for the last award to finish syncing.')
+        old.replaced=true
+        if old.status=='awarded' then
+            local ok,err=pcall(A.Model.MainPoints,d,old.main,'gp',-old.gp,'Loot reassigned',C.Actor(),now(),nil,old)
+            if not ok then old.replaced=nil;error(err) end
+        elseif old.status~='undone' then old.status='cancelled';old.choice=nil;old.resolvedAt=nil end
+        A.Sync.TouchLoot(d,old.id);A.Sync.Commit(d)
+        assert(not (d.lootSessions or {})[old.id],'Replacement pending guild sync.')
+    else d.lootSessions[old.id]=nil end
+    if L.tradeRequest and L.tradeRequest.id==old.id then L.tradeRequest=nil end
+    if A.db.lootCountdown and A.db.lootCountdown.id==old.id then A.db.lootCountdown=nil end
+    if A.Group and A.Group.repeatOpen and A.Group.repeatOpen.session.id==old.id then A.Group.repeatOpen=nil end
+    L.preview=nil;L.Invalidate()
+end
+function L.Start(link,bag,slot,drop,fromBag)
+    local d=A.Data();A.Access.Require(d);assert(L.IsML(),'Only the Master Looter can start bidding.');assert(d.activeRaid,'Start a raid first.')
     local item=L.ResolveBag(link,bag,slot)
     assert(item.guid,'Item GUID is unavailable; automatic distribution cannot identify this item safely.')
     assert(item.count==1 and not item.locked,'Split stacked items first and wait until the item is unlocked.')
-    for _,s in pairs(L.Sessions(d)) do assert(s.guid~=item.guid or s.status=='cancelled' or s.status=='undone','This item already has a loot session.') end
+    local previous
+    for _,v in pairs(L.Sessions(d)) do
+        if v.guid==item.guid and (not previous or v.id>previous.id) then previous=v end
+    end
+    if previous then
+        assert(fromBag and bag~=nil and slot and not drop,'Use Shift + Ctrl + left click on this item in your bags.')
+        assert(previous.raid==d.activeRaid and previous.item==item.item and not previous.directDrop
+            and same(previous.owner,C.Actor()),'This item belongs to a different raid or Master Looter.')
+    end
+    local active=L.Active(d);local offer=A.Group and A.Group.ActiveOffer()
+    assert(not active or active==previous,'Finish the current loot session first.')
+    assert(not offer or previous and offer.sid==previous.id,'A loot competition is already open in this group.')
     local info,err=C.GPItem(item.link);assert(info,err)
     if drop then A.Drops.CheckSelection(d,drop,item.guid) end
     L.SyncRoster(d)
     local id=A.Journal.ID(d,d.nextLootID or 1)
     local started=now()
-    local s={id=id,owner=C.Actor(),raid=d.activeRaid,item=item.item,link=item.link,guid=item.guid,startedAt=started,endsAt=started+A.Rules.BidSeconds(d),status='bidding',bids={}}
+    local s={id=id,transient=true,owner=C.Actor(),raid=d.activeRaid,item=item.item,link=item.link,guid=item.guid,startedAt=started,endsAt=started+A.Rules.BidSeconds(d),status='bidding',bids={}}
     s.prices=A.Rules.OfferPrices(d,info)
     s.osFactor=A.Rules.OSFactor(A.Rules.Get(d))
     assert((IsInRaid and IsInRaid()) or (IsInGroup and IsInGroup()),'Join a party or raid first.')
+    if previous then
+        s.dropKey,s.dropUnit=previous.dropKey,previous.dropUnit
+        replace(d,previous)
+    end
     d.lootSessions=d.lootSessions or {};d.nextLootID=id+1;d.lootSessions[id]=s
+    if A.Group and A.Group.TrackCopy then A.Group.TrackCopy(A.Group.CurrentScope(),s.guid,id) end
     if A.Sync then A.Sync.TouchLoot(d,id) end
     if A.Group and A.Group.FastOpen then A.Group.FastOpen(d,s) end
-    if A.Drops then A.Drops.BindSession(d,s,drop) end
+    if A.Drops and not s.dropKey then A.Drops.BindSession(d,s,drop) end
     if A.Group then A.Group.Publish(s) end
     local sent,err=pcall(warn,s,'open')
     if not sent then s.status='cancelled';if A.Group then A.Group.Publish(s,true) end;notify(s);error(err) end
@@ -526,7 +567,7 @@ function L.Dispose(s,outcome)
     assert(A.Model.LootDestinations[outcome],'Unknown loot destination.')
     if s.status==outcome then return false end
     assert(L.CanDispose(s),'Only the Master Looter may record this outcome after bidding closes with no interested players.')
-    s.status=outcome;s.resolvedAt=now();s.error=nil
+    s.transient=nil;s.status=outcome;s.resolvedAt=now();s.error=nil
     notify(s)
     if A.Group then A.Group.Publish(s,true) end
     return true
@@ -534,11 +575,34 @@ end
 function L.Claim(id)
     local d=A.Data();A.Access.Require(d)
     local rid=A.Group.BoundRaid(d)
-    if not id and rid then
-        for sid,x in pairs(L.CurrentSessions(d)) do if not x.eventID and (x.status=='bidding' or x.status=='pending' or x.status=='review') then
-            assert(not id,'Multiple unfinished sessions; use /rr lootclaim ID.');id=sid end end
+    local live
+    if rid then
+        for _,o in ipairs(A.Group.TabSessions()) do
+            if (not id or o.sid==id) and (o.s=='bidding' or o.s=='pending' or o.s=='review') then
+                assert(not live,'Multiple unfinished sessions; use /rr lootclaim ID.');live=o
+            end
+        end
     end
+    id=id or live and live.sid
     local s=id and L.Sessions(d)[id]
+    -- Only a new, designated ML materializes the group-only offer on takeover.
+    local selected
+    if not s and live and live.guid and live.duration and L.MasterUnit() and L.IsML() and not same(C.Actor(),live.owner) then
+        local info,err=C.GPItem(live.i);assert(info,err)
+        local prices=A.Rules.OfferPrices(d,info)
+        local factor=A.Rules.OSFactor(A.Rules.Get(d))
+        assert(A.Rules.PriceText(prices,factor)==live.price,'Announced price differs; check your GP settings.')
+        s={id=id,transient=true,owner=live.owner,raid=rid,item=live.i,link=live.i,guid=live.guid,prices=prices,osFactor=factor,
+            startedAt=live.e-live.duration,endsAt=live.e,status=live.s=='bidding' and 'bidding' or 'review',bids={},
+            dropKey=live.dk,dropUnit=live.du,osBids=A.Model.Copy(live.os)}
+        if s.status=='review' then
+            s.finalBids=A.Model.Copy(live.r)
+            for _,r in ipairs(live.r) do s.bids[r[1]]=true end
+            for _,n in ipairs(live.waiting or {}) do remember(s,n,nil,live.os and live.os[n]) end
+            selected=live.selected
+        end
+        d.lootSessions=d.lootSessions or {};d.lootSessions[id]=s;d.nextLootID=math.max(d.nextLootID or 1,id+1);L.Invalidate()
+    end
     assert(rid and s and s.raid==rid and not s.eventID and (s.status=='bidding' or s.status=='pending' or s.status=='review'),'No open session in your group with that ID.')
     assert(L.MasterUnit() and L.IsML() and not same(C.Actor(),s.owner),'Only the new designated master looter can take over.')
     if s.status=='bidding' then
@@ -558,6 +622,7 @@ function L.Claim(id)
         end
     end
     s.originalOwner=s.originalOwner or s.owner;s.previousOwner=s.owner;s.owner=C.Actor();s.handoff=(s.handoff or 0)+1
+    if selected then L.Assign(s,selected) end
     A.Sync.TouchLoot(d,id);A.Sync.Commit(d);A.Group.Publish(s,true)
     A.Print(('Loot session %.0f transferred; bids and original item retained.'):format(id))
 end
@@ -894,7 +959,7 @@ function L.Init()
             if which~='LeftButton' or not A.db or not IsControlKeyDown or not IsControlKeyDown() or not IsShiftKeyDown or not IsShiftKeyDown() or not A.Access.CanEdit(A.Data()) then return end
             local bag=button.GetBagID and button:GetBagID() or (button:GetParent() and button:GetParent():GetID())
             local slot=button:GetID();local item=bag and L.BagItem(bag,slot)
-            if item then A.Safe(function() L.Start(item.link,bag,slot);if DressUpFrame then DressUpFrame:Hide() end end) end
+            if item then A.Safe(function() L.Start(item.link,bag,slot,nil,true);if DressUpFrame then DressUpFrame:Hide() end end) end
         end
         if ContainerFrameItemButtonMixin and ContainerFrameItemButtonMixin.OnModifiedClick then
             hooksecurefunc(ContainerFrameItemButtonMixin,'OnModifiedClick',bagClick)
@@ -905,7 +970,7 @@ function L.Init()
                 if not A.db or not IsControlKeyDown or not IsControlKeyDown() or not IsShiftKeyDown or not IsShiftKeyDown() or GetMouseButtonClicked()~='LeftButton' or not A.Access.CanEdit(A.Data()) then return end
                 local bag,slot
                 if location and location.IsBagAndSlot and location:IsBagAndSlot() then bag,slot=location:GetBagAndSlot() end
-                A.Safe(function() L.Start(link,bag,slot) end)
+                if bag~=nil and slot then A.Safe(function() L.Start(link,bag,slot,nil,true) end) end
             end)
         end
         if GameTooltip and GameTooltip.SetBagItem then hooksecurefunc(GameTooltip,'SetBagItem',function(tooltip,bag,slot)

@@ -373,11 +373,22 @@ local function localBidsFor(d,verified)
             localBids[id]=old
         end
     end
+    if d.activeRaid then for id,s in pairs(A.Loot.CurrentSessions(d)) do
+        if s.transient and actor()==C.FullNameKey(s.owner) and not (verified.lootSessions or {})[id] then localBids[id]=s end
+    end end
     return localBids
 end
 local function keepLocalBids(d,localBids)
-    for id,old in pairs(localBids) do local s=d.lootSessions[id]
-        s.bids=old.bids;s.bidSnapshot=old.bidSnapshot;s.waitingBids=old.waitingBids;s.osBids=old.osBids
+    for id,old in pairs(localBids) do local s=(d.lootSessions or {})[id]
+        if old.transient then
+            local r=d.raids[old.raid]
+            if r and not r.finish then
+                d.lootSessions=d.lootSessions or {};d.lootSessions[id]=old
+                d.nextLootID=math.max(d.nextLootID or 1,id+1)
+            end
+        else
+            s.bids=old.bids;s.bidSnapshot=old.bidSnapshot;s.waitingBids=old.waitingBids;s.osBids=old.osBids
+        end
     end
 end
 local function adopt(d,verified,step)
@@ -753,6 +764,13 @@ function S.PublishNotes(d,observed)
     if next(delta) then
         checkNotes(delta);emit({mainNotes=delta});d.journalOrder=1;S.canonical.journalOrder=1
     end
+    -- Partial snapshots may contribute readable notes but cannot stand in
+    -- for a complete authoritative roster.
+    N.rosterStamp=nil
+    if not S.members or #S.members==0 then return end
+    for _,row in ipairs(S.members) do
+        if not observed[C.RosterNameKey(row.name)] then return end
+    end
     N.rosterStamp=now()
 end
 -- Only necessary if an unsigned row appears in an already running session.
@@ -838,6 +856,10 @@ function S.Flush()
             if boss or attendance or progress then emit({events=op.events}) else for _,e in ipairs(op.events) do emit({events={e}}) end end
         else emit(op) end
         S.d.journalOrder=1;J.AcceptDelta(S.meta,edits,op);J.Advance(S.canonical,S.d,op,edits);A.Startup.Advance(S.canonical)
+        for id,v in pairs(edits.loot or {}) do if v.replaced then
+            J.RetireLoot(S.d,id,v);J.RetireLoot(S.canonical,id,v)
+            S.meta.loot[id]=nil;S.eventIndex=nil;A.Startup.running=nil
+        end end
         if S.eventIndex then for id,v in pairs(edits.loot or {}) do
             if v.eventID then S.guidIndex[v.guid]=v.status~='undone' and id or nil end
         end end
@@ -1008,7 +1030,8 @@ local function notify(env,first)
     local o=env.body.op or {}
     H.Applied(env)
     if A.DropDisplay and o.drops then A.DropDisplay.Verified(S.d,env) end
-    if A.AwardDisplay and (S.store.awardDisplay or S.store.dropDisplay) then A.AwardDisplay.Prune(S.d,o) end
+    if A.Group and o.loot then A.Group.Settled(o) end
+    if A.AwardDisplay and (o.loot or S.store.awardDisplay or S.store.dropDisplay) then A.AwardDisplay.Prune(S.d,o) end
     refreshAfterApply({env})
     if A.Chat then A.Chat.Applied(S.d,{env},first) end
     if A.UI then

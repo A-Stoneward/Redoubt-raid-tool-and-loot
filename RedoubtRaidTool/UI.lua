@@ -52,6 +52,25 @@ function U.LootWarning(method)
     end
     f.method:SetText('Current loot method: '..method);f:Show()
 end
+function U.MainWarning(names,stacked)
+    local f=U.mainWarning
+    if not names then if f then f:Hide() end;return end
+    if not f then
+        f=CreateFrame('Frame',nil,UIParent);U.mainWarning=f
+        f:SetFrameStrata('DIALOG');f:EnableMouse(false);f:SetSize(800,86)
+        if UIParent.GetWidth then f:SetScale(math.min(1,UIParent:GetWidth()/820)) end
+        fill(f,{.12,0,0,.8})
+        local title=label(f,'WARNING: MISSING MAIN!',0,6,800,29,{1,.15,.12,1})
+        title:SetJustifyH('CENTER')
+        f.names=label(f,'',14,47,772,19);f.names:SetJustifyH('CENTER')
+        f.names:SetWordWrap(true);f.names:SetHeight(0)
+    end
+    f.names:SetText(names);f:SetHeight(61+math.max(25,f.names:GetStringHeight()))
+    f:ClearAllPoints()
+    if stacked and U.lootWarning then f:SetPoint('TOP',U.lootWarning,'BOTTOM',0,-6)
+    else f:SetPoint('TOP',UIParent,'CENTER',0,168) end
+    f:Show()
+end
 local function button(parent,text,x,y,w,h,fn,accent,size)
     local b=CreateFrame('Button',nil,parent); b:SetSize(w,h or 30); b:SetPoint('TOPLEFT',x,-y)
     b.base=accent and C.red or C.row; b.bg=fill(b,b.base)
@@ -1578,87 +1597,19 @@ local function preparationRaid()
     local raid=db.activeRaid and db.raids[db.activeRaid]
     return raid and raid.name or A.Instances[U.instance or 1].name
 end
-local function buildSupplyCheck(parent,selection)
-    local f=CreateFrame('Frame',nil,parent);f:SetSize(216,34);f:SetPoint('TOPLEFT',486,-73)
-    f:EnableMouse(true);fill(f,C.row);S.CreateInset(f)
-    local title='Readiness status'
-    label(f,title,12,5,170,15,C.text,'helper')
-    local mark=f:CreateTexture(nil,'ARTWORK');mark:SetPoint('CENTER',f,'RIGHT',-18,0)
-    local unknown=label(f,'?',184,4,22,18,C.muted,'helper');unknown:SetJustifyH('CENTER');unknown:Hide()
-    local rows,zone
-    local function tooltip()
-        GameTooltip:SetOwner(f,'ANCHOR_RIGHT');GameTooltip:SetText(title)
-        local cls,sp=selection()
-        GameTooltip:AddLine(cls[1]..' / '..sp[1]..'  -  '..zone,.82,.79,.72)
-        local function amount(row)
-            return row.uncertain and (row.have==0 and '?' or row.have..'+') or tostring(row.have)
-        end
-        local function option(row,indent)
-            local color=row.have>0 and C.text or C.muted
-            GameTooltip:AddDoubleLine(indent..row.name,amount(row)..' in bags',.89,.86,.81,color[1],color[2],color[3])
-        end
-        for _,r in ipairs(rows) do
-            local st=supplyStyles[r.status]
-            local qty=''
-            if r.status~='na' then
-                if r.perRequirement then
-                    qty=(' (%d/%d %s)'):format(r.met,#r.details,#r.details==1 and 'requirement' or 'requirements')
-                else qty=' ('..amount(r)..'/'..r.target..')' end
-            end
-            GameTooltip:AddDoubleLine(r.name,st[1]..qty,.94,.82,.56,st[2],st[3],st[4])
-            for _,detail in ipairs(r.details) do
-                if detail.target then
-                    local style=supplyStyles[detail.status]
-                    GameTooltip:AddDoubleLine('   '..detail.name,style[1]..' ('..amount(detail)..'/'..detail.target..')',.89,.86,.81,style[2],style[3],style[4])
-                    if detail.options then for _,v in ipairs(detail.options) do option(v,'      ') end end
-                else option(detail,'   ') end
-            end
-        end
-        GameTooltip:Show()
-    end
-    f.refresh=function(_,onlyRaidChange)
-        local nextZone=preparationRaid()
-        if onlyRaidChange and zone==nextZone then return end
-        local cls,sp=selection()
-        zone=nextZone
-        local staff
-        if cls[1]=='Mage' then staff=A.Compat.PlayerHasStaff() end
-        local state
-        state,rows=A.Consumables.BagReadiness(sp,zone,staff,A.Compat.BagCount)
-        local st=supplyStyles[state]
-        unknown:SetShown(state=='unknown');mark:SetShown(state~='unknown')
-        if st[5] then mark:SetTexture(st[5]);mark:SetSize(20,20);mark:SetVertexColor(1,1,1,1)
-        elseif state=='partial' then
-            mark:SetTexture('Interface\\Buttons\\WHITE8X8');mark:SetSize(14,3);mark:SetVertexColor(st[2],st[3],st[4],1)
-        end
-        if GameTooltip:IsOwned(f) then tooltip() end
-    end
-    local function hideTip() if GameTooltip:IsOwned(f) then GameTooltip:Hide() end end
-    f:SetScript('OnEnter',function() if not rows then f.refresh() end;tooltip() end)
-    f:SetScript('OnLeave',hideTip)
-    local function activate()
-        f:RegisterEvent('BAG_UPDATE_DELAYED');f:RegisterEvent('PLAYER_EQUIPMENT_CHANGED')
-        f:RegisterEvent('PLAYER_ENTERING_WORLD');f:refresh()
-    end
-    f:SetScript('OnShow',activate)
-    f:SetScript('OnHide',function() f:UnregisterAllEvents();hideTip() end)
-    f:SetScript('OnEvent',function() f:refresh() end)
-    if f:IsVisible() then activate() end
-    return f
-end
 function U.BuildConsumables(parent)
-    local p=S.CreateSection(parent,'Consumables',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label)
+    local p=CreateFrame('Frame',nil,parent);p:SetPoint('TOPLEFT',L.contentX,-L.contentY);p:SetSize(PAGE_WIDTH,L.contentHeight)
+    local top=box(p,0,0,PAGE_WIDTH,98)
+    local footer=box(p,0,733,PAGE_WIDTH,71)
+    label(footer,'Raid alerts',23,22,166,19,C.gold,'section')
     local D=A.Consumables
     local ci,si=1,2
-    local _,token=UnitClass('player')
-    for i,c in ipairs(D.classes) do if c[1]:upper()==A.Compat.Text(token) then ci=i;break end end
-    
     local function picker(caption,x,max,onPick)
-        label(p,caption,x,49,216,14,C.muted)
-        local menu=CreateFrame('Frame',nil,p);menu:SetSize(216,max*31+8)
-        menu:SetPoint('TOPLEFT',x,-110);menu:SetFrameLevel(p:GetFrameLevel()+35)
+        label(top,caption,x,11,216,14,C.muted)
+        local menu=CreateFrame('Frame',nil,footer);menu:SetSize(216,max*31+8)
+        menu:SetPoint('TOPLEFT',x,-82);menu:SetFrameLevel(p:GetFrameLevel()+35)
         menu:EnableMouse(true);fill(menu,C.bg);S.CreateContentPanel(menu)
-        local btn=button(p,'',x,73,216,34,function()
+        local btn=button(top,'',x,39,216,40,function()
             local was=menu:IsShown();for _,m in ipairs(p.menus) do m:Hide() end
             if not was then menu:Show() end
         end,false,15)
@@ -1667,21 +1618,20 @@ function U.BuildConsumables(parent)
         menu:Hide();table.insert(p.menus,menu);return btn,options,menu
     end
     local refresh;p.menus={}
-    local classBtn,classes=picker('Class',22,#D.classes,function(n)ci=n;si=2;refresh()end)
-    local specBtn,specs,specMenu=picker('Specialization',254,4,function(n)si=n+1;refresh()end)
-    local stock=buildSupplyCheck(p,function() local c=D.classes[ci];return c,c[si] end);p.stock=stock
-    local toggle=CreateFrame('CheckButton',nil,p)
-    toggle:SetSize(225,51);toggle:SetPoint('LEFT',stock,'RIGHT',18,0)
+    local classBtn,classes=picker('Class',22,#D.classes,function(n)ci=n;si=2;p.manual=true;refresh(true)end)
+    local specBtn,specs,specMenu=picker('Specialization',254,4,function(n)si=n+1;p.manual=true;refresh(true)end)
+    local toggle=CreateFrame('CheckButton',nil,footer)
+    toggle:SetSize(280,51);toggle:SetPoint('TOPLEFT',201,-10)
     local square,tick=S.CreateBossCheck(toggle);square:SetSize(24,24);tick:SetSize(24,24);toggle:SetCheckedTexture(tick)
     local captionSize=19.125
-    label(toggle,'Show missing',34.5,(toggle:GetHeight()-captionSize-8)/2,188,captionSize,C.text,'helper')
+    label(toggle,'Show missing buffs',34.5,(toggle:GetHeight()-captionSize-8)/2,240,captionSize,C.text,'helper')
     local function syncToggle() toggle:SetChecked(A.BuffAlert.IsEnabled()) end
     toggle:SetScript('OnShow',syncToggle);syncToggle()
     toggle:SetScript('OnClick',function(self) A.BuffAlert.SetEnabled(self:GetChecked()) end)
     local alerts=A.BuffAlert
-    local caption=label(p,'',958,49,194,14,C.muted)
-    local slider=CreateFrame('Slider',nil,p);p.iconSize=slider
-    slider:SetSize(154,16);slider:SetPoint('TOPLEFT',958,-82);slider:SetOrientation('HORIZONTAL')
+    local caption=label(footer,'',524,24,177,14,C.muted)
+    local slider=CreateFrame('Slider',nil,footer);p.iconSize=slider
+    slider:SetSize(242,16);slider:SetPoint('TOPLEFT',697,-28);slider:SetOrientation('HORIZONTAL')
     fill(slider,C.bg);S.CreateInset(slider)
     local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(12,20)
     thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.85,.72,.44,1)
@@ -1692,13 +1642,13 @@ function U.BuildConsumables(parent)
     end
     slider:SetValue(alerts.IconSize());refreshSize()
     slider:SetScript('OnValueChanged',function(_,v) alerts.SetIconSize(v);refreshSize() end)
-    local hint=label(p,'Drag the preview to move',1130,49,224,14,C.gold,'helper');hint:Hide()
+    local hint=label(footer,'Drag icons',969,24,110,14,C.gold,'helper');hint:Hide()
     local function edit(on)
         alerts.SetEditing(on);hint:SetShown(on)
         p.moveIcons.caption:SetText(on and 'Lock icons' or 'Move icons')
     end
-    p.moveIcons=button(p,'Move icons',1130,73,125,34,function() edit(not alerts.Editing()) end,false,14)
-    p.resetIcons=button(p,'Reset',1263,73,93,34,function()
+    p.moveIcons=button(footer,'Move icons',1080,16,150,39,function() edit(not alerts.Editing()) end,false,14)
+    p.resetIcons=button(footer,'Reset',1242,16,113,39,function()
         alerts.ResetLayout();slider:SetValue(alerts.IconSize());refreshSize()
     end,false,14)
     local treeIcons={
@@ -1721,97 +1671,279 @@ function U.BuildConsumables(parent)
         b.caption:SetText(name)
     end
     for i,c in ipairs(D.classes) do choice(classes[i],c[1],c[1]) end
-    -- Each panel has its own token pool, scroll position and clipped hit targets.
-    local effectGold={232/255,199/255,127/255,1}
-    local function drawGuide(slot,rows,width)
-        local pool=slot.tokens;local used,y=0,0
-        local function token(text,link,x,kind)
-            used=used+1
-            local b=pool[used]
-            if not b then
-                b=CreateFrame('Button',nil,slot.body);pool[used]=b
-                b.caption=label(b,'',0,0,width,15,C.text)
-                b:SetScript('OnEnter',function(self)
-                    if self.link then
-                        GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
-                        GameTooltip:SetHyperlink(self.link);GameTooltip:Show()
-                    end
-                end)
-                local function clearTip(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
-                b:SetScript('OnLeave',clearTip);b:SetScript('OnHide',clearTip)
+    local colors={ready={.53,.85,.52,1},partial={1,.8,.41,1},missing={1,.45,.43,1},unknown={.62,.63,.66,1},na=C.muted}
+    local highlight={.08,.18,.25,1}
+    local function text(frame,str,x,y,w,size,color,align,role)
+        local f=label(frame,str,x,y,w,size,color,role)
+        if align then f:SetJustifyH(align) end
+        return f
+    end
+    local function strip(frame,x,y,w,h)
+        local pool={}
+        return function(n,total,color)
+            local unit=w/math.max(1,total)
+            for i=1,math.max(#pool,total) do
+                local t=pool[i]
+                if not t then
+                    t=frame:CreateTexture(nil,'ARTWORK');pool[i]=t
+                    t:SetTexture('Interface\\Buttons\\WHITE8X8')
+                end
+                t:SetShown(i<=total)
+                if i<=total then
+                    t:ClearAllPoints();t:SetPoint('TOPLEFT',x+(i-1)*unit,-y);t:SetSize(unit-3,h)
+                    t:SetVertexColor(unpack(i<=n and color or {.22,.20,.18,1}))
+                end
             end
-            -- A pooled token can change from an effect label to an item after selecting a spec.
-            if b.kind~=kind then
-                typography(b.caption,15,kind=='effect' and 'helper' or 'body')
-                b.caption:SetTextColor(unpack(kind=='effect' and effectGold or kind=='link' and C.text or C.muted))
-                b.kind=kind
-            end
-            b.link=link;b.caption:SetWidth(0);b.caption:SetText(text)
-            local length=math.min(width,math.ceil(b.caption:GetStringWidth())+2)
-            if x>0 and x+length>width then x=0;y=y+22 end
-            b.caption:SetWidth(length);b:SetSize(length,22)
-            b:ClearAllPoints();b:SetPoint('TOPLEFT',x,-y);b:EnableMouse(link~=nil);b:Show()
-            if link and link:sub(1,5)=='item:' then A.Compat.RequestItem(link) end
-            return x+length
-        end
-        for _,row in ipairs(rows) do
-            local x=token(row.label..(#row>0 and ' -' or ''),nil,0,row.note and 'note' or 'effect')+3
-            for n,v in ipairs(row) do
-                if n>1 then x=token('/',nil,x+3,'separator')+3 end
-                x=token(v.name,v.link,x,'link')
-            end
-            y=y+(row.note and 23 or 27)
-        end
-        for i=used+1,#pool do pool[i]:Hide() end
-        slot.body:SetHeight(math.max(y,slot.height))
-        slot.range=math.max(0,y-slot.height);slot.scroll:SetVerticalScroll(0)
-        slot.thumb:SetShown(slot.range>0)
-        if slot.range>0 then
-            slot.thumbHeight=math.max(18,slot.height*slot.height/y)
-            slot.thumb:SetHeight(slot.thumbHeight);slot.move(0)
         end
     end
-    local slots={}
-    local w=PAGE_WIDTH/2-36
-    local left,right=22,PAGE_WIDTH/2+12
-    local panels={{left,130,234},{left,378,384},{right,130,264},{right,408,146},{right,568,194}}
-    for i,area in ipairs(panels) do
-        local panel=box(p,area[1],area[2],w,area[3],C.bg)
-        local heading=label(panel,'',15,10,w-30,18,C.gold,'section')
-        local sub=label(panel,'',15,12,w-30,15,C.text)
-        local height=area[3]-54
-        local scroll=CreateFrame('ScrollFrame',nil,panel)
-        scroll:SetSize(w-30,height);scroll:SetPoint('TOPLEFT',15,-46)
-        local body=CreateFrame('Frame',nil,scroll);body:SetSize(w-30,height);scroll:SetScrollChild(body)
-        local thumb=panel:CreateTexture(nil,'OVERLAY');thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.69,.58,.38,.8);thumb:SetWidth(3)
-        local slot={heading=heading,sub=sub,scroll=scroll,body=body,height=height,tokens={},thumb=thumb,range=0}
-        slot.move=function(pos)
-            pos=math.max(0,math.min(slot.range,pos));scroll:SetVerticalScroll(pos)
-            thumb:ClearAllPoints();thumb:SetPoint('TOPRIGHT',-5,-46-(slot.range>0 and pos/slot.range*(height-slot.thumbHeight) or 0))
+    local function itemCell(f,x,y,size)
+        local icon=f:CreateTexture(nil,'ARTWORK');icon:SetPoint('TOPLEFT',x,-y);icon:SetSize(size,size)
+        icon:SetTexCoord(.055,.945,.055,.945)
+        f:SetScript('OnEnter',function(self)
+            if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.item.link);GameTooltip:Show() end
+        end)
+        local function hide(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
+        f:SetScript('OnLeave',hide);f:SetScript('OnHide',hide)
+        return function(v)
+            f.item=v
+            local texture
+            if v.itemID then
+                texture=select(4,A.Compat.ItemDetails(v.link))
+                if type(texture)=='string' and texture:find('QuestionMark') and not p.requested[v.itemID] then
+                    p.requested[v.itemID]=true;A.Compat.RequestItem(v.link)
+                end
+            elseif C_Spell and C_Spell.GetSpellTexture then texture=C_Spell.GetSpellTexture(tonumber(v.link:match('%d+')))
+            elseif GetSpellTexture then texture=GetSpellTexture(tonumber(v.link:match('%d+'))) end
+            icon:SetTexture(texture or 'Interface\\Icons\\INV_Misc_QuestionMark')
         end
-        scroll:EnableMouseWheel(true);scroll:SetScript('OnMouseWheel',function(_,d) slot.move(scroll:GetVerticalScroll()-d*44) end)
-        slots[i]=slot
     end
-    refresh=function()
+    local function row(parent,x,y,w,h)
+        local b=CreateFrame('Button',nil,parent);b:SetSize(w,h-1);b:SetPoint('TOPLEFT',x,-y);b.bg=fill(b,C.row)
+        b.line=b:CreateTexture(nil,'ARTWORK');b.line:SetTexture('Interface\\Buttons\\WHITE8X8')
+        b.line:SetVertexColor(unpack(C.gold));b.line:SetPoint('TOPLEFT',0,0);b.line:SetSize(3,h-1);b.line:Hide()
+        return b
+    end
+    local function selectRow(b,selected,i)
+        b.bg:SetVertexColor(unpack(selected and highlight or i%2==0 and C.panel or C.row))
+        b.line:SetShown(selected)
+    end
+    local function quantity(r)
+        if r.status=='na' then return 'Spell','-' end
+        if r.status=='unknown' then return '? / '..r.target,'?' end
+        return (r.uncertain and '>=' or '')..r.have..' / '..r.target,r.need and '+'..r.need or 'Ready'
+    end
+    local short={['Maximum Health']='Max. health',['Maximum Mana']='Max. mana',['Enemy damage taken increase']='Enemy debuff',
+        ['Health per 5 sec']='Health / 5 sec',['Mana per 5 sec']='Mana / 5 sec',['Ranged Attack Power']='Ranged AP'}
+    local function effect(r) return short[r.name] or r.name end
+    p.requested={}
+    text(top,'Your supplies',520,11,190,17,C.gold,nil,'section')
+    local total=text(top,'',704,11,122,17,C.text,'RIGHT')
+    local supplies=strip(top,520,45,310,10)
+    local counts=text(top,'',520,62,325,14,C.muted)
+    text(top,'View',872,11,196,15,C.gold,nil,'section')
+    local draw
+    local function view(on) p.needs=on;p.offset=0;p.buyOffset=0;draw() end
+    local allBtn=button(top,'All requirements',872,39,216,40,function() view(false) end)
+    local restock=button(top,'Needs restock',1096,39,PAGE_WIDTH-1116,40,function() view(true) end)
+    p.restock=restock;p.all=allBtn
+    local left=box(p,0,112,874,608)
+    local right=box(p,887,112,PAGE_WIDTH-887,608)
+    local shop=box(p,0,363,874,357)
+    local heads={{'Category',16,139},{'Requirement',163,152},{'Example item',322,260},{'Options',588,77},{'In bags',667,96},{'To add',764,89}}
+    for j,h in ipairs(heads) do text(left,h[1],h[2],11,h[3],15,C.gold,j>=4 and 'CENTER' or 'LEFT') end
+    local empty=text(left,'',22,83,824,19,C.muted,'CENTER')
+    local canvas,options,purchases={},{},{}
+    local function wheel(f,field)
+        f:EnableMouseWheel(true);f:SetScript('OnMouseWheel',function(_,d)p[field]=(p[field] or 0)-d;draw()end)
+    end
+    wheel(left,'offset');wheel(shop,'buyOffset');wheel(right,'optOffset')
+    local function choose(r) p.selected=r.index;p.optOffset=0;draw() end
+    for i=1,13 do
+        local b=row(left,8,43+(i-1)*43,858,43);canvas[i]=b
+        b.cat=text(b,'',8,9,142,15,C.gold);b.effect=text(b,'',155,9,151,15)
+        b.icon=itemCell(b,313,7,28);b.title=text(b,'',348,9,227,15)
+        b.options=text(b,'',580,9,77,15,C.gold,'CENTER')
+        b.stock=text(b,'',659,8,96,17,nil,'CENTER');b.add=text(b,'',756,8,89,16,nil,'CENTER')
+        b:SetScript('OnClick',function()choose(b.r)end)
+    end
+    local function pager(f)
+        local bar=f:CreateTexture(nil,'OVERLAY');bar:SetTexture('Interface\\Buttons\\WHITE8X8')
+        bar:SetVertexColor(unpack(C.gold))
+        return function(start,height,field,n,limit)
+            local pos=math.max(0,math.min(p[field] or 0,n-limit));p[field]=pos
+            bar:SetShown(n>limit)
+            if n>limit then
+                bar:ClearAllPoints();bar:SetPoint('TOPRIGHT',-6,-start-height*pos/n);bar:SetSize(4,height*limit/n)
+            end
+            return pos
+        end
+    end
+    local pageRows,pageOpts,pageShop=pager(left),pager(right),pager(shop)
+    local big=CreateFrame('Frame',nil,right);big:SetPoint('TOPLEFT',18,-21);big:SetSize(54,54);big:EnableMouse(true)
+    local setIcon=itemCell(big,0,0,54)
+    local category=text(right,'',88,13,236,16,C.gold,nil,'section')
+    local selected=text(right,'',88,41,260,22)
+    local amount=text(right,'',337,27,132,22,nil,'RIGHT')
+    local progress=strip(right,19,91,453,10)
+    local callout=text(right,'',20,124,450,19,C.gold)
+    local detail=text(right,'',20,156,450,15,C.muted)
+    text(right,'Accepted items',20,203,307,16,C.gold,nil,'section')
+    text(right,'In bags',377,203,90,15,C.muted,'RIGHT')
+    for i=1,5 do
+        local b=row(right,14,237+(i-1)*49,459,49);options[i]=b
+        b.icon=itemCell(b,6,6,36);b.title=text(b,'',54,11,330,16)
+        b.note=text(b,'',54,23,330,13,C.gold);b.count=text(b,'',385,11,62,17,C.text,'RIGHT')
+    end
+    local tip=box(right,18,493,455,96,{.14,.12,.08,1});S.CreateInset(tip)
+    local tipTitle=text(tip,'',14,8,427,16,C.gold,nil,'section')
+    local tipItem=text(tip,'',14,37,427,16)
+    local tipEffects=text(tip,'',14,63,427,14,C.muted)
+    text(shop,'Suggested shopping list',21,15,440,20,C.gold,nil,'section')
+    local summary=text(shop,'',465,17,384,16,C.gold,'RIGHT')
+    for _,h in ipairs({{'Buy',23,82},{'Item',126,360},{'Covers',532,310}}) do text(shop,h[1],h[2],60,h[3],15,C.muted) end
+    for i=1,4 do
+        local b=row(shop,9,92+(i-1)*49,855,49);purchases[i]=b
+        b.num=text(b,'',14,10,90,18,C.gold);b.icon=itemCell(b,116,6,36)
+        b.name=text(b,'',166,11,345,17);b.covers=text(b,'',522,12,322,16,C.gold)
+        b:SetScript('OnClick',function() choose(b.buy.rows[1]) end)
+    end
+    text(shop,'After restock',21,307,193,17,C.gold,nil,'section')
+    local after=text(shop,'',218,308,298,16)
+    local projected=strip(shop,531,316,318,10)
+    local function present(r)
+        big:SetShown(r~=nil)
+        if not r then
+            category:SetText('Your supplies');selected:SetText('');amount:SetText('');progress(0,0,C.gold)
+            callout:SetText('No known shortages');detail:SetText('Choose All requirements to inspect your supplies.')
+            for _,b in ipairs(options) do b:Hide() end
+            tip:Hide();pageOpts(237,245,'optOffset',0,5);return
+        end
+        local color=colors[r.status]
+        category:SetText(r.category);selected:SetText(effect(r))
+        setIcon(r.items[1].item);amount:SetText((quantity(r)));amount:SetTextColor(unpack(color))
+        progress(r.status~='unknown' and r.have or 0,r.target or 0,color)
+        callout:SetText(r.need and 'Add '..r.need..' more' or supplyStyles[r.status][1]);callout:SetTextColor(unpack(color))
+        detail:SetText(r.status=='na' and 'Use one imbue per equipped weapon.' or r.status=='unknown' and 'Bag count or equipment not yet available.' or
+            #r.items>1 and 'Any combination of these items counts.' or 'Only this item counts.')
+        local start=pageOpts(237,245,'optOffset',#r.items,5)
+        for i,b in ipairs(options) do
+            local o=r.items[start+i];b:SetShown(o~=nil)
+            if o then
+                local links={}
+                for _,other in ipairs(o.covers or {}) do if other~=r then links[#links+1]=effect(other) end end
+                b.icon(o.item);b.title:SetText(o.item.name);b.title:ClearAllPoints();b.title:SetPoint('TOPLEFT',54,#links>0 and -1 or -11)
+                b.note:SetText(#links>0 and 'Also counts toward '..table.concat(links,', ') or '')
+                b.count:SetText(o.item.itemID and (o.count or '?') or '-')
+                b.bg:SetVertexColor(unpack(#links>0 and {.13,.115,.085,1} or i%2==0 and C.panel or C.row))
+            end
+        end
+        local buy=r.suggestion
+        tip:SetShown(buy~=nil)
+        if buy then
+            tipTitle:SetText(#buy.rows>1 and 'Cover both effects' or 'Suggested restock')
+            tipItem:SetText(buy.count..' x '..buy.item.name)
+            local targets={}
+            for _,v in ipairs(buy.rows) do targets[#targets+1]=effect(v)..'   '..v.have..' / '..v.target..'  >  '..(v.have+buy.count)..' / '..v.target end
+            tipEffects:SetText(table.concat(targets,'     '))
+        end
+    end
+    draw=function()
+        local plan=p.plan;if not plan then return end
+        total:SetText(plan.ready..' / '..plan.total..' ready')
+        supplies(plan.ready,plan.total,colors.ready)
+        counts:SetText(('|cffffcf70%d partial|r     |cffff7970%d missing|r%s'):format(plan.partial,plan.missing,plan.unknown>0 and '     '..plan.unknown..' unknown' or ''))
+        restock.caption:SetText('Needs restock ('..#plan.needs..')')
+        S.SetButtonState(allBtn,not p.needs,false);S.SetButtonState(restock,p.needs,false)
+        local list=p.needs and plan.needs or plan.rows
+        local limit=p.needs and 4 or 13
+        left:SetHeight(p.needs and 224 or 608);shop:SetShown(not not p.needs)
+        empty:SetText(#list==0 and (plan.unknown>0 and 'No known shortages. Some quantities are unknown.' or 'All supplies ready.') or '')
+        local start=pageRows(43,limit*43,'offset',#list,limit)
+        local chosen=plan.rows[p.selected or 0]
+        if not chosen or p.needs and not chosen.need then chosen=list[1];p.selected=chosen and chosen.index;p.optOffset=0 end
+        for i,b in ipairs(canvas) do
+            local r=i<=limit and list[start+i] or nil;b.r=r;b:SetShown(r~=nil)
+            if r then
+                local v=r.items[1].item
+                b.cat:SetText((i==1 or list[start+i-1].category~=r.category) and r.category or '')
+                b.effect:SetText(effect(r));b.title:SetText(v.name);b.icon(v)
+                b.options:SetText(#r.items>1 and #r.items..'  >' or '1')
+                local have,need=quantity(r);b.stock:SetText(have);b.add:SetText(need)
+                b.stock:SetTextColor(unpack(colors[r.status]));b.add:SetTextColor(unpack(colors[r.status]))
+                selectRow(b,r==chosen,i)
+            end
+        end
+        present(chosen)
+        if p.needs then
+            local n=#plan.shopping
+            summary:SetText(n..(n==1 and ' item type' or ' item types')..'  /  '..#plan.needs..' requirements')
+            local offset=pageShop(92,196,'buyOffset',n,4)
+            for i,b in ipairs(purchases) do
+                local buy=plan.shopping[offset+i];b.buy=buy;b:SetShown(buy~=nil)
+                if buy then
+                    b.num:SetText(buy.count..' x');b.icon(buy.item);b.name:SetText(buy.item.name)
+                    b.covers:SetText(table.concat(buy.names,' + '));selectRow(b,chosen and chosen.suggestion==buy,i)
+                end
+            end
+            after:SetText(plan.after..' / '..plan.total..' requirements covered')
+            projected(plan.after,plan.total,colors.ready)
+        end
+    end
+    local function auto()
+        local _,class=UnitClass('player');class=A.Compat.Text(class)
+        ci,si=1,2
+        for i,c in ipairs(D.classes) do if c[1]:upper()==class then
+            ci=i
+            local prof=A.Buffs.Profile('player',class)
+            for j=2,#c do
+                local spec=c[j]
+                if (spec[2]==prof.spec or prof.spec==104 and spec[2]==103) and
+                   (spec[2]~=103 or (spec[3]=='Tank')==(prof.role=='TANK' or prof.spec==104)) then si=j;break end
+            end
+            break
+        end end
+    end
+    refresh=function(reset)
+        if reset then p.selected=nil;p.offset=0;p.buyOffset=0;p.optOffset=0 end
         local c=D.classes[ci];local sp=c[si]
         choice(classBtn,c[1],c[1]);choice(specBtn,sp[1],nil,sp)
         specMenu:SetHeight((#c-1)*31+8)
         for i,b in ipairs(specs) do local entry=c[i+1];b:SetShown(entry~=nil);if entry then choice(b,entry[1],nil,entry) end end
-        if stock:IsVisible() then stock:refresh() end
-        for i,section in ipairs(D.Guide(c,sp)) do
-            local slot=slots[i];local heading,sub=slot.heading,slot.sub
-            heading:SetText(section[1])
-            local offset=15+math.ceil(heading:GetStringWidth())+6
-            sub:ClearAllPoints();sub:SetPoint('TOPLEFT',offset,-12);sub:SetWidth(w-offset-15)
-            sub:SetText('|cffc5ab78- '..section[2]..'|r')
-            drawGuide(slot,section[3],w-30)
-        end
+        p.zone=preparationRaid()
+        local staff
+        if c[1]=='Mage' then staff=A.Compat.PlayerHasStaff() end
+        p.plan=D.Supplies(sp,p.zone,staff,A.Compat.BagCount)
+        p.spec=sp
+        draw()
     end
+    p.refresh=function()if p.zone~=preparationRaid() then refresh() end end
+    p:SetScript('OnShow',function()
+        auto();p.manual=false;p.needs=false;refresh(true)
+        for _,ev in ipairs({'BAG_UPDATE_DELAYED','PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_TALENT_UPDATE','GET_ITEM_INFO_RECEIVED'}) do
+            pcall(p.RegisterEvent,p,ev)
+        end
+    end)
+    p:SetScript('OnEvent',function(_,event,id)
+        if event=='GET_ITEM_INFO_RECEIVED' then
+            if id and p.requested[id]==true then p.requested[id]='loaded';p.repaint=true end
+        else
+            if not p.manual and (event=='PLAYER_TALENT_UPDATE' or event=='PLAYER_ENTERING_WORLD') then auto() end
+            p.dirty=true
+        end
+        if (p.repaint or p.dirty) and not p:GetScript('OnUpdate') then
+            p:SetScript('OnUpdate',function()
+                p:SetScript('OnUpdate',nil)
+                if p.dirty then refresh() else draw() end
+                p.dirty=nil;p.repaint=nil
+            end)
+        end
+    end)
     p:SetScript('OnHide',function()
+        p:UnregisterAllEvents();p:SetScript('OnUpdate',nil);p.dirty=nil;p.repaint=nil
         if alerts.Editing() then edit(false) end
         for _,m in ipairs(p.menus) do m:Hide() end
     end)
-    refresh();return p
+    return p
 end
 function U.BuildBuffCheck(parent)
     local p=box(parent,0,86,L.contentWidth,704,C.bg);S.CreateRosterPanel(p);U.buffPanel=p
@@ -2572,7 +2704,6 @@ function U.Refresh()
     U.syncDebug.caption:SetText(A.SyncDebug.Enabled() and 'Sync debug: on' or 'Sync debug: off')
     if hasTable then U.RefreshTable() end
     if U.view=='Raid' then U.RefreshRaid();if U.buffShown then U.RefreshBuffs() end;if U.dropShown then U.RefreshDrop() end;if U.lootTabShown then U.RefreshLootTab() end end
-    if U.view=='Consumables' and U.pages.Consumables.stock:IsVisible() then U.pages.Consumables.stock:refresh(true) end
     if U.view=='Guild' then U.RefreshGuild() end
     if U.view=='Loot' then U.RefreshLoot() end
     if U.view=='History' then U.RefreshHistory() end

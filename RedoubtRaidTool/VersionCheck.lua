@@ -107,6 +107,7 @@ function V.Roster(rows)
     local t=clock()
     for _,r in ipairs(rows) do if r.online==false then
         local k=C.RosterNameKey(r.name)
+        if k and V.peers[k] then V.peers[k].offline=true end
         if k and not (V.heard[k] and t-V.heard[k]<heardGrace) then V.peers[k]=nil;V.sessions[k]=nil;V.heard[k]=nil end
     end end
 end

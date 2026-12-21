@@ -27,6 +27,8 @@ return function(A,rid)
  function methods:SetFormattedText(fmt,...)self:SetText(string.format(fmt,...)) end
  function methods:SetValue(v)self.val=v end
  function methods:SetText(s)self.txt=s or '' end;function methods:GetText()return self.txt end
+ function methods:UnregisterAllEvents()end
+ function methods:GetStringHeight()return 25 end
  function methods:GetStringWidth()return #self.txt*(self.fontSize or 12)*.5 end
  function methods:SetFrameLevel(n)self.level=n end;function methods:GetFrameLevel()return self.level or 1 end
  function methods:SetScript(k,f)self.scripts[k]=f end;function methods:GetScript(k)return self.scripts[k] end
@@ -86,6 +88,19 @@ return function(A,rid)
  assert(p.onyxiaGP:GetText()=='30' and p.osFactor:GetText()=='0.25')
  U.Show('Consumables')
  local page=U.pages.Consumables
+ local original=A.Buffs.Profile
+ A.Buffs.Profile=function()return {spec=73,role='TANK'} end
+ E.GetItemCount=function()return 0 end
+ page.scripts.OnShow()
+ assert(page.spec[1]=='Protection' and #page.plan.needs==13)
+ page.restock.scripts.OnClick();assert(page.needs)
+ E.GetItemCount=function()return 10 end
+ page.scripts.OnEvent(nil,'BAG_UPDATE_DELAYED');page.scripts.OnUpdate()
+ assert(page.plan.ready==13 and #page.plan.needs==0)
+ page.all.scripts.OnClick();A.Buffs.Profile=original
+ U.LootWarning('Group Loot');U.MainWarning('Two Names, Third Name',true)
+ assert(U.mainWarning.point[2]==U.lootWarning and U.mainWarning.mouse==false)
+ U.MainWarning(nil);U.LootWarning(nil)
  page.moveIcons.scripts.OnClick()
  local preview=E.lastMovable
  assert(preview.h==32 and preview.w==134 and preview.mouse)

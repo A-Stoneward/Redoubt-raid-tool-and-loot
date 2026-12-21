@@ -444,13 +444,13 @@ function D.AwardHistory(db)
     local function newer(a,b)
         return a and (not b or a.id>b.id) and a or b
     end
-    for _,s in pairs(db.lootSessions or {}) do
+    for _,s in pairs(db.lootSessions or {}) do if not s.transient then
         local r=byRaid[s.raid] or {bags={},copies={}};byRaid[s.raid]=r
         r.bags[s.guid]=newer(s,r.bags[s.guid])
         if s.dropKey then
             local k=s.dropKey..'/'..s.dropUnit;r.copies[k]=newer(s,r.copies[k])
         end
-    end
+    end end
     local function append(raid,id,e,unit,k,s,award)
         award=award or (s and s.eventID and events[s.eventID])
         if award then used[award.id]=true end
@@ -487,7 +487,7 @@ function D.AwardHistory(db)
     for _,s in pairs(db.lootSessions or {}) do
         -- A bag competition need not have a recorded corpse. Suppress superseded
         -- attempts on that same physical item, but retain real historical awards.
-        if not linked[s.id] and byRaid[s.raid].bags[s.guid]==s then
+        if not s.transient and not linked[s.id] and byRaid[s.raid].bags[s.guid]==s then
             append(db.raids[s.raid],s.raid,nil,nil,s.guid,s)
         end
     end
