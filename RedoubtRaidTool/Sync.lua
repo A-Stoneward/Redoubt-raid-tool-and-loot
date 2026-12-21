@@ -14,17 +14,18 @@ local function guild()
     if not GetGuildInfo or (IsInGuild and not IsInGuild()) then return end
     return C.Text((GetGuildInfo('player')))
 end
-local function member(name)
-    if not name or name=='' then return end
-    if not S.members or now()-(S.rosterAt or 0)>5 then S.members=C.SharedGuildMembers();A.Versions.Roster(S.members);S.rosterAt=now();S.memberNames={} end
-    if not name then return end
-    local row=S.memberNames[name]
-    if not row then row=C.ChatMember(name,S.members);if row then S.memberNames[name]=row end end
-    return row
+local function verifiedRoster()
+    if not S.bound or not S.guild or S.guild~=guild() then return end
+    if not S.members or now()-(S.rosterAt or 0)>5 then
+        local rows,complete=C.SharedGuildMembers()
+        if not complete then S.members=nil;return end
+        S.UseRoster(rows)
+    end
+    return S.members
 end
 function S.GuildPeer(name)
-    if not name or not S.bound then return nil end
-    local rows=S.members;if not rows then return member(name) end
+    if not name or name=='' then return end
+    local rows=verifiedRoster();if not rows then return end
     if S.guildMapRows~=rows then
         S.guildMapRows=rows;S.guildMap={}
         for _,r in ipairs(rows) do local k=C.RosterNameKey(r.name);if k then
@@ -32,12 +33,32 @@ function S.GuildPeer(name)
         end end
     end
     local k=C.RosterNameKey(name)
-    return k and (S.guildMap[k] or (not C.IsForever() and C.ChatMember(name,rows))) or nil
+    if C.IsForever() and (not k or not k:find(' ',1,true)) then return end
+    local row=k and S.guildMap[k]
+    if row==nil and not C.IsForever() then row=C.ChatMember(name,rows) end
+    return row or nil
+end
+local member=S.GuildPeer
+function S.GroupPeer(r)
+    if not r or r.otherGuild then return end
+    local m=member(r.name)
+    if m and (not r.guid or not m.guid or r.guid==m.guid) then return m end
+end
+-- RAID and PARTY include guests. Route group data through GUILD unless
+-- every slot is positively identified; receivers still check group scope.
+function S.GroupTransport(ch)
+    if not ch or not S.bound or not S.guild or S.guild~=guild() then return nil end
+    local n=GetNumGroupMembers and GetNumGroupMembers()
+    if (issecretvalue and issecretvalue(n)) or not n or n<1 then return 'GUILD' end
+    local rows=C.Roster()
+    if #rows~=n then return 'GUILD' end
+    for _,r in ipairs(rows) do if not S.GroupPeer(r) then return 'GUILD' end end
+    return ch
 end
 -- Only freshly observed server rows enter the permission/peer cache.
 function S.UseRoster(rows)
     if S.members==rows and S.firstRoster then return end
-    S.members=rows;S.memberNames={};S.rosterAt=now();A.Versions.Roster(rows)
+    S.members=rows;S.rosterAt=now();A.Versions.Roster(rows)
     if S.bound and not S.firstRoster and C.ChatMember(C.Actor(),rows) then
         S.firstRoster=true;S.lastHello=nil
     end
@@ -920,7 +941,9 @@ local function workOne(stop)
     end
     if not ok or coroutine.status(task.co)=='dead' then
             S.verifying[task.id]=nil;table.remove(q,1)
-            if ok then if task.done then task.done() else stage(task.env,task.peer,true) end
+            if ok then
+                if task.done then task.done()
+                elseif task.fromInbox or not task.peer or member(task.peer) then stage(task.env,task.peer,true) end
             else
                 if task.env then T.Result(task.env,'rejected',nil,A.SyncDebug.Code(err)) end
                 if task.failed then task.failed(err) end
@@ -1168,6 +1191,7 @@ local function handle(obj,peer,row,ch,first)
             local old=S.store.entries[e.id]
             if old and X.ValidHex(e.id,64) then
                 verifyJob('recover:'..e.id,function() S.FullCheck(e) end,function()
+                    if not member(peer) then return end
                     S.store.entries[e.id]=e;R.Remember(S.store,e);A.FullHistory.Changed(e.id)
                     local first=next(S.store.damaged);local last=first==e.id and not next(S.store.damaged,first)
                     if last then
@@ -1204,8 +1228,8 @@ function S.RequestBoss84(id,peer,address,send)
     if not S.needBoss84[id] and count<64 then S.needBoss84[id]={peer=peer,expires=now()+180};send('K4?|'..id,address) end
 end
 function S.Receive(prefix,message,ch,peer)
-    -- The raid prefix carries only checkpoints, with its own send allowance.
-    local raidPrefix=prefix==S.prefix..'R' and (ch=='RAID' or ch=='PARTY')
+    -- The separate prefix carries group checkpoints and history hints.
+    local raidPrefix=prefix==S.prefix..'R' and (ch=='RAID' or ch=='PARTY' or ch=='GUILD')
     if not raidPrefix and (prefix~=S.prefix or (ch~='GUILD' and ch~='WHISPER')) then return end
     message=C.Text(message);peer=C.Text(peer);if not message or #message>255 or not peer then return end
     if C.RosterNameKey(peer)==C.RosterNameKey(C.Actor()) then return end
@@ -1239,6 +1263,9 @@ function S.Receive(prefix,message,ch,peer)
     local op=message:sub(1,3)
     seenRoute(peer,address,op=='FV?' or op=='FV!' or op=='RV?' or op=='RV!')
     if raidPrefix then
+        local group=A.Gossip.GroupChannel()
+        if not group or (ch~='GUILD' and ch~=group) or not S.GroupPeer(C.ChatMember(address,C.Roster())) then return end
+        ch=group
         if not A.Checkpoint.Raw(message,peer,ch) then A.Gossip.Raw(message,peer,ch) end
         return
     end
@@ -1368,6 +1395,13 @@ local function transmit()
     if not item then return end
     local fn=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
     if not fn then if H.run then H.run.sendFailure='send API unavailable' end;return end
+    -- A queued whisper can outlive guild membership. Re-check the actual
+    -- route at the final send boundary, including every chunk and retry.
+    if item.target and not member(S.Address(item.target)) then
+        if job then S.jobs[job.tag or job]=nil
+        else table.remove(S.queue,rawIndex);if item.done then item.done(false) end end
+        return
+    end
     local ok,res,code=pcall(fn,S.prefix,item.m,item.target and 'WHISPER' or 'GUILD',item.target and S.Address(item.target))
     if ok and not (issecretvalue and issecretvalue(code)) and type(code)=='number' then res=code end
     if ok and not (issecretvalue and issecretvalue(res)) and (res==3 or (Enum and Enum.SendAddonMessageResult and res~=nil and res==Enum.SendAddonMessageResult.AddonMessageThrottle)) then

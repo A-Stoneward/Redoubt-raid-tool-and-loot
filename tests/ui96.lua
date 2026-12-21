@@ -56,6 +56,14 @@ return function(A,rid)
   assert(U.pages[tab] and U.nav[tab],tab);U.Show(tab);assert(U.pages[tab]:IsVisible(),tab)
  end
  local d=A.Data()
+ local old=d.rules;local rules=A.Rules.Defaults()
+ rules.gpFactors.libram=.25;rules.gpFactors.totem=.4
+ U.RefreshPointSettings(true,rules)
+ local p=U.pointSettings
+ assert(p.gp.libram and not p.gp.totem and p.gp.libram:GetText()=='' and p.status:GetText():find('Totem 0.4',1,true))
+ assert(not p.dirty and d.rules==old)
+ rules.gpFactors.totem=.25;U.RefreshPointSettings(true,rules)
+ assert(tonumber(p.gp.libram:GetText())==.25);U.RefreshPointSettings(true)
  d.players.Departed={name='Departed',ep=0,gp=50,rank='Member'}
  A.Sync.Dirty(d);A.Sync.Commit(d)
  A.guildComplete=true;A.Safe=function(fn)fn();return true end

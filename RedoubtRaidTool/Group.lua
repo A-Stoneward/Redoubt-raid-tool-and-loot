@@ -99,7 +99,7 @@ end
 function G.Replica(offline,preferred)
     if not G.Offline(offline) then return end
     local best
-    for _,r in ipairs(roster()) do if r.online~=false and C.FullNameKey(r.name)~=C.FullNameKey(offline) and A.Sync.GuildPeer(r.name) then
+    for _,r in ipairs(roster()) do if r.online~=false and C.FullNameKey(r.name)~=C.FullNameKey(offline) and A.Sync.GroupPeer(r) then
         if C.FullNameKey(r.name)==C.FullNameKey(preferred) then return r.name end
         if not best or C.FullNameKey(r.name)<C.FullNameKey(best) then best=r.name end
     end end
@@ -169,7 +169,7 @@ function G.Ready()
     if not d or not channel then return false end
     local rows=roster();if G.peers and G.readyVersion==rosterVersion then return true end
     local peers={};local shared=not G.peers;local me=key(C.Actor())
-    for _,r in ipairs(rows) do local k=key(r.name);if k and k~=me and A.Sync.GuildPeer(r.name) then peers[k]=true;if G.peers and G.peers[k] then shared=true end end end
+    for _,r in ipairs(rows) do local k=key(r.name);if k and k~=me and A.Sync.GroupPeer(r) then peers[k]=true;if G.peers and G.peers[k] then shared=true end end end
     if completeRows and not shared and next(peers) and G.peers and next(G.peers) then
         local m=lastRun();if m and m.grouped then m.left='local';m.detaching=nil end
         G.binding=nil;d.activeRaid=nil;G.Reset()
@@ -310,7 +310,7 @@ end
 -- Compact live messages bypass queued drop manifests. They only update the
 -- current run's display. GP is applied exclusively by the guild journal.
 local function sendNow(msg)
-    local ch=G.Channel();local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+    local ch=A.Sync.GroupTransport(G.Channel());local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
     if not ch or not send or not G.registered then return false end
     local ok,v=pcall(send,G.prefix,msg,ch)
     return ok and not (issecretvalue and issecretvalue(v)) and (v==nil or v==true or v==0)
@@ -731,8 +731,8 @@ function G.Accept(p,sender)
 end
 function G.Receive(prefix,message,channel,sender)
     prefix,message,channel,sender=C.Text(prefix),C.Text(message),C.Text(channel),C.Text(sender)
-    if prefix~=G.prefix or not G.Ready() or channel~=G.Channel() or key(sender)==key(C.Actor()) or not message or #message>255 then return end
-    local member=C.ChatMember(sender,roster());if not member or not A.Sync.GuildPeer(member.name) then return end
+    if prefix~=G.prefix or not G.Ready() or not G.Channel() or (channel~='GUILD' and channel~=G.Channel()) or key(sender)==key(C.Actor()) or not message or #message>255 then return end
+    local member=C.ChatMember(sender,roster());if not A.Sync.GroupPeer(member) then return end
     sender=member.name;if key(sender)==key(C.Actor()) then return end
     if message:match('^[CHOFQ]7|') then fastMessage(message,sender);return end
     local id,part,total,data=message:match('^D|([%w%-]+)|(%d+)|(%d+)|(.*)$');part,total=tonumber(part),tonumber(total)
@@ -933,7 +933,8 @@ function G.Tick(dt)
         local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
         if send then
             local message=table.concat({'D',b.id,b.part,b.total,b.raw:sub((b.part-1)*180+1,b.part*180)},'|')
-            local ok,result=pcall(send,G.prefix,message,G.Channel())
+            local ch=A.Sync.GroupTransport(G.Channel());if not ch then return end
+            local ok,result=pcall(send,G.prefix,message,ch)
             if ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0) then
                 b.part=b.part+1;if b.part>b.total then G.active=nil end
             end

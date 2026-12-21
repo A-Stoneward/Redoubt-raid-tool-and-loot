@@ -1092,8 +1092,8 @@ function U.BuildPointSettings(parent,x,y,w,h)
     p.onyxiaGP=field('Head of Onyxia (GP)',#A.Rules.QualityGroups+1)
     afterFields(#A.Rules.QualityGroups+1,0)
     label(p,'GP = round(reference GP x 1.03^(ilvl - reference ilvl) x slot x quality)',18,y,w-36,12,C.text);y=y+24
-    for i,slot in ipairs(A.Rules.Slots) do p.gp[slot[1]]=field(slot[2],i) end
-    afterFields(#A.Rules.Slots,8)
+    for i,slot in ipairs(A.Rules.EditorSlots) do p.gp[slot[1]]=field(slot[2],i) end
+    afterFields(#A.Rules.EditorSlots,8)
     p.bidSeconds=field('Loot bidding (5-300 sec)',1)
     p.osFactor=field('OS factor (0-1)',2)
     p.status=label(p,'',18,h-72,colWidth,12,C.muted)
@@ -1110,7 +1110,9 @@ function U.BuildPointSettings(parent,x,y,w,h)
             rules.onyxiaGP=assert(value(p.onyxiaGP),'Enter GP for Head of Onyxia.')
             assert(rules.wipeEP~=nil,'Wipe penalty: zaporne cele cislo od -10000 do -1.')
             for key,edit in pairs(p.ep) do rules.bossEP[key]=value(edit) end
+            assert(value(p.gp.libram),'Choose a common factor for Libram / Idol / Totem.')
             for key,edit in pairs(p.gp) do rules.gpFactors[key]=assert(value(edit),'Enter a valid GP factor: '..key) end
+            rules.gpFactors.totem=rules.gpFactors.libram
             for key,edit in pairs(p.quality) do rules.qualityFactors[key]=value(edit) end
             A.Rules.Save(p.database,rules);p.dirty=false;U.RefreshPointSettings(true)
             U.Status('Guild settings saved.')
@@ -1147,8 +1149,14 @@ function U.RefreshPointSettings(force,defaults)
     p.referenceGP:SetText(tostring(rules.referenceGP or A.Rules.DefaultReferenceGP))
     p.osFactor:SetText(tostring(A.Rules.OSFactor(rules)))
     p.onyxiaGP:SetText(tostring(rules.onyxiaGP or A.Rules.DefaultOnyxiaGP))
-    p.reference:SetText(tostring(rules.referenceIlvl));p.loading=false
-    p.status:SetText(editable and 'Guild settings / saved changes sync to the guild' or 'Guild settings / read only for your guild rank')
+    p.reference:SetText(tostring(rules.referenceIlvl))
+    if editable and rules.gpFactors.libram~=rules.gpFactors.totem then
+        p.gp.libram:SetText('')
+        p.status:SetText(('Choose relic factor: Libram %s / Totem %s'):format(rules.gpFactors.libram,rules.gpFactors.totem))
+    else
+        p.status:SetText(editable and 'Guild settings / saved changes sync to the guild' or 'Guild settings / read only for your guild rank')
+    end
+    p.loading=false
 end
 local lootColumns={{'Date / time',0,170},{'Character Name',170,240},{'Main',410,190},{'Item',600,PAGE_WIDTH-736},{'GP',PAGE_WIDTH-136,100}}
 local function buildCompetition(p,width,height)

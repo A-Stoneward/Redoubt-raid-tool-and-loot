@@ -20,7 +20,7 @@ function V.Peer(name)
     return k and V.peers and V.peers[k]
 end
 function V.Allows(name)
-    local p=V.Peer(name);return p and not newer(V.historyMin,p.version) or false
+    local p=V.Peer(name);return p and not newer(V.historyMin,p.version) and A.Sync.GuildPeer(name)~=nil or false
 end
 function V.CompactClose(name)
     local p=V.Peer(name);return p and not newer('1.0.7',p.version)

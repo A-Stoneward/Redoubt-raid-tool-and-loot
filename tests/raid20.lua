@@ -20,7 +20,7 @@ local corpse='Creature-0-1-2-3-10363-00000001'
 local function clock()return epoch+math.floor(T)end
 local seen,blocked={},{}
 local archiveStream,archiveLost
-local function make(i,source,saved)
+local function make(i,source,saved,setup)
  local A={msgs={}}
  local E=setmetatable({},{__index=_G});E._G=E;A.env=E
  local function unit(u) if u=='NPC' and A.partner then return A.partner elseif u=='player' then return i elseif i<=20 and type(u)=='string' then local n=tonumber(u:match('^raid(%d+)$'));return n and (units(i)[n]) end end
@@ -60,6 +60,7 @@ local function make(i,source,saved)
  A.Data=function()return A.db.profiles.Guild end;A.Roster=A.Compat.Roster;A.RaidRoster=A.Roster;A.GuildMembers=A.Compat.GuildMembers
  A.SyncRaid=function()A.Model.SyncRaid(A.Data(),A.Roster(),A.GuildMembers(),names[i],clock(),true) end
  A.db=saved or {profile='Guild',schema=2,profiles={Guild=A.Model.New()},ui={syncDebug=i==22}};A.Model.OpenSeason(A.db)
+ if setup then setup(E,i,unit) end
  A.Sync.Init();while not A.Sync.Bind() do end;A.Group.Init();A.Sync.nonce=clock()..'-'..i
  return A
 end
@@ -113,6 +114,10 @@ a.SyncRaid=function()roster(a) end
 local notes={};for i,name in ipairs(names) do notes[a.Compat.RosterNameKey(name)]={main=main[i]} end
 a.Sync.PublishNotes(d,notes);roster(a);a.Sync.Commit(d)
 wait('guild setup',function()return all(function(c)return c.Data().players[main[2]] and c.Versions.Allows(names[1]) or c==a end) end)
+if arg[1]=='release108' then
+ assert(loadfile('tests/release108.lua'))()(a,make,names,main,ranks,clock,function(dt)T=T+dt end)
+ return
+end
 if multi then
  local b=chars[11];b.SyncRaid=function()roster(b) end
  local aid=a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a)

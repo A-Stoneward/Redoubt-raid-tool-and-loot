@@ -91,6 +91,10 @@ local function finish(r,why)
 end
 function N.Work(stop)
     local task=table.remove(N.work,1);if not task or task.owner and task.owner.closed then return end
+    if task.owner and task.owner.peer and not A.Sync.GuildPeer(task.owner.peer) then
+        if task.owner==N.rx then finish(N.rx,'incomplete: membership unavailable') else task.owner.closed=true end
+        return
+    end
     N.deadline=stop or A.HistorySync.CPU()+1.3
     X.deadline=N.deadline;X.steps=0
     local ok,e=coroutine.resume(task.co);X.deadline=nil
@@ -261,7 +265,7 @@ function N.Tick(ready)
     if r and not r.peer and r.queryAt then
         local best,chosen
         for p,o in pairs(r.offers) do
-            if not best or o.score>best.score or o.score==best.score and (o.n>best.n or o.n==best.n and p<chosen) then best=o;chosen=p end
+            if A.Sync.GuildPeer(p) and (not best or o.score>best.score or o.score==best.score and (o.n>best.n or o.n==best.n and p<chosen)) then best=o;chosen=p end
         end
         if best and (best.score==2 or t-r.queryAt>=10) then
             r.peer=chosen;r.offer=best;r.at=t

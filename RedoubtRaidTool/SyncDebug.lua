@@ -177,7 +177,7 @@ function D.Live(r)
     local keys={};for p in pairs(r.peers) do keys[#keys+1]=p end;table.sort(keys)
     for i=1,math.min(40,#keys) do
         local p=keys[i];local c=r.selected[p];local x=r.observed[p] or {}
-        local state=not c and (A.Versions.Allows(p) and 'not selected' or 'not compatible') or c.failed and (c.failure or 'failed') or c.confirmedRoot and 'fingerprint confirmed' or not c.started and r.order and 'queued' or c.same and 'matched' or c.fast and not c.openAt and not c.remote and 'waiting for local fingerprint' or c.pulled and not r.push and 'waiting for other partners' or A.SyncTrace.State(c,x) or x.wait or 'discovered'
+        local state=not c and (A.Versions.Allows(p) and 'not selected' or 'not compatible') or c.failed and (c.failure or 'failed') or c.confirmedRoot and (fp and fp.root==c.confirmedRoot and 'fingerprint confirmed' or 'awaiting final comparison') or not c.started and r.order and 'queued' or c.same and 'matched' or c.fast and not c.openAt and not c.remote and 'waiting for local fingerprint' or c.pulled and not r.push and 'waiting for other partners' or A.SyncTrace.State(c,x) or x.wait or 'discovered'
         lines[#lines+1]=('%s %s | %s | last reply: %s (%s) | records sent/received/written: %d/%d/%d'):format(label(p),version(p),state,x.reply or 'discovery',ago(x.replyAt or x.found),x.sent or 0,c and A.SyncTrace.Received(r,c) or x.localIn or 0,x.localPut or 0)
     end
     if #keys>40 then lines[#lines+1]=('... %d more peers'):format(#keys-40) end

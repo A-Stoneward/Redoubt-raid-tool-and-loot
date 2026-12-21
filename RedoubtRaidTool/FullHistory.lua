@@ -58,7 +58,7 @@ end
 
 -- Per peer, direction and run; count original IDs in storage, not packets or
 -- queued writes. A passive peer may be serving somebody else's manual sync.
-local function full(c)return c.initiator and not c.pullOnly or not c.initiator and c.accept end
+local function full(c)return c.initiator and (c.collecting or not c.pullOnly) or not c.initiator and c.accept end
 local function plan(c,key,total)
     if not num(total,20000000) or total==0 then return end
     if c.initiator and H.run and H.run.debug then local x=D.Peer(H.run,c.peer);x.planAt=x.planAt or now() end
@@ -123,7 +123,7 @@ end
 local function resetPass(c)
     pauseMeters(c)
     c.section=nil;c.secWait=nil;c.secReady=nil;c.secRetry=nil;c.secSource=nil
-    c.delta8=nil;c.deferHeads=nil;c.getIDs=nil;c.req=nil;c.remote=nil;c.want={};c.give={};c.pages=nil;c.work=nil;c.scanAt=nil;c.waitAck=nil;c.same=nil
+    c.delta8=nil;c.deferHeads=nil;c.getIDs=nil;c.req=nil;c.remote=nil;c.want={};c.give={};c.pages=nil;c.work=nil;c.scanAt=nil;c.waitAck=nil;c.same=nil;c.peerRoot=nil
     c.suffix=nil;c.tx=nil;c.receiveRange=nil;c.finishedStream=nil;c.tailAccepted=nil;c.checkAt=nil;c.tailSent=nil;c.checkRoot=nil;c.checkedLocal=nil;c.tailHello=nil;c.tailRanges=nil
 end
 local function newPeer(r,p)
@@ -173,6 +173,18 @@ function F.Enqueue(r,p)
     local c=newPeer(r,p);r.selected[p]=c;r.order[#r.order+1]=p
     D.Wait(r,p,'queued behind active peer')
 end
+-- A matching response requires no transfer slot, even during another transfer.
+function F.Discovery(r,c,root)
+    if not c or c.started or c.failed or c.run~=r.id then return end
+    c.advertised=root
+    if not root or root=='-' or root~=F.ReadyRoot() or not A.Versions.Allows(c.peer) then return end
+    local t=now();local x=D.Peer(r,c.peer)
+    r.chosen=true;r.selectedAt=r.selectedAt or t;r.usefulAt=t
+    x.selectedAt=t;x.answerAt=t
+    c.started=true;c.start=t;c.at=t;c.fast=true;c.confirmedRoot=root;c.same=F.epoch;c.retired=true
+    D.Step(r,c.peer,'matching discovery fingerprint',true)
+    return true
+end
 -- Reconfirming an unchanged peer while waiting for someone else isn't new work.
 local function matchedProgress(r,c)
     if c.lastMatchedEpoch~=F.epoch then r.usefulAt=now();c.lastMatchedEpoch=F.epoch end
@@ -202,7 +214,7 @@ local function line(c,ok)
     A.Print('full sync with '..C.CharacterLabel(row and row.name or c.peer)..' over, '..table.concat(a,', '))
 end
 local function closed(c)
-    if c.failed then return true end
+    if c.failed or not A.Sync.GuildPeer(c.peer) then return true end
     if c.initiator then return not H.run or H.run.selected[c.peer]~=c or c.retired or c.reported end
     return F.watch[c.peer]~=c
 end
@@ -944,7 +956,7 @@ function F.Handle(o,p,assemblyStart)
             if k=='done' and o.root==c.checkRoot and v and (c.pullOnly and c.checkedLocal==v.root or v.root==o.root)
                 and (c.fast and healthy(v)) then
                 matchedProgress(r,c)
-                c.same=F.epoch;D.Step(r,p,c.pullOnly and v.root~=o.root and 'all partner records accounted for' or 'matching databases confirmed',true)
+                c.same=F.epoch;c.peerRoot=o.root;D.Step(r,p,c.pullOnly and v.root~=o.root and 'all partner records accounted for' or 'matching databases confirmed',true)
             end
         elseif k=='summary' then
             c.noTail=true
@@ -1099,6 +1111,7 @@ local function examine(c,v)
 end
 local function tickPeer(r,c,t)
     if c.failed then return end
+    if not A.Sync.GuildPeer(c.peer) then fail(c,'offline');return end
     announce(c,t)
     if c.fast and c.same then
         if c.same==F.epoch and healthy(P.View()) then
@@ -1166,7 +1179,7 @@ local function tickPeer(r,c,t)
         if not rebuild(c) then
             if not pending(A.Sync) then fail(c,'rebuild') end;return
         end
-        -- A login may legitimately own extra records. Confirm the peer's
+        -- The collecting client can own extra records. Confirm the peer's
         -- unchanged snapshot and remember which LOCAL snapshot we compared.
         if c.checkedLocal~=v.root or c.checkRoot~=c.remote.root or t-(c.checkAt or 0)>6 then
             c.checkedLocal=v.root;c.checkRoot=c.remote.root;c.checkAt=t
@@ -1201,7 +1214,7 @@ local function tickPeer(r,c,t)
         local id=next(v.bad);fail(c,id and 'damaged' or 'rebuild',id) end
 end
 function F.Run(r,finish)
-    local t=now();local pulled=true;local settled=true
+    local t=now()
     if r.fpLogin then
         local _,c=next(r.selected);r.push=true;tickPeer(r,c,t)
         if c.failed or c.same==F.epoch and healthy(P.View()) then
@@ -1234,7 +1247,7 @@ function F.Run(r,finish)
         if c.failed then
             retire(c);line(c,false);r.active=nil;r.usefulAt=t
         elseif c.same and c.same==F.epoch and root then
-            c.confirmedRoot=root;retire(c);r.active=nil;r.usefulAt=t
+            c.confirmedRoot=c.peerRoot or root;retire(c);r.active=nil;r.usefulAt=t
         end
         return
     end
@@ -1246,22 +1259,23 @@ function F.Run(r,finish)
             elseif x.retry then delayed=delayed or x else first=first or x end
         elseif x.confirmedRoot and root and x.confirmedRoot~=root and not x.failed then old=old or x end
     end
-    c=first or delayed or (r.discoveryDone and not waiting and old)
+    -- Collect with the read-only protocol first. A subset acknowledgement
+    -- confirms the PARTNER root, not equality. Only distribute after discovery
+    -- and all first passes, revisiting every partner whose root is now stale.
+    if r.discoveryDone and not first and not delayed and not waiting and root then r.push=true end
+    c=first or delayed or (r.push and old)
     if c then
         if c.confirmedRoot then
             if (c.passes or 0)>=3 then c.failed=true;c.failure='history kept changing';line(c,false);return end
             c=fresh(c);c.passes=(c.passes or 0)+1
         end
-        r.active=c.peer;r.chosen=true;r.push=true;r.selectedAt=r.selectedAt or t;r.usefulAt=t
+        if F.Discovery(r,c,c.advertised) then return end
+        c.pullOnly=not r.push;c.collecting=c.pullOnly
+        r.active=c.peer;r.chosen=true;r.selectedAt=r.selectedAt or t;r.usefulAt=t
         T.Attach(c)
         c.started=true;c.start=t;c.at=t;c.fast=true;local x=D.Peer(r,c.peer)
         x.selectedAt=x.selectedAt or t;D.Step(r,c.peer,'selected for comparison')
-        if c.advertised and root and c.advertised==root and root==r.advertised then
-            x.answerAt=x.answerAt or x.found
-            c.confirmedRoot=root;c.same=F.epoch;c.retired=true;r.active=nil
-            D.Step(r,c.peer,'matching discovery fingerprint',true)
-            T.Freeze(c,true)
-        else probe(c) end
+        probe(c)
         return
     end
     if not r.discoveryDone or waiting then return end
@@ -1272,7 +1286,7 @@ function F.Run(r,finish)
     local partial=r.discoveryTimedOut
     r.completed=0
     for _,p in ipairs(r.order) do local x=r.selected[p]
-        local ok=not x.failed and root~=nil and x.confirmedRoot==root
+        local ok=not x.failed and root~=nil and x.confirmedRoot==root and A.Versions.Allows(p)
         if ok then r.completed=r.completed+1 else partial=true end
         line(x,ok)
     end

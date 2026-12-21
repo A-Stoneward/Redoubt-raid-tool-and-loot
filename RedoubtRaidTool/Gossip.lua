@@ -63,7 +63,7 @@ local function groupChannel()
 end
 G.GroupChannel=groupChannel
 local function raidBeacon(kind)
-    local ch=groupChannel();local fn=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
+    local ch=A.Sync.GroupTransport(groupChannel());local fn=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
     if not ch or not fn then return false end
     local all=true
     for _,m in ipairs(lines(kind)) do

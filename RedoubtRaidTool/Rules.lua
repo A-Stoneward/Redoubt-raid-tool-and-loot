@@ -16,8 +16,13 @@ R.Slots={
     {'waist','Belt',.6},{'feet','Boots',.6},{'finger','Rings',.6},
     {'neck','Neck',.4},{'back','Back',.4},{'wrist','Wrists',.4},
     {'rangedOther','Ranged / non-Hunter',.2},{'wand','Wand',.2},
-    {'libram','Libram',.2},{'totem','Totem',.2},{'trinket','Trinkets',1.2},{'offHand','Off-Hand',.6},
+    {'libram','Libram / Idol / Totem',.2},{'totem','Totem',.2},{'trinket','Trinkets',1.2},{'offHand','Off-Hand',.6},
 }
+-- Keep both keys for journal replay and old clients; edit and price as one.
+R.EditorSlots={}
+for _,slot in ipairs(R.Slots) do
+    if slot[1]~='totem' then R.EditorSlots[#R.EditorSlots+1]=slot end
+end
 R.QualityGroups={{'low','Poor - Rare',0},{'epic','Epic',1},{'legendary','Legendary',3}}
 local qualityGroup={[0]='low',[1]='low',[2]='low',[3]='low',[4]='epic',[5]='legendary'}
 local defaultQuality={low=0,epic=1,legendary=3}
@@ -100,10 +105,11 @@ function R.Save(database,rules)
     for _,key in ipairs(R.BossFlags) do result.bossEP[key]=rules.bossEP[key] end
     for _,slot in ipairs(R.Slots) do result.gpFactors[slot[1]]=R.SlotFactor(rules,slot[1]) end
     for k,v in pairs(rules.qualityFactors or defaultQuality) do if defaultQuality[k] then result.qualityFactors[k]=v end end
+    result.gpFactors.totem=result.gpFactors.libram
     database.rules=result
     if A.Sync then A.Sync.Commit(database) end
 end
-local equipSlots={INVTYPE_2HWEAPON='twoHand',INVTYPE_WEAPON='oneHand',INVTYPE_WEAPONMAINHAND='oneHand',INVTYPE_WEAPONOFFHAND='offHand',INVTYPE_HOLDABLE='offHand',
+local equipSlots={INVTYPE_RELIC='libram',INVTYPE_2HWEAPON='twoHand',INVTYPE_WEAPON='oneHand',INVTYPE_WEAPONMAINHAND='oneHand',INVTYPE_WEAPONOFFHAND='offHand',INVTYPE_HOLDABLE='offHand',
     INVTYPE_HEAD='head',INVTYPE_CHEST='chest',INVTYPE_ROBE='chest',INVTYPE_LEGS='legs',INVTYPE_SHIELD='shield',INVTYPE_SHOULDER='shoulders',
     INVTYPE_HAND='hands',INVTYPE_WAIST='waist',INVTYPE_FEET='feet',INVTYPE_FINGER='finger',INVTYPE_NECK='neck',INVTYPE_CLOAK='back',INVTYPE_WRIST='wrist',INVTYPE_TRINKET='trinket'}
 -- Price the epic reward, not the token. All three class sets share these levels.
@@ -130,7 +136,7 @@ local function melee(loc)
     return loc=='INVTYPE_WEAPON' or loc=='INVTYPE_WEAPONMAINHAND' or loc=='INVTYPE_WEAPONOFFHAND' or loc=='INVTYPE_2HWEAPON'
 end
 local function classSlot(loc)
-    return loc=='INVTYPE_RELIC' or loc=='INVTYPE_RANGED' or loc=='INVTYPE_RANGEDRIGHT' or loc=='INVTYPE_THROWN'
+    return loc=='INVTYPE_RANGED' or loc=='INVTYPE_RANGEDRIGHT' or loc=='INVTYPE_THROWN'
 end
 function R.Slot(info,class)
     if tierSlots[info.item] then return tierSlots[info.item] end
@@ -140,10 +146,6 @@ function R.Slot(info,class)
         if class=='HUNTER' then return 'rangedHunter' end
         if A.Compat.ValidClass(class) then return 'rangedOther' end
         return nil,'Pro ranged zbran je potreba class prijemce; wand potrebuje nactena item data.'
-    end
-    if info.equipLoc=='INVTYPE_RELIC' then
-        if class=='PALADIN' then return 'libram' end
-        if class=='SHAMAN' then return 'totem' end
     end
     return nil,'No GP rule for this slot or class.'
 end
@@ -236,7 +238,7 @@ function R.OfferPrices(db,info)
         for class in pairs(allowed) do quotes[class]=price end
         return quotes
     end
-    if not melee(info.equipLoc) and (not classSlot(info.equipLoc) or (info.equipLoc~='INVTYPE_RELIC' and info.subclassID==19)) then
+    if not melee(info.equipLoc) and (not classSlot(info.equipLoc) or info.subclassID==19) then
         return {ALL=R.Quote(db,info)}
     end
     local quotes,first,same={},nil,true

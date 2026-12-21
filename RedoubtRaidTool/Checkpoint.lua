@@ -16,7 +16,7 @@ local function roster()
     local m={};local me=C.RosterNameKey(C.Actor())
     for _,r in ipairs(C.Roster()) do
         local k=C.RosterNameKey(r.name)
-        if k and k~=me and r.online~=false and not r.otherGuild and A.Sync.GuildPeer(r.name) then
+        if k and k~=me and r.online~=false and A.Sync.GroupPeer(r) then
             m[k]=C.CharacterLabel(r.name)
         end
     end
@@ -28,7 +28,7 @@ end
 K.Reset()
 local function send(msg)
     local f=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
-    local ch=A.Gossip.GroupChannel()
+    local ch=A.Sync.GroupTransport(A.Gossip.GroupChannel())
     if not ch or not f then return false end
     local ok,res,code=pcall(f,A.Sync.prefix..'R',msg,ch)
     if ok and not (issecretvalue and issecretvalue(code)) and type(code)=='number' then res=code end

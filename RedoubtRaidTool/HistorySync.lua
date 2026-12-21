@@ -44,13 +44,11 @@ function H.Start(mode)
     H.run=r;r.unknownAtStart=s.diag and s.diag.unknown or 0;D.Start(r)
     if mode=='login' then
         A.Versions.announced=true;A.Versions.seen[C.RosterNameKey(C.Actor())]=A.version
-        A.Versions.challenge=r.id
-        H.io.raw('RV?|'..A.version..'|'..r.id,nil,function(sent) if sent then r.broadcastAt=clock() end end)
-    else
-        r.order={};A.Versions.challenge=r.id;r.advertised=A.FullHistory.ReadyRoot() or '-'
-        -- The guild/season prefix already scopes this format-2 fingerprint.
-        H.io.raw('FV?|'..A.version..'|'..r.id..'|2|'..r.advertised,nil,function(sent) if sent then r.broadcastAt=clock() end end)
     end
+    -- Same season-scoped discovery for both modes. Keep the token for late
+    -- version reports, but only the running attempt can confirm history.
+    r.order={};A.Versions.challenge=r.id;r.advertised=A.FullHistory.ReadyRoot() or '-'
+    H.io.raw('FV?|'..A.version..'|'..r.id..'|2|'..r.advertised,nil,function(sent) if sent then r.broadcastAt=clock() end end)
     return 'History sync: discovering online addon users.'
 end
 local function gaps(s)
@@ -77,7 +75,7 @@ local function finish(r,result)
     if r.mode=='login' and A.Perf.login then A.Perf.login.finished=true end
     if r.mode=='full' and (r.debug or result=='discovery timed out' or #names>(r.completed or 0)) then D.Snapshot(r,'Last full sync ('..result..')') end
     H.Record(('%s %d ms; first reply %s ms; last apply %s ms; RX/TX %d/%d transactions; %d bytes / %d packets; pending %d; peak step %.2f ms'):format(summary,ms(clock()-r.start),r.first and ms(r.first-r.start) or '-',r.applied and ms(r.applied-r.start) or '-',A.SyncTrace.Received(r),r.tx,r.bytes,r.parts,gaps(A.Sync),r.peak))
-    if r.mode=='login' then for p in pairs(r.selected) do H.io.packet({t='hd',run=r.id},p,2) end end
+    if r.mode=='login' and not r.discoveryMatch then for p in pairs(r.selected) do H.io.packet({t='hd',run=r.id},p,2) end end
     H.run=nil
     if (r.mode=='login' and result=='matched') or (r.mode=='full' and result=='complete' and (r.completed or 0)>0) then
         A.LocalHistory.Reconciled()
@@ -114,7 +112,7 @@ local function heard(r,peer,rank)
     if r.mode=='login' and A.Perf.login then A.Perf.login.reply=r.first-(r.broadcastAt or r.start) end
     r.peers[peer]=rank and true or false
     local k=C.RosterNameKey(peer);if k then r.answered=r.answered or {};r.answered[k]=true end
-    if r.mode=='full' and A.Versions.Allows(peer) and not r.selected[peer] then
+    if r.mode=='full' and not r.discoveryDone and A.Versions.Allows(peer) and not r.selected[peer] then
         A.FullHistory.Enqueue(r,peer);D.FetchPrevious(peer)
     end
 end
@@ -128,11 +126,20 @@ function H.Raw(m,peer,rank,ch)
             A.Versions.Receive('RV?|'..ver..'|'..id,ch,peer,row,function()
                 if A.Versions.Sequential(peer) then H.io.raw('FV!|'..A.version..'|'..id..'|2|'..(A.FullHistory.ReadyRoot() or '-'),peer) end
             end)
-        elseif op=='!' and ch=='WHISPER' and H.run and H.run.mode=='full' and H.run.id==id then
+        elseif op=='!' and ch=='WHISPER' and A.Versions.challenge==id then
             local ok,reply=A.Versions.Receive('RV!|'..ver..'|'..id,ch,peer,row,H.io.raw)
-            if ok and reply==id and A.Versions.Sequential(peer) then
-                local r=H.run;heard(r,peer,rank);local c=r.selected[peer]
-                if c and not c.started then c.advertised=root end
+            local r=H.run
+            if ok and reply==id and r and r.id==id and not r.discoveryDone and A.Versions.Allows(peer) then
+                heard(r,peer,rank)
+                if r.mode=='full' then
+                    A.FullHistory.Discovery(r,r.selected[peer],root)
+                elseif rank and r.peers[peer] and not r.chosen and not A.LocalHistory.Recovery(A.Sync.d)
+                    and root~='-' and root==r.advertised and root==A.FullHistory.ReadyRoot() then
+                    A.FullHistory.Enqueue(r,peer)
+                    A.FullHistory.Discovery(r,r.selected[peer],root)
+                    r.discoveryDone=clock();r.discoveryMatch=true
+                    finish(r,'matched')
+                end
             end
         end
         return true
