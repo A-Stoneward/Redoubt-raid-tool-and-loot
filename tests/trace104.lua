@@ -8,7 +8,13 @@ return function(chars,make,names,main,ticks,clock)
     a.Sync.PublishNotes(d,notes);a.Model.SyncRaid(d,a.Roster(),a.GuildMembers(),names[1],clock(),true);a.Sync.Commit(d)
     ticks(14)
     local function add(i)
-        a.Model.MainPoints(d,main[2],'gp',1,'Test'..i,names[1],clock())
+        local reason='Test'..i
+        -- A single compact parent fits in one packet. Force a second part
+        -- for the transport-loss test without manufacturing extra parents.
+        if mode=='fragment' and i==100 then
+            for n=1,3 do reason=reason..a.HistoryHash.Hash(reason):sub(1,60) end
+        end
+        a.Model.MainPoints(d,main[2],'gp',1,reason,names[1],clock())
         a.Sync.Commit(d)
     end
     for i=1,streams do

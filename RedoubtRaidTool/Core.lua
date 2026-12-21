@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.13'
+A.version='1.0.14'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -127,7 +127,9 @@ end
 function A.RaidRoster()
     return A.Compat.RaidRoster()
 end
-function A.SyncRaid(requestGuild,observeNotes)
+-- The same roster is used by automatic guild updates and by raid commands.
+-- Only an explicit raid operation needs to register accounts in the journal.
+function A.SyncRaid(requestGuild,observeNotes,register)
     -- Roster callbacks can precede both PLAYER_GUILD_UPDATE and the next tick.
     A.Sync.SelectGuild()
     if requestGuild then A.Compat.RequestGuildRoster() end
@@ -142,7 +144,7 @@ function A.SyncRaid(requestGuild,observeNotes)
     A.guildComplete=complete
     A.currentGuildMembers=complete and guild or A.Data().guildSnapshot or guild
     local raidRoster=A.RaidRoster()
-    A.currentRaidMembers=A.Model.SyncRaid(A.Data(),raidRoster,guild,A.Compat.Actor(),A.Compat.Now(),complete)
+    A.currentRaidMembers=A.Model.SyncRaid(A.Data(),raidRoster,guild,A.Compat.Actor(),A.Compat.Now(),complete,not register)
     return A.currentRaidMembers,guild,raidRoster
 end
 function A.Names()
@@ -162,30 +164,19 @@ function A.Safe(fn)
 end
 function A.StartRaid(name)
     A.Access.RequireRaidControl(A.Data())
-    A.SyncRaid(true)
+    A.SyncRaid(true,false,true)
     local names=A.Names() -- Resolve before mutating the model.
     local d=A.Data(); local actor,now=A.Compat.Actor(),A.Compat.Now()
     local seen={}; for _,n in ipairs(names) do assert(not seen[n],'Duplicitni identita.'); seen[n]=true end
     local rid=A.Model.StartRaid(d,name,actor,now)
     assert(d.activeRaid==rid,'Raid group changed during start.')
-    A.SyncRaid(false)
+    A.SyncRaid(false,false,true)
     if #names>0 then A.Model.Checkpoint(d,'Start',names,actor,now) end
 end
--- Reuse the roster collected by SyncRaid; UI navigation does not change membership.
+-- Current class labels live on the roster. Updating the saved character
+-- metadata here would turn a passive roster event into a guild transaction.
 function A.RefreshClasses(requestGuild)
-    local _,guild,raidRoster=A.SyncRaid(requestGuild~=false,true)
-    local d=A.Data();local index={}
-    local function add(rows)
-        for _,r in ipairs(rows or {}) do
-            local k=A.Compat.NameKey(r.name)
-            if k and A.Compat.ValidClass(r.class) then index[k]=r.class end
-        end
-    end
-    add(guild);add((IsInRaid and IsInRaid()) and raidRoster or A.Roster())
-    for name in pairs(d.characters) do
-        local c=index[A.Compat.NameKey(name)]
-        if c and d.classes[name]~=c then d.classes[name]=c;if A.Sync then A.Sync.Dirty(d) end end
-    end
+    A.SyncRaid(requestGuild~=false,true)
 end
 local function commandGuild()
 
@@ -255,7 +246,7 @@ function A.Command(raw)
         elseif cmd=='historysync' and rest=='' then A.Print(A.Sync.RefreshHistory());return
         elseif cmd=='boss' then
             A.Access.RequireRaidControl(d)
-            A.SyncRaid(false)
+            A.SyncRaid(false,false,true)
             local assessments={};for _,member in ipairs(A.currentRaidMembers or {}) do assessments[#assessments+1]={character=member.character,bossKill=true} end
             A.BossChat.Confirm(d,rest,actor,stamp,assessments);handlesOwnConfirmation=true;return
         else error('Format: /rr Main +10 ep duvod nebo /rr Main -5 gp duvod. Napoveda je v Settings.') end
@@ -322,7 +313,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
         if A.Monitor then A.Monitor.Init() end
         if A.Buffs then A.Buffs.Init() end
         if A.Loot then A.Loot.Init() end
-        if A.Sync then A.Sync.Init() end
+        if A.Sync then A.HistorySync.entered=true;A.Sync.Init() end
         if A.Drops then A.Drops.Init() end
         if A.Group then A.Group.Init() end
         for _,m in ipairs({A.TradeWindow,A.Deaths,A.Readiness,A.Invites}) do
@@ -357,7 +348,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
     elseif A.db then
         if event=='PLAYER_ENTERING_WORLD' or event=='PLAYER_GUILD_UPDATE' then A.Sync.SelectGuild() end
         if event=='PLAYER_ENTERING_WORLD' then A.HistorySync.World(name,success) end
-        -- Roster updates register new identities once; they never award points.
+        -- Coalesce roster events and refresh live identities for the UI.
         local world=event=='PLAYER_ENTERING_WORLD' or event=='PLAYER_GUILD_UPDATE'
         if world and A.UI and A.UI.CreateMinimapButton then A.UI.CreateMinimapButton() end
         scheduleRoster(world or event=='GROUP_ROSTER_UPDATE')

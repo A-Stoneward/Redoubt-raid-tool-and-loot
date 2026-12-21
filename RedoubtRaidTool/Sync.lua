@@ -131,8 +131,14 @@ local function indexNotes(e)
         end
     end
 end
+-- A late directory snapshot must not reintroduce a superseded local note.
+local function archivedNote(id)
+    local old=A.db.noteRepairArchive and A.db.noteRepairArchive[id]
+    return old and S.store.entries[old.replacement]
+end
 -- Only current character revisions are shared; a directory receipt is never a journal write.
 local function applyLink(key,r)
+    if archivedNote(r.entry.id) then return false end
     local old=S.notes[key]
     if old and not J.Compare(old.entry,r.entry) then return false end
     if old then releaseNote(old.entry.id) end
@@ -141,7 +147,10 @@ local function applyLink(key,r)
     N.Changed();return true
 end
 function S.Directory(d)
-    if S.bound and S.d==d and S.guild==guild() and S.scope==channel() then return S.notes end
+    if S.bound and S.d==d and S.guild==guild() and S.scope==channel() then
+        if N.pending and N.observedStore==S.store and not A.LocalHistory.Recovery(d) and A.Access.CanEdit(d) then return N.observed end
+        return S.notes
+    end
 end
 -- UI only. Use existing 0.7.8 originals on the first upgrade; subsequent
 -- cold starts dereference the saved IDs without replaying the EP/GP ledger.
@@ -182,6 +191,7 @@ function S.DisplayDirectory(d)
     S.displayView={store=store,bad=store.damaged,rows=rows,guids=map};return rows
 end
 function S.DirectoryGUID(index,guid)
+    if N.pending and index==N.observed and guid then return N.pending[guid] end
     if S.displayView and index==S.displayView.rows then return S.displayView.guids[guid] end
     if not guid or index~=S.notes then return end
     if not S.notesByGUID then
@@ -223,12 +233,12 @@ local function closeGaps()
     end
     if not next(open) then S.store.openReceipts=nil end
 end
-local function resetIndex(head,step)
+local function buildIndex(entries,damaged,head,step)
     local streams,headMap,high,maxClock,lastEntry,open={},{},{},0
     local notes={}
     local eligible,valid={},true
-    for id,e in pairs(S.store.entries)do
-        if not (S.store.damaged and S.store.damaged[id]) then
+    for id,e in pairs(entries)do
+        if not (damaged and damaged[id]) then
         if step then step() end
         if e.body.v==5 then notes[#notes+1]=e end
         if not lastEntry or J.Compare(lastEntry,e)then lastEntry=e end
@@ -253,13 +263,20 @@ local function resetIndex(head,step)
         eligible=J.OrderEntries(eligible,step)
         for _,e in ipairs(eligible) do
             if step then step() end
-            if linked(e,headMap,S.store.entries) then headMap[e.body.pk]={n=e.body.seq,id=e.id}
+            if linked(e,headMap,entries) then headMap[e.body.pk]={n=e.body.seq,id=e.id}
             else open=open or {};open[e.id]=true end
         end
     end
+    return {streams=streams,head=headMap,high=high,maxClock=maxClock,lastEntry=lastEntry,
+        open=open,notes=notes,cached=head~=nil}
+end
+local function resetIndex(head,step,prepared)
+    local index=prepared or buildIndex(S.store.entries,S.store.damaged,head,step)
+    local notes=index.notes
     -- Publish indexes only when every stream is ready. Cancelling a rebuild
     -- must never leave the next packet looking at half a writer sequence.
-    S.streams,S.head,S.high,S.maxClock,S.lastEntry,S.store.openReceipts=streams,headMap,high,maxClock,lastEntry,open
+    S.streams,S.head,S.high=index.streams,index.head,index.high
+    S.maxClock,S.lastEntry,S.store.openReceipts=index.maxClock,index.lastEntry,index.open
     if S.displayView then S.displayChanged=true end
     -- Switching guilds can cancel this coroutine at any step. Publish the
     -- rebuilt display index and proofs together, once both are complete.
@@ -282,7 +299,7 @@ local function resetIndex(head,step)
     S.store.displayMains,S.store.noteProofs=S.buildDisplay,S.buildProofs
     S.buildDisplay=nil;S.buildProofs=nil;S.displayView=nil
     S.digest=nil;S.historyOrder=nil
-    return head~=nil
+    return index.cached
 end
 -- Replay everything that is stored. A record whose own history is still
 -- incomplete (an open receipt) is included only while the result stays a
@@ -322,7 +339,7 @@ local function projectAll(entries,extra,step,reason)
         if step then step('classify') end
         -- A standalone award can cross a gap. Changes needing missing context
         -- stay in the journal until the gap closes, never trial-replay each one.
-        if open[id] and not J.Standalone(e) and e.body.v~=5 then
+        if open[id] and (J.HasDecay(e) or not J.Standalone(e) and e.body.v~=5) then
             held[id]=true
         else set[id]=e;n=n+1 end
     end
@@ -432,7 +449,7 @@ local function detach()
     S.profileNotice=nil;T.review=nil;T.served=nil
     S.displayChanged=nil;S.rebuildAt=nil;S.rebuildReason=nil;S.applyAt=nil
     S.startupMode=nil;S.startupMs=nil;S.dirty=false;S.created={};S.routes={}
-    S.d=nil;S.store=nil;S.guild=nil;S.scope=nil
+    S.d=nil;S.store=nil;S.guild=nil;S.scope=nil;S.noteForks=nil
     S.selectedDB=nil;S.selectedScope=nil
     S.nonce=tostring(C.Now())..'-'..tostring(math.random(1,99999999))
     S.projections={};S.replayCount=0;S.incrementalCount=0
@@ -508,8 +525,12 @@ local function bind(g,scope,d,step)
                 S.bindStatus='stored history belongs to another guild or realm';return false
             end
         end
-        S.loadPhase='precision'
-        while not R.Ready(d) do coroutine.yield() end
+        S.loadPhase='saved numbers'
+        local storage=R.Load(d,step)
+        if not storage.done then
+            S.loadPhase='repair'
+            while not R.Ready(d) do coroutine.yield() end
+        end
         -- The old signature was outside the hashed body. Never rewrite body,
         -- ID, sequence, dependencies, author or balances during this migration.
         if not S.store.contentOnly then
@@ -521,7 +542,7 @@ local function bind(g,scope,d,step)
         S.loadPhase='receipts'
         for id,env in pairs(S.store.entries)do
             step()
-            if type(env)~='table' or type(env.body)~='table' or not X.ValidHex(env.body.pk,64)
+            if type(env)~='table' or env.id~=id or type(env.body)~='table' or not X.ValidHex(env.body.pk,64)
                 or type(env.body.clock)~='number' or type(env.body.seq)~='number' or type(env.body.by)~='string' or type(env.body.deps)~='table' then
                 S.store.damaged=S.store.damaged or {};S.store.damaged[id]=true
             elseif not currentEntry(env) then S.bindStatus='incompatible history entry';return false
@@ -603,7 +624,7 @@ local function bind(g,scope,d,step)
         S.echo={};S.echoAt=nil;S.echoJob=nil;S.seedRecent=true
         S.liveTail=nil;S.liveEcho=nil;S.liveSeen={};S.liveKeys={}
         S.awardRepeat={};if A.AwardDisplay then A.AwardDisplay.Prune(d) end
-        S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};H.Reset(io);A.Versions.Reset(scope)
+        S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};S.noteForks={};H.Reset(io);A.Versions.Reset(scope)
         S.startupMode=fast and 'cached' or 'replay';S.startupMs=math.max(H.CPU()-S.loadingCPU,1000*(now()-S.loadingAt))
         S.loadingStore=nil;S.tail=nil;S.transfer=nil;S.retries={};S.blocked={};S.pendingLive=nil
         S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;S.bindStatus=nil;N.Bind(directoryIO);if A.Group then A.Group.RefreshBinding(d) end
@@ -653,16 +674,33 @@ end
 function S.Dirty(d)
     if A.db and d==A.Data() then S.dirty=true end
 end
--- pk is the historical field name for a writer stream. A new local stream
--- is independent of prior installations and requires no keypair or signature.
+-- SavedVariables can be rolled back together with their last writer ID.
+-- Only continue a stream this session owns and whose exact tip we still have.
+-- Reading, joining and reloading alone never create a journal stream.
 local function writer()
-    local by=actor();if S.own and S.own.by==by then return S.own end
+    local by=actor();local own=S.own
+    if own and own.by==by then
+        local head=S.high[own.pk]
+        if (head and head.id or nil)==own.tip and (not head or S.store.entries[head.id]) then return own end
+    end
     local ids=A.db.historyWriterStreams or {};A.db.historyWriterStreams=ids
     local key=channel()..'\031protocol9\031'..by
-    if not X.ValidHex(ids[key],64) then
-        ids[key]=X.Hash(B.Encode({'writer stream 1',key,C.Now(),now(),S.nonce or '',tostring({}),math.random(1,99999999)}))
-    end
-    S.own={pk=ids[key],by=by};return S.own
+    local used={}
+    for pk in pairs(S.streams) do used[pk:sub(1,8)]=true end
+    if X.ValidHex(ids[key],64) then used[ids[key]:sub(1,8)]=true end
+    local guid=C.UnitGUID('player') or ''
+    local pk,attempt=nil,0
+    repeat
+        attempt=attempt+1
+        pk=X.Hash(B.Encode({'writer stream 2',key,A.season,guid,C.Now(),now(),S.nonce or '',
+            tostring({}),math.random(1,99999999),attempt}))
+    until not used[pk:sub(1,8)] and pk:sub(1,8)~=guid:sub(-8):lower()
+    ids[key]=pk
+    S.own={pk=pk,by=by,tag=tonumber(pk:sub(1,8),16)}
+    return S.own
+end
+function S.WriterTag(d)
+    if S.bound and d==S.d then return writer().tag end
 end
 local function raw(message,target,done)
     S.queue[#S.queue+1]={m=message,target=target,done=done};S.outPending=true
@@ -744,8 +782,11 @@ end
 local function entry(e,target,priority,trace,background)
     if not currentEntry(e) then return end
     if S.store.damaged and S.store.damaged[e.id] then return end
-    local j=packet({t='entry',e=e,trace=trace},target,(not target and math.min(priority or 1,-1.5) or priority),'E:'..(target or '*')..':'..e.id)
-    if j and background and target and A.SyncDebug.Enabled() then j.background=true end
+    -- A requested copy of an old entry is bulk repair work even when its
+    -- author can broadcast it. A real live write can promote the same job.
+    local rank=background and 4 or (not target and math.min(priority or 1,-1.5) or priority)
+    local j=packet({t='entry',e=e,trace=trace},target,rank,'E:'..(target or '*')..':'..e.id)
+    if j then j.background=j.priority==4 or nil end
     if j and not target then j.repairable=e.id;A.SyncDebug.RecordEvent("queued",e.id,j.id.." / "..j.n.." parts") end
 end
 local function verifyJob(key,fn,done,failed)
@@ -753,18 +794,48 @@ local function verifyJob(key,fn,done,failed)
     local task={id=key,co=coroutine.create(fn),done=done,failed=failed}
     S.verifying[key]=task;S.verifyQueue[#S.verifyQueue+1]=task;return task
 end
+-- Keep every independent tip, including early receipts across gaps. Only
+-- a contiguous chain can prove that it already covers another exact ID.
+-- Subsequent writes use the previous local receipt to skip the old prefix.
+local function dependencies(k)
+    local prior=S.head[k.pk]
+    local seen=prior and prior.id==k.tip and k.covered or {}
+    local deps,covered,count={},{},0
+    for pk,h in pairs(S.high) do
+        covered[pk]=h.id
+        if pk==k.pk or seen[pk]~=h.id then deps[pk]=h.id;count=count+1 end
+    end
+    if count>1 then
+        for pk,h in pairs(S.head) do
+            -- A tip already removed above can itself cover an older tip.
+            if h.id==covered[pk] and h.id~=seen[pk] and pk~=k.pk then
+                local stream=S.streams[pk]
+                for i=h.n,1,-1 do
+                    local id=stream[i]
+                    if id==seen[pk] then break end
+                    for p,parent in pairs(S.store.entries[id].body.deps) do
+                        if p~=k.pk and deps[p]==parent then deps[p]=nil;count=count-1 end
+                    end
+                    if count==1 then break end
+                end
+            end
+            if count==1 then break end
+        end
+    end
+    assert(count<=500,'Too many concurrent history branches. No journal entry was broadcast.')
+    return deps,covered
+end
 local function prepare(op)
-    local k=writer();local old=S.high[k.pk];local deps={}
-    -- A later decay, loot award or restore can use a balance which already
-    -- includes an early manual receipt. Link to what the writer actually saw;
-    -- only manifests advertise the strictly complete prefix.
-    for pk,h in pairs(S.high)do deps[pk]=h.id end
-    if old then deps[k.pk]=old.id end
     assert(not A.LocalHistory.Recovery(S.d),A.LocalHistory.readOnly)
+    local k=writer();local old=S.high[k.pk]
+    local deps,covered=dependencies(k)
     local recovery=A.LocalHistory.Recovery(S.d)
-    local tick=math.max(S.maxClock,S.noteClock,recovery and recovery.clock or 0)
-    local body={proto=9,v=op.mainNotes and 5 or op.bidChanges and 4 or 3,season=A.season,g=channel(),pk=k.pk,by=k.by,seq=old and old.n+1 or 1,clock=tick+1,deps=deps,op=op}
-    local id=X.Hash(B.Encode(body));return {body=body,id=id}
+    assert(not op.mainNotes,'Main links must use the directory.')
+    local tick=math.max(S.maxClock,recovery and recovery.clock or 0)
+    local body={proto=9,v=op.bidChanges and 4 or 3,season=A.season,g=channel(),pk=k.pk,by=k.by,seq=old and old.n+1 or 1,clock=tick+1,deps=deps,op=op}
+    local id=X.Hash(B.Encode(body))
+    k.tip=id;k.covered=covered
+    return {body=body,id=id}
 end
 local function displayJob(body,tag)
     if S.jobs[tag] then return end
@@ -841,12 +912,27 @@ function S.ChangeProfile(preview)
     S.meta.players[change.key]=player and {name=player.name,rank=player.rank} or nil
     if A.SyncRaid then A.SyncRaid(false) end
 end
--- The observation comes exclusively from a fresh, complete server roster.
--- Emit one journal delta for the whole guild, including explicit clearances.
+-- Never publish from a restored officer profile until the first history
+-- comparison finishes. An unchanged /reload needs no additional request.
+local function notesReady()
+    if S.store.openReceipts or S.store.needsProjection or S.store.damaged or S.HistoryBlocked()
+        or S.projectJob or next(S.staged) or next(S.verifying) or A.Gossip.PendingComparison()
+        or H.run or H.loginWanted then return false end
+    if H.entered then
+        if not H.reviewed then
+            if S.firstRoster and now()>=(H.retryReview or 0) then H.Start('login') end
+            return false
+        end
+        if not A.FullHistory.ReadyRoot() then return false end
+    end
+    return true
+end
+-- Never queue the observed values for later publication. Reread the roster
+-- after recovery, even when it takes several minutes to catch up.
 function S.PublishNotes(d,observed)
     N.Observe(d,observed)
-    if A.LocalHistory.Recovery(d) or not observed or not S.registered or not S.Bind() or S.store.damaged or S.d~=d or not A.Access.CanEdit(d) then return end
-    if not S.notesScanned then S.notesScanned=true;S.scanAt=nil end
+    N.rosterStamp=nil
+    if A.LocalHistory.Recovery(d) or not observed or not S.registered or not S.Bind() or S.d~=d or not A.Access.CanEdit(d) then return end
     local delta={}
     for key,v in pairs(observed) do
         local old=S.notes[key];old=old and old.value
@@ -854,11 +940,16 @@ function S.PublishNotes(d,observed)
         if not old or old.main~=v.main or old.guid~=v.guid then delta[key]=v end
     end
     if next(delta) then
-        checkNotes(delta);emit({mainNotes=delta});d.journalOrder=1;S.canonical.journalOrder=1
+        checkNotes(delta)
+        if not notesReady() then
+            N.Observe(d,observed,true)
+            S.notesScanned=nil;S.scanAt=now()+(H.run and 2 or 1);return
+        end
+        N.Publish(delta)
     end
+    S.notesScanned=true;S.scanAt=nil
     -- Partial snapshots may contribute readable notes but cannot stand in
     -- for a complete authoritative roster.
-    N.rosterStamp=nil
     if not S.members or #S.members==0 then return end
     for _,row in ipairs(S.members) do
         if not observed[C.RosterNameKey(row.name)] then return end
@@ -1001,6 +1092,7 @@ end
 local function stage(env,peer,verified)
     if not currentEntry(env) then return end
     if type(env.id)~='string' or S.store.entries[env.id] or S.staged[env.id] then return end
+    if archivedNote(env.id) then return end
     if S.verifying[env.id] then return end
     if not X.ValidHex(env.id,64) or type(env.body)~='table' or not X.ValidHex(env.body.pk,64) or type(env.body.by)~='string' then return end
     local b=env.body
@@ -1015,6 +1107,7 @@ local function stage(env,peer,verified)
         local pos=1;while S.verifyQueue[pos] and S.verifyQueue[pos].env do pos=pos+1 end
         table.insert(S.verifyQueue,pos,task);return
     end
+    if peer and S.ResolveNote(env,peer) then return end
     if b.v==5 then
         if not S.store.noteProofs[env.id] then N.Verified(env.id,'guild change') end
         local h=S.head[b.pk]
@@ -1069,14 +1162,40 @@ local function workOne(stop)
     local cost=H.CPU()-start;H.FrameTime(cost,'verify + store',#q+1)
     if H.Enabled() then S.verifyPeak=math.max(S.verifyPeak or 0,cost);S.verifyCPU=(S.verifyCPU or 0)+cost end
 end
+local function historyWork()
+    if S.loadingJob then return end
+    local fp=A.HistoryFingerprint.p
+    return (S.verifyQueue and S.verifyQueue[1]) or S.projectJob
+        or (A.FullHistory.tasks and A.FullHistory.tasks[1])
+        or (S.bound and fp and not fp.root and not fp.invalidKey) or A.HistorySections.Pending()
+end
+-- Each stage can make a different stage runnable (e.g. unpack -> verify ->
+-- fingerprint). Do not pay one entire render frame for each transition.
+-- Pass a single absolute deadline through all workers, never a new allowance.
 function S.Work(stop)
     stop=stop or H.CPU()+(S.workBudget or 1.3)
-    if S.projectJob and (S.projectJob.reason=='live' or not (S.verifyQueue and S.verifyQueue[1])) then S.StepProjection(stop);return end
-    repeat
-        workOne(stop)
-        local q=S.verifyQueue and S.verifyQueue[1]
-        if not q or q.id:sub(1,3)~='fa:' then break end
-    until H.CPU()>=stop
+    local f=A.FullHistory
+    local tx=f.tasks and f.tasks[1]
+    local first=S.verifyQueue and S.verifyQueue[1]
+    if tx and tx.tx and (S.projectJob or first) and not (first and first.env) then
+        local t=H.CPU()
+        if t<stop then f.Work(t+(stop-t)*.35,true) end
+    end
+    -- The iteration cap also bounds work if the profiler clock stops moving.
+    local limit=(debugprofilestop or os and os.clock) and 32 or 1
+    for _=1,limit do
+        if H.CPU()>=stop or not historyWork() then break end
+        local check=S.verifyQueue and S.verifyQueue[1]
+        if S.projectJob and (S.projectJob.reason=='live' or not check) then
+            S.StepProjection(stop)
+            if S.projectJob then break end
+            H.nextTick=0
+        else
+            local bulk=f.tasks and f.tasks[1]
+            workOne(stop)
+            if check and (not S.verifyQueue or not S.verifyQueue[1]) or bulk and not f.tasks[1] then H.nextTick=0 end
+        end
+    end
 end
 -- A peer's newer directory must not be overwritten using our possibly stale
 -- roster cache. Ask WoW for fresh data; publish only on the next roster event.
@@ -1090,8 +1209,14 @@ end
 -- Reject contradictions we can already see. Missing records are not a veto for
 -- a recorded manual delta. Compare both neighbours so a late fork cannot replace
 -- a slot which was already materialised.
-local function consistent(env)
+local function consistent(env,replacement)
     local damaged=S.store.damaged or {};local b=env.body;local stream=S.streams[b.pk] or {}
+    -- Check a proposed pair against a private view before changing either slot.
+    if replacement then
+        local n=replacement.body.seq
+        stream={[b.seq-1]=stream[b.seq-1],[b.seq]=stream[b.seq],[b.seq+1]=stream[b.seq+1]}
+        stream[n]=replacement.id
+    end
     if stream[b.seq] and not damaged[stream[b.seq]] and stream[b.seq]~=env.id then return false end
     if stream[b.seq-1] and not damaged[stream[b.seq-1]] and stream[b.seq-1]~=b.deps[b.pk] then return false end
     local child=S.store.entries[stream[b.seq+1]]
@@ -1196,7 +1321,7 @@ local function apply()
             elseif not consistent(env) then
                 S.staged[id]=nil;S.independent[id]=nil;clearInbox(id)
                 report('Conflicting writer sequence; kept existing history.')
-            elseif S.independent[id] or linked(env,S.head,S.store.entries) then
+            elseif (S.independent[id] and not J.HasDecay(env)) or linked(env,S.head,S.store.entries) then
                 local first=#S.d.ledger+1
                 local newer=not S.lastEntry or J.Compare(S.lastEntry,env)
                 local good,why
@@ -1281,7 +1406,7 @@ local function handle(obj,peer,row,ch,first)
     elseif obj.t=='hq' or obj.t=='hr' or obj.t=='hm' or obj.t=='hx' or obj.t=='hd' then H.Handle(obj,peer,ch)
     elseif obj.t=='award1' and ch=='GUILD' and officer(row) and A.AwardDisplay then
         local r=A.AwardDisplay.Decode(obj.body,row.name);if r and A.AwardDisplay.Accept(S,r) then H.Mark(obj.id,peer,obj.trace,'c') end
-    elseif obj.t=='m9' then N.Handle(obj,peer,ch)
+    elseif obj.t=='m9' then N.Handle(obj,peer,ch,officer(row))
     elseif obj.t=='drop7' and ch=='GUILD' and officer(row) and A.DropDisplay and type(obj.row)=='table' then
         local r=S.d.raids[obj.raid]
         if not r or (obj.start==r.start and C.FullNameKey(obj.owner)==C.FullNameKey(r.owner) and
@@ -1297,6 +1422,7 @@ local function handle(obj,peer,row,ch,first)
         -- Live: the server supplies the sender; never accept an authored change
         -- from a member. Historical relays use the negotiated FullHistory path.
         if ch=='GUILD' and (not officer(row) or C.RosterNameKey(e.body.by)~=C.RosterNameKey(row.name)) then return end
+        if ch=='WHISPER' and S.NoteReply(e,peer) then return end
         if ch=='WHISPER' and not (H.run and H.run.selected[peer]) and not A.Gossip.Expecting(peer) then
             local req=S.needBoss84 and S.needBoss84[e.id]
             if not (req and req.peer==peer and req.expires>=now() and officer(row) and C.RosterNameKey(e.body.by)==peer and e.body.op and e.body.op.events and e.body.op.events[1].kind=='boss') then return end
@@ -1421,8 +1547,12 @@ function S.Receive(prefix,message,ch,peer)
         if ch~='WHISPER' or #historyRun>40 or not wire:match('^%d+|') then return end
         message='D|'..wire
     end
-    local mainRun;local mainChunk=message:sub(1,4)=='M9D|'
-    if mainChunk then
+    local mainRun;local mainLive=message:sub(1,4)=='M9L|'
+    local mainChunk=mainLive or message:sub(1,4)=='M9D|'
+    if mainLive then
+        if ch~='GUILD' or not officer(row) then return end
+        N.LivePart(#message);message='D|'..message:sub(5)
+    elseif mainChunk then
         if ch~='WHISPER' then return end
         local run,rest=message:match('^M9D|(%d+%-%d+%-%d+)|(%d+|.*)$')
         if not run or #run>40 or not N.Part(peer,#message,run) then return end
@@ -1454,9 +1584,9 @@ function S.Receive(prefix,message,ch,peer)
     end
     local id,part,total,s=message:match('^D|([%w%-]+)|(%d+)|(%d+)|(.*)$')
     part,total=tonumber(part),tonumber(total)
-    if not id or #id>40 or total>71000 or part<1 or part>total or #s>((ch=='WHISPER' and A.Versions.Compact(peer)) and 220 or 178) then return end
+    if not id or #id>40 or total>(mainLive and 192 or 71000) or part<1 or part>total or #s>((ch=='WHISPER' and A.Versions.Compact(peer)) and 220 or 178) then return end
     S.diag.parts=S.diag.parts+1
-    local k=peer..':'..(historyRun and (historyRun..historySide) or mainRun or '')..':'..id;if liveJournal and S.liveFinished[k] then return end;local t=S.rx[k]
+    local k=peer..':'..(historyRun and (historyRun..historySide) or mainRun or mainLive and 'M9L' or '')..':'..id;if liveJournal and S.liveFinished[k] then return end;local t=S.rx[k]
     if not t then
         -- Only officers publish large guild messages; a member's own broadcast
         -- (loot corpse) fits a few parts. Refuse the rest before buffering it.
@@ -1487,7 +1617,7 @@ function S.Receive(prefix,message,ch,peer)
         else obj=A.Wire.Decode(payload) end
         if type(obj)~='table' or obj.season~=A.season then return end
         if historyRun and (obj.t~='fa' or obj.run~=historyRun or obj.side~=historySide) then return end
-        if mainChunk~=(obj.t=='m9') or mainRun and mainRun~=obj.run then return end
+        if mainChunk~=(obj.t=='m9') or mainRun and mainRun~=obj.run or mainChunk and mainLive~=(obj.k=='live') then return end
         T.Assembled(t,obj)
         handle(obj,peer,row,ch,t.first)
         if liveJournal then S.liveFinished[k]=now();if obj.t=="entry" and obj.e then A.SyncDebug.RecordEvent("assembled",obj.e.id,id.." / "..total.." parts") end end
@@ -1505,7 +1635,7 @@ local function transmit()
     end
     if job then
         if job.history and job.target and not A.Versions.Allows(job.target) and not (job.tag and job.tag:sub(1,9)=='K4repair:') then S.jobs[job.tag or job]=nil;return end
-        local hdr=not job.direct and (job.main9 and ('M9D|'..job.mainRun..'|'..job.serial) or job.scopedHistory and ('H9|'..job.run..'|'..job.syncSide..'|'..job.serial) or (job.groupHistory and 'J2|' or 'D|')..job.id)
+        local hdr=not job.direct and (job.mainLive and ('M9L|'..job.id) or job.main9 and ('M9D|'..job.mainRun..'|'..job.serial) or job.scopedHistory and ('H9|'..job.run..'|'..job.syncSide..'|'..job.serial) or (job.groupHistory and 'J2|' or 'D|')..job.id)
         item={m=job.direct or (hdr..'|'..job.i..'|'..job.n..'|'..job.s:sub((job.i-1)*(job.width or 178)+1,job.i*(job.width or 178))),target=job.target}
     end
     if not item then return end
@@ -1636,10 +1766,13 @@ function S.Tick()
             end
         end
     end
-    -- A login roster can arrive before signing or note permissions are ready.
+    -- Wait cheaply during a long pull, then read the current roster once.
     if not S.notesScanned and now()>=(S.scanAt or 0) then
-        S.scanAt=now()+60
-        if A.Access.CanEdit(S.d) and A.SyncRaid then A.SyncRaid(false,true) end
+        if N.pending and not notesReady() then S.scanAt=now()+1
+        else
+            S.scanAt=now()+60
+            if A.Access.CanEdit(S.d) and A.SyncRaid then A.SyncRaid(false,true) end
+        end
     end
     if not S.lastHello or now()-S.lastHello>=60 then
         S.lastHello=now()
@@ -1663,6 +1796,7 @@ function S.Tick()
         end
     end
     resumeInbox(now());mark=lap(mark,'rebuild + inbox')
+    if next(S.noteForks) then S.StepNoteRepair() end
     H.Tick();mark=lap(mark,'history + background')
     A.Versions.Tick(raw,S.firstRoster or H.login)
     if S.indexAt and now()>=S.indexAt then S.indexAt=nil;closeGaps() end
@@ -1694,14 +1828,21 @@ end
 function S.MainStatus()
     if not S.registered then return 'Main sync: channel unavailable' end
     if not S.Bind() then return 'Main sync: '..(S.bindStatus or 'waiting for guild') end
-    local count=0;for _,r in pairs(S.notes) do if r.value.main then count=count+1 end end
-    local s=S.diag;local m=N.metrics or {};return 'Main sync: '..count..' confirmed character links | directory sent '..(m.tx or 0)..', received '..(m.rx or 0)..' | '..(m.wait or 'local lookup')..' | directory partner: '..(m.partner or 'none')..
+    local rows=S.Directory(S.d) or S.notes
+    local count=0;for _,r in pairs(rows) do if r.value.main then count=count+1 end end
+    local s,m=S.diag,N.metrics or {}
+    local pending=N.pending and rows==N.observed
+    local source=pending and ' links from Officer Notes' or ' confirmed character links'
+    local status=pending and 'waiting for history before sharing' or m.wait or 'local lookup'
+    return 'Main sync: '..count..source..' | directory sent '..(m.tx or 0)..', received '..(m.rx or 0)..' | '..status..' | directory partner: '..(m.partner or 'none')..
         (s.unmatched and (' | unmatched: '..s.unmatched..' ('..s.unknown..')') or '')..
         (s.sendError and (' | last send error: '..s.sendError) or '')
 end
 function S.HistoryStatus()
     if not S.registered or not S.Bind() then
-        local r=R.run;if r and not r.done then return ('History sync: checking stored records %d/%d'):format(r.i-1,#r.ids) end
+        local r=R.run;if r and not r.done and r.ids and #r.ids>0 then
+            return ('History sync: %s %d/%d'):format(r.legacy and 'migrating old history' or 'repairing local records',r.i-1,#r.ids)
+        end
         return 'History sync: '..(S.bindStatus or 'waiting for guild')
     end
     local n,waiting=0,0;for _,v in pairs(S.head) do n=n+v.n end;for _ in pairs(S.staged) do waiting=waiting+1 end
@@ -1709,6 +1850,10 @@ function S.HistoryStatus()
     local gaps=0;for _ in pairs(missingParents()) do gaps=gaps+1 end
     local recovery=A.LocalHistory.Recovery(S.d) and ' | Local history recovery: sync with a member who has the missing records.' or ''
     local status=H.run and (' | '..A.SyncDebug.Brief(H.run)) or (H.last and (' | '..H.last) or '')
+    if S.diag.notesRepaired then status=status..' | Main revisions repaired automatically: '..S.diag.notesRepaired end
+    if next(S.noteForks) then status=status..' | verifying conflicting Main revisions'
+    elseif S.store.conflict then status=status..' | unresolved history conflict: '..S.store.conflict:sub(1,12) end
+    if R.run and R.run.done then status=status..' | startup checks: '..(R.run.i-1) end
     return ('History sync: %d transactions applied | %d waiting for earlier entries | %d history events | missing parents: %d | journal: %s | fingerprint: %s'):format(n,waiting,#S.d.ledger,gaps,digest():sub(1,12),(A.FullHistory.ReadyRoot() or 'pending'):sub(1,12))..(' | startup: %s %.1f ms'):format(S.startupMode,S.startupMs)..status..recovery..(S.projectError and S.projectError.epoch==A.FullHistory.epoch and (' | last replay error: '..S.projectError.reason) or '')..(S.store.damaged and (' | unverified local record: '..next(S.store.damaged):sub(1,12)) or '')
 end
 function S.RefreshHistory()
@@ -1733,6 +1878,207 @@ function S.FullCheck(e,checked)
     for _,event in ipairs(e.body.op and e.body.op.events or {}) do
         assert(event.season==A.season and C.FullNameKey(event.actor)==e.body.by,'Invalid full history author.')
     end
+end
+-- Only a previously unreferenced, pure directory revision can be replaced.
+-- Other originals are immutable. Requests use the existing guild protocol:
+-- the successor identifies the full replacement ID even on a fresh install.
+do
+local function available()
+    return currentGuild() and not S.store.damaged and not A.db.pendingLocalHistoryClear
+        and not (A.HistoryFingerprint.p and A.HistoryFingerprint.p.audit)
+end
+function S.HistoryBlocked()
+    return S.store and S.store.conflict or S.noteForks and next(S.noteForks)
+end
+local function isolated(q)
+    local g=S.store
+    local stream=S.streams[q.pk] or {}
+    local archive=A.db.noteRepairArchive and A.db.noteRepairArchive[q.old.id]
+    if g~=q.store or g.entries[q.old.id]~=q.old or stream[q.seq]~=q.old.id or stream[q.seq+1]
+        or (q.anchor and g.entries[stream[q.seq+2]]~=q.anchor)
+        or (archive and archive.replacement~=q.want) then return false end
+    local function blocked(e)
+        local b=e.body
+        if b.pk==q.pk and b.seq==q.seq and e.id~=q.old.id and e.id~=q.want then return true end
+        if b.pk==q.pk and b.seq==q.seq+1 and (b.deps[q.pk]~=q.want or q.middleID and e.id~=q.middleID) then return true end
+        for _,id in pairs(b.deps) do if id==q.old.id then return true end end
+    end
+    for id,e in pairs(g.entries) do
+        if blocked(e) or (e.body.pk==q.pk and e.body.seq==q.seq and id~=q.old.id) then return false end
+    end
+    for _,e in pairs(S.staged) do if blocked(e) then return false end end
+    for _,e in pairs(g.noteProofs or {}) do if blocked(e) then return false end end
+    for id,data in pairs(g.inbox or {}) do
+        if id==q.old.id or type(data)~='string' or data:find(q.old.id,1,true) then return false end
+    end
+    return true
+end
+-- A conflict between actual transactions cannot be resolved by a vote, a
+-- longer sequence or a later timestamp. Preserve evidence and withhold decay.
+local function conflict(id,peer,e)
+    if S.store.conflict or not officer(member(peer)) then return end
+    S.store.conflict=id
+    S.store.conflictInfo={peer=peer,other=e.id,at=C.Now()}
+    A.Print('Guild history conflict ['..id:sub(1,12)..']. Local records kept. Decay is paused.')
+end
+local function offer(q,e)
+    local b=e.body
+    if b.pk~=q.pk then return end
+    if b.seq==q.seq and e.id==q.want then q.note=q.note or e;return true end
+    if b.seq==q.seq+1 and (not q.middleID or q.middleID==e.id) and b.deps and type(b.deps)=='table' and b.deps[q.pk]==q.want then
+        q.middleID=e.id;q.middle=q.middle or e;return true
+    end
+end
+function S.NoteReply(e,peer)
+    if not X.ValidHex(e.id,64) or not X.ValidHex(e.body.pk,64) then return end
+    local q=S.noteForks[e.body.pk]
+    if q and peer==q.peer and A.Versions.Allows(peer) then return offer(q,e) end
+end
+-- Called only after normal full validation. Hold the batch receipt until both
+-- bodies have been checked and stored. Direct replies are verified separately.
+function S.ResolveNote(e,peer,done,context)
+    local b=e.body
+    local stream=S.streams[b.pk]
+    if not stream then return end
+    local n=b.seq;local slot=stream[n]
+    if slot==e.id then return end
+    local want=e.id
+    if not slot then
+        n=n-1;slot=stream[n];want=b.deps[b.pk]
+        if not slot or slot==want then return end
+    end
+    local old=S.store.entries[slot]
+    if not old or not available() or not A.Versions.Allows(peer) then return end
+    if old.body.v~=5 or (b.seq==n and b.v~=5) then
+        conflict(old.id,peer,e)
+        return
+    end
+    if stream[n+1] or b.by~=old.body.by or archivedNote(want) then return end
+    if b.seq==n and b.deps[b.pk]~=old.body.deps[b.pk] then return end
+    local q=S.noteForks[b.pk]
+    if not q then
+        local anchor=S.store.entries[stream[n+2]]
+        -- Without a local anchor the only acceptable source of the pair is
+        -- an officer. With one, exact IDs are already pinned by local history.
+        if not anchor and not officer(member(peer)) then return end
+        local middleID=anchor and anchor.body.deps[b.pk] or (b.seq==n+1 and e.id or nil)
+        if b.seq==n+1 and e.id~=middleID then return end
+        q={store=S.store,peer=peer,old=old,pk=b.pk,seq=n,want=want,anchor=anchor,
+            middleID=middleID,at=now(),wait={},context=context}
+        if not isolated(q) then
+            if anchor then conflict(old.id,peer,e) end
+            return
+        end
+        S.noteForks[b.pk]=q
+    end
+    if q.want~=want or q.old~=old or not offer(q,e) then return end
+    if done then
+        q.context=q.context or context
+        q.wait[context]=q.wait[context] or {}
+        q.wait[context][e.id]=done
+    end
+    return true
+end
+-- Sorting a thousand old envelopes and rebuilding their fingerprint in the
+-- commit callback can stall a frame. Use the same validators and ordering on
+-- an unpublished candidate. Live writes invalidate it, never the originals.
+local function prepareRepair(q)
+    local g,epoch=q.store,A.FullHistory.epoch
+    local entries={}
+    for id,e in pairs(g.entries) do
+        verifyStep()
+        if epoch~=A.FullHistory.epoch or g~=S.store then return end
+        if id~=q.old.id then entries[id]=e end
+    end
+    entries[q.note.id]=q.note;entries[q.middle.id]=q.middle
+    local index=buildIndex(entries,g.damaged,nil,verifyStep)
+    if epoch~=A.FullHistory.epoch or g~=S.store then return end
+    local fp=A.HistoryFingerprint.PrepareRepair(g,entries,verifyStep)
+    if epoch==A.FullHistory.epoch and g==S.store then
+        q.plan={index=index,fp=fp,epoch=epoch}
+    end
+end
+local function install(q)
+    local g,id,e,m=q.store,q.old.id,q.note,q.middle
+    -- All checks are complete. Archive outside the shared profile before
+    -- replacing the single note. Save the original envelopes without edits.
+    A.db.noteRepairArchive=A.db.noteRepairArchive or {}
+    A.db.noteRepairArchive[id]=A.db.noteRepairArchive[id] or
+        {entry=q.old,replacement=e.id,successor=m.id,profile=A.db.profile,at=C.Now(),peer=q.peer}
+    g.startup=nil;g.mainDigests=nil
+    if g.exactNumbers then g.exactNumbers[id]=nil end
+    if g.numberTags then g.numberTags[id]=nil end
+    g.noteProofs[id]=nil
+    local function purge(rows)
+        for k,r in pairs(rows or {}) do if r.entry.id==id then rows[k]=nil end end
+    end
+    purge(g.directoryLinks);purge(g.mainLabels and g.mainLabels.rows)
+    g.needsProjection=true;S.tail=nil;S.rebuildReason='isolated note repair';S.rebuildAt=now()+.45
+    g.entries[id]=nil
+    A.HistoryFingerprint.CommitRepair(q.plan.fp)
+    A.HistorySections.Reset()
+    for _,v in ipairs({e,m}) do
+        g.entries[v.id]=v;R.Remember(g,v);clearInbox(v.id)
+        S.staged[v.id]=nil;S.independent[v.id]=nil;g.noteProofs[v.id]=nil
+        A.FullHistory.Changed(v.id)
+    end
+    resetIndex(nil,nil,q.plan.index);S.noteRefresh=now()+.35
+    if q.context then S.transfer=q.context end
+end
+local function step(q)
+    if q.error or not available() or q.store~=S.store or not A.Versions.Allows(q.peer)
+        or (not q.anchor and not officer(member(q.peer))) or now()-q.at>45 then return false end
+    local c=q.context
+    if c and (c.failed or c.retired or c.reported or (c.initiator and (not H.run or H.run.selected[c.peer]~=c))
+        or (not c.initiator and A.FullHistory.watch[c.peer]~=c)) then return false end
+    if not (q.note and q.middle) then
+        if not q.retry or now()>=q.retry then
+            q.retry=now()+8
+            if not q.note or q.middleID then
+                io.raw('P?|'..(not q.note and q.want or q.middleID),q.peer)
+            else
+                S.serial=S.serial+1
+                io.packet({t='hr',run=S.nonce..'-'..S.serial,pk=q.pk,a=q.seq+1,z=q.seq+1,prev=q.want},q.peer,1)
+            end
+        end
+        return
+    end
+    if not q.plan or q.plan.epoch~=A.FullHistory.epoch then
+        if not q.checking then
+            q.checking=verifyJob('note:'..q.old.id,function()
+                for _,v in ipairs({q.old,q.note,q.middle,q.anchor}) do S.FullCheck(v) end
+                prepareRepair(q)
+            end,function() q.checking=nil end,function() q.error=true end)
+        end
+        return
+    end
+    if S.projectJob or next(S.verifying) or next(S.created) or (S.dirty and next(S.touched or {})) then return end
+    local b,m=q.note.body,q.middle.body
+    if b.v~=5 or b.by~=q.old.body.by or (q.anchor and q.anchor.body.by~=b.by)
+        or b.deps[q.pk]~=q.old.body.deps[q.pk] or m.by~=b.by or m.deps[q.pk]~=q.note.id
+        or m.clock<=b.clock or not consistent(q.note,q.note) or not consistent(q.middle,q.note) then return false end
+    if not isolated(q) then conflict(q.old.id,q.peer,q.note);return false end
+    install(q)
+    return true
+end
+function S.StepNoteRepair()
+    for pk,q in pairs(S.noteForks) do
+        local ok=step(q)
+        if ok~=nil then
+            S.noteForks[pk]=nil
+            for c,callbacks in pairs(q.wait) do
+                if ok and c.give then c.give[q.old.id]=nil end
+                for id,done in pairs(callbacks) do done(ok, id==q.want and 'repair' or 'add') end
+            end
+            if ok then
+                S.diag.notesRepaired=(S.diag.notesRepaired or 0)+1
+                S.notesScanned=nil;S.scanAt=now()+1
+                if next(S.staged) then S.applyAt=now()+.15 end
+                A.Print('Main history repaired automatically. Original note archived locally.')
+            end
+        end
+    end
+end
 end
 function S.FullPut(e,context)
     if not currentEntry(e) then return nil,'record belongs to another season or protocol' end
@@ -1879,6 +2225,7 @@ function S.Init()
         local start=(H.Enabled() or A.SyncDebug.Enabled()) and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
         elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush();A.Startup.Save(S) end)
         else C.InvalidateRoster();S.members=nil;S.rankRetry=nil
+            if event=='PLAYER_LOGIN' then H.entered=true end
             S.SelectGuild()
             if event~='GUILD_ROSTER_UPDATE' then S.lastHello=nil;S.firstRoster=nil
             end -- Core coalesces roster events and supplies fresh rows via UseRoster.
@@ -1898,8 +2245,14 @@ function S.Init()
     f:SetScript('OnUpdate',function(_,dt)
         S.clock=S.clock+dt;elapsed=elapsed+dt
         local from=H.CPU()
-        local budget=H.run and H.run.mode=='full' and dt<.034 and not (InCombatLockdown and InCombatLockdown()) and 3 or 1.3
-        S.frameStop=from+budget
+        local combat=InCombatLockdown and InCombatLockdown()
+        local budget=H.run and H.run.mode=='full' and dt<.034 and not combat and 3 or 1.3
+        -- Preserve the slow-frame ceiling for both ends of a transfer,
+        -- including queued receipts and the last section after a pull ends.
+        if not combat and dt>.05 and (S.loadingJob or H.run or historyWork()
+            or next(A.FullHistory.watch or {})) then budget=math.min(5,dt*30) end
+        -- Leave headroom for finishing the last unit and accounting for it.
+        S.frameStop=from+budget-math.min(.25,budget*.06)
         if S.loadingJob then
             local ok,err=pcall(S.Bind)
             if not ok then report(err) end
@@ -1917,22 +2270,24 @@ function S.Init()
                     if not S.early then break end
                 end
             end
-            if S.outPending and H.CPU()<S.frameStop then
-                local t=now()
-                if t>=(S.sendAfter or 0) and (not S.lastSend or t-S.lastSend>=.1-1e-8) then task('send',S.Pump,t) end
-            end
-            -- Alternate first turn so a long queue cannot starve the directory.
+            -- Send due traffic first. If the queue is empty, the worker may
+            -- create the first ACK or batch during this very frame.
+            local t=now()
+            local due=t>=(S.sendAfter or 0) and (not S.lastSend or t-S.lastSend>=.1-1e-8)
+            if due and S.outPending and H.CPU()<S.frameStop then task('send',S.Pump,t);due=false end
             local main=N.work and N.work[1]
-            local fp=A.HistoryFingerprint.p
-            local work=not S.loadingJob and ((A.FullHistory.tasks and A.FullHistory.tasks[1]) or (S.bound and fp and not fp.root and not fp.invalidKey)
-                or (S.verifyQueue and S.verifyQueue[1]) or S.projectJob or A.HistorySections.Pending())
+            local work=historyWork()
             if (main or work) and not currentGuild() then
                 S.SelectGuild();main=nil;work=nil
             end
             if main and work then S.mainFirst=not S.mainFirst end
-            if main and S.mainFirst and H.CPU()<S.frameStop then task('mains',N.Work,S.frameStop) end
+            if main and work and S.mainFirst then
+                local at=H.CPU()
+                if at<S.frameStop then task('mains',N.Work,at+(S.frameStop-at)*.4) end
+            end
             if work and H.CPU()<S.frameStop then task('work',S.Work,S.frameStop) end
-            if main and not S.mainFirst and H.CPU()<S.frameStop then task('mains',N.Work,S.frameStop) end
+            if main and N.work[1] and H.CPU()<S.frameStop then task('mains',N.Work,S.frameStop) end
+            if due and S.outPending and H.CPU()<S.frameStop then task('send',S.Pump,t) end
         end
         S.frameStop=nil
         A.Perf.Frame(from,budget)

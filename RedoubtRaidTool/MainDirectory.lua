@@ -1,6 +1,6 @@
 local _,A=...
--- Display state is deliberately outside the journal. Nothing in this cache can
--- be published, used for awards, or advance history recovery.
+-- Current identities are independent of EP/GP history. Old v5 envelopes
+-- remain immutable. Seasonal display labels are never published as proof.
 local N={};A.MainDirectory=N
 local C,X,B,J=A.Compat,A.HistoryHash,A.Backup,A.Journal
 local function clock()return GetTime and GetTime() or A.Sync.clock end
@@ -63,18 +63,31 @@ function N.Overlay(g,rows)
     end
     if N.observedStore==g and N.observed then for k,r in pairs(N.observed) do rows[k]=r end end
 end
-function N.Observe(d,observed)
+function N.Observe(d,observed,pending)
+    N.localStamp=nil
     local s=A.Sync
-    if N.observed and (not observed or not A.LocalHistory.Recovery(d)) then N.observed=nil;N.observedStore=nil;s.displayView=nil end
+    if N.observed then N.observed=nil;N.observedStore=nil;N.pending=nil;s.displayView=nil end
     if not observed then return end
     mark('roster')
+    if not pending and not A.LocalHistory.Recovery(d) then return end
     local g=d.guildSync;local guild=GetGuildInfo and C.Text((GetGuildInfo('player')))
     local realm=C.Text(GetNormalizedRealmName and GetNormalizedRealmName()) or C.Text(GetRealmName and GetRealmName()) or ''
     if not guild or not g or g.guild~=guild or g.scope~=guild..'\031'..realm or g.season~=A.season
-        or not A.LocalHistory.Recovery(d) or not A.Access.CanEdit(d) then return end
+        or not A.Access.CanEdit(d) then return end
     local temp={}
     for k,v in pairs(observed) do temp[k]={value={main=v.main,guid=v.guid},entry={id='',body={clock=9007199254740991,by=''}}} end
-    N.observed=temp;N.observedStore=d.guildSync;s.displayView=nil;displayMark(N.metrics,'officer roster')
+    -- Directly visible Officer Notes may be used locally while waiting.
+    -- They are absent from snapshots, the on-disk directory and the journal.
+    if pending then
+        local complete=s.members and #s.members>0
+        for _,row in ipairs(s.members or {}) do
+            if not temp[C.RosterNameKey(row.name)] then complete=false;break end
+        end
+        if complete then N.localStamp=clock() end
+        N.pending={}
+        for _,r in pairs(temp) do if r.value.guid then N.pending[r.value.guid]=r end end
+    end
+    N.observed=temp;N.observedStore=d.guildSync;s.displayView=nil;displayMark(N.metrics,pending and 'local Officer Notes' or 'officer roster')
 end
 -- Directory revisions, not EP/GP journal entries. A request pins one peer's
 -- snapshot. Compare revisions per character, including explicit clearances.
@@ -103,13 +116,14 @@ function N.Work(stop)
         N.metrics.error='directory task failed'
     elseif coroutine.status(task.co)~='dead' then N.work[#N.work+1]=task end
 end
-function N.Changed()N.gen=(N.gen or 0)+1;N.cached=nil end
+function N.Changed()N.gen=(N.gen or 0)+1;N.cached=nil;N.checked={} end
 function N.Unbind()
     N.io=nil;N.requests={};N.work={};N.rx=nil;N.rosterStamp=nil
-    N.observed=nil;N.observedStore=nil;N.metrics=nil
+    N.observed=nil;N.observedStore=nil;N.pending=nil;N.metrics=nil
     N.asked=false;N.rosterRetry=nil;N.Changed()
 end
 function N.Bind(io)
+    N.pending=nil;N.localStamp=nil;N.announce=nil;N.beacon=nil;N.heard={};N.checked={};N.hintAt=nil
     N.io=io;N.serial=N.serial or 0;N.requests={};N.work={};N.rx=nil;N.rosterStamp=nil
     N.asked=false;N.cleanup=nil;N.rosterRetry=nil;N.seenRecords={};N.shown={};N.stamps={};N.Changed()
     N.metrics={start=clock(),tx=0,rx=0,txBytes=0,rxBytes=0,originals=0,applied=0,shown=0}
@@ -132,6 +146,7 @@ local function countio(k,n)
     local m=N.metrics;if m then m[k]=m[k]+1;m[k..'Bytes']=m[k..'Bytes']+n end
 end
 function N.Sent(msg)if msg:sub(1,2)=='M9' then countio('tx',#msg) end end
+function N.LivePart(n)countio('rx',n) end
 function N.Part(peer,n,run)
     local r=N.rx;local q=N.requests[peer]
     if r and r.peer==peer and r.run==run then r.at=clock()
@@ -223,10 +238,10 @@ local function compressed(q,items)
         send('bundle',q,body,'bundle:'..i);step()
     end
 end
-function N.Query(why)
+function N.Query(why,expected)
     if N.rx then return end
     N.asked=true;N.serial=N.serial+1
-    local r={run=A.Sync.nonce..'-'..N.serial,start=clock(),offers={},at=clock()}
+    local r={expectedRoot=expected,run=A.Sync.nonce..'-'..N.serial,start=clock(),offers={},at=clock()}
     N.rx=r;N.shown={};N.seenRecords={}
     N.metrics={start=clock(),tx=0,rx=0,txBytes=0,rxBytes=0,applied=0,shown=0,originals=0,wait='looking for a directory',source=why or 'login / reload'}
     schedule(function()
@@ -234,10 +249,64 @@ function N.Query(why)
         r.advertised=pin.hash;r.queryAt=clock();N.io.raw('M9?|'..r.run..'|'..pin.hash)
     end,r)
 end
+local function serverClock()return math.floor((GetServerTime and GetServerTime() or C.Now())*1000) end
 local function checkData(v)
     return type(v)=='table' and text(v[1],200) and C.RosterNameKey(v[1])==v[1] and
         (v[2]==false or text(v[2],200) and v[2]==v[2]:match('^%s*(.-)%s*$')) and
-        (v[3]==false or text(v[3],160)) and valid(v[4],64) and num(v[5],9007199254740991) and text(v[6],200)
+        (v[3]==false or text(v[3],160)) and valid(v[4],64) and num(v[5],serverClock()+60000) and text(v[6],200)
+end
+-- A revision names one officer observation, with no writer sequence or
+-- journal parents. Server time makes a restored clock advance independently
+-- of old business events. Concurrent changes use the usual by/id tie break.
+local function liveID(o)
+    return X.Hash(B.Encode({'Redoubt directory',o.g,o.season,o.by,o.clock,o.rows}))
+end
+local function install(o,remote)
+    local rev={id=o.id,body={clock=o.clock,by=o.by}}
+    local changed=0
+    for k,v in pairs(o.rows) do
+        if N.io.apply(k,{value={main=v.main,guid=v.guid},entry=rev}) then changed=changed+1 end
+    end
+    if remote and changed>0 then
+        local m=N.metrics;mark('first');m.last=clock();m.applied=m.applied+changed
+        displayMark(m,'live officer directory')
+        if A.Access.CanEdit(A.Sync.d) then A.Sync.notesScanned=nil;A.Sync.scanAt=clock()+1 end
+    end
+end
+function N.Publish(rows)
+    local s=A.Sync
+    local o={t='m9',k='live',g=s.scope,season=A.season,by=C.FullNameKey(C.Actor()),
+        clock=math.max(serverClock(),s.noteClock+1),rows=rows}
+    local n=0;for _ in pairs(rows) do n=n+1 end
+    if n<=32 then
+        o.id=liveID(o)
+        local job=N.io.packet(o,nil,1,'M9L:'..o.id)
+        job.mainLive=true
+    else
+        -- A large import is pulled as a compact snapshot. Its individual
+        -- values and root are verified incrementally by the existing M9 path.
+        N.serial=N.serial+1
+        o.id=X.Hash(B.Encode({'Redoubt directory snapshot',o.g,o.season,o.by,o.clock,s.nonce,N.serial,B.Checksum(B.Encode(rows))}))
+    end
+    install(o,false)
+    N.announce=true;N.beacon=clock()+(n>32 and 0 or 12)
+    N.metrics.source='local Officer Notes'
+end
+local function live(o,peer,ch,officer)
+    if not officer or ch~='GUILD' or o.g~=A.Sync.scope or o.season~=A.season
+        or not text(o.by,200) or C.RosterNameKey(o.by)~=C.RosterNameKey(peer)
+        or not num(o.clock,serverClock()+60000) or not valid(o.id,64) or type(o.rows)~='table' then return end
+    local n=0
+    for k,v in pairs(o.rows) do
+        n=n+1
+        if n>32 or type(v)~='table' or v.guid==false or not checkData({k,v.main,v.guid or false,o.id,o.clock,o.by}) then return end
+    end
+    if n==0 then return end
+    schedule(function()
+        if liveID(o)~=o.id then return end
+        local row=A.Sync.GuildPeer(peer)
+        if row and C.WriterRank(row.rank) then install(o,true) end
+    end,{peer=peer})
 end
 local function complete(r)
     if r.closed or r.completing or not r.ready or r.remaining~=0 then return end
@@ -258,11 +327,20 @@ local function complete(r)
             mark('first');m.last=clock();m.applied=m.applied+1
         end
     end
+    N.checked[r.peer]=r.offer.hash
     finish(r,'complete')
+    if A.Access.CanEdit(A.Sync.d) then A.Sync.notesScanned=nil;A.Sync.scanAt=clock()+1 end
 end
 function N.Raw(m,peer,rank,ch)
-    if m:sub(1,2)~='M9' or m:sub(1,4)=='M9D|' then return false end
+    if m:sub(1,2)~='M9' or m:sub(1,4)=='M9D|' or m:sub(1,4)=='M9L|' then return false end
     countio('rx',#m);local t=clock()
+    local season,root=m:match('^M9~|(%d+)|(%x+)$')
+    if root then
+        if ch=='GUILD' and rank and tonumber(season)==A.season and valid(root,32) then
+            N.heard[peer]=N.checked[peer]~=root and root or nil
+        end
+        return true
+    end
     local run,h=m:match('^M9%?|(%d+%-%d+%-%d+)|(%x+)$')
     if ch=='GUILD' and runID(run) and valid(h,32) then
         local last=N.requests[peer];if last and (last.run==run or t-last.start<2) then return true end
@@ -282,18 +360,43 @@ function N.Raw(m,peer,rank,ch)
         local id,hash,n,f=m:match('^M9!|(%d+%-%d+%-%d+)|(%x+)|(%d+)|([01])$')
         local r=N.rx;n=tonumber(n)
         if ch=='WHISPER' and r and not r.peer and id==r.run and valid(hash,32) and n and n>=1 and n<=10000 then
-            r.offers[peer]={hash=hash,n=n,score=rank and f=='1' and 2 or 1}
+            -- On a repair, prefer the announced snapshot over an earlier
+            -- response from an officer who also missed the original update.
+            local score=rank and hash==r.expectedRoot and 3 or rank and f=='1' and 2 or 1
+            r.offers[peer]={hash=hash,n=n,score=score}
         end
     end
     return true
 end
 function N.Tick(ready)
     local t=clock()
+    -- Recover a missed broadcast even if every EP/GP hash already matches.
+    -- Only officers advertise, and a matching digest needs no response.
+    if ready and (N.rosterStamp or N.announce) and t>=(N.beacon or 0) and A.Access.CanEdit(A.Sync.d) then
+        N.beacon=t+90
+        schedule(function()
+            local pin=snapshot()
+            if (N.rosterStamp or N.announce) and pin.n>0 and A.Access.CanEdit(A.Sync.d) then
+                N.announce=nil
+                N.io.raw('M9~|'..A.season..'|'..pin.hash)
+            end
+        end)
+    end
+    if ready and N.asked and not N.rx and next(N.heard) and t>=(N.hintAt or 0) then
+        local peer,root=next(N.heard);N.heard[peer]=nil;N.hintAt=t+1
+        schedule(function()
+            if snapshot().hash==root then N.checked[peer]=root
+            elseif not N.rx and N.checked[peer]~=root then
+                N.hintAt=clock()+8;N.Query('directory changed',root)
+            end
+        end,{peer=peer})
+    end
     if ready and not N.asked then
-        if N.rosterStamp and t-N.rosterStamp<=5 and A.Access.CanEdit(A.Sync.d)
+        local stamp=N.rosterStamp or N.localStamp
+        if stamp and t-stamp<=5 and A.Access.CanEdit(A.Sync.d)
             and not A.LocalHistory.Recovery(A.Sync.d) and not A.Sync.store.damaged then
             N.asked=true;N.metrics.finish=t;N.metrics.wait='complete';N.metrics.source='local Officer Notes'
-            N.metrics.roster=N.rosterStamp
+            N.metrics.roster=stamp
         else N.Query() end
     end
     local r=N.rx
@@ -302,12 +405,12 @@ function N.Tick(ready)
         for p,o in pairs(r.offers) do
             if A.Sync.GuildPeer(p) and (not best or o.score>best.score or o.score==best.score and (o.n>best.n or o.n==best.n and p<chosen)) then best=o;chosen=p end
         end
-        if best and (best.score==2 or t-r.queryAt>=2.5) then
+        if best and (best.score==3 or not r.expectedRoot and best.score==2 or t-r.queryAt>=2.5) then
             r.peer=chosen;r.offer=best;r.at=t
-            N.metrics.partner=chosen;N.metrics.expected=best.n;N.metrics.source=best.score==2 and 'officer directory' or 'confirmed guild directory'
+            N.metrics.partner=chosen;N.metrics.expected=best.n;N.metrics.source=best.score>=2 and 'officer directory' or 'confirmed guild directory'
             schedule(function()
                 local pin=snapshot();if r.closed then return end
-                if best.hash==pin.hash then finish(r,'same directory');return end
+                if best.hash==pin.hash then N.checked[chosen]=best.hash;finish(r,'same directory');return end
                 r.empty=true;r.hashes={};r.data={};r.seen={};r.wanted={};r.remaining=0
                 N.metrics.wait='receiving directory'
                 send('get',r,{h=best.hash,empty=true,compact=1},'get')
@@ -318,7 +421,8 @@ function N.Tick(ready)
         for p,q in pairs(N.requests) do if t-q.at>120 then q.closed=true;N.requests[p]=nil end end
     end
 end
-function N.Handle(o,peer,ch)
+function N.Handle(o,peer,ch,officer)
+    if o.k=='live' then return live(o,peer,ch,officer) end
     if ch~='WHISPER' or not runID(o.run) then return end
     local q=N.requests[peer];local r=N.rx
     if o.k=='get' or o.k=='need' then
@@ -401,6 +505,6 @@ function N.Debug()
     local m=N.metrics;if not m then return 'Main directory: '..(A.Sync.bindStatus or 'waiting for guild')..'.' end
     local function ms(x)return x and ('%.2fs'):format(x-m.start) or '-' end
     return ('Main directory: %s | source %s | partner %s | offered %s revisions; applied %d; first/last applied %s/%s; shown %d characters, first/last change %s/%s; finished %s | RX %d packets/%d B; TX %d packets/%d B%s'):format(
-        m.wait or 'local lookup',m.source or '-',m.partner or '-',tostring(m.expected or '-'),m.applied,ms(m.first),ms(m.last),m.shown,ms(m.ui),ms(m.lastUI),ms(m.finish),m.rx,m.rxBytes,m.tx,m.txBytes,m.error and ' | '..m.error or '')
+        m.wait or 'local lookup',m.source or '-',m.partner or '-',tostring(m.expected or '-'),m.applied,ms(m.first),ms(m.last),m.shown,ms(m.ui),ms(m.lastUI),ms(m.finish),m.rx,m.rxBytes,m.tx,m.txBytes,m.error and ' | '..m.error or N.pending and ' | waiting to publish until history is ready' or '')
 end
 return N

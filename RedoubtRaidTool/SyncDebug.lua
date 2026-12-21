@@ -271,6 +271,10 @@ function D.Text()
         a[#a+1]=('Guild sync: %s | guild %s | realm %s | profile %s%s'):format(status,
             A.GuildProfiles.Guild() or '-',A.GuildProfiles.Realm()~='' and A.GuildProfiles.Realm() or '(empty)',
             profile,sync.profileNotice and (' | '..sync.profileNotice) or '')
+        local storage=A.JournalStorage.run
+        if storage and storage.done then
+            a[#a+1]=('Local history: %d startup checks | %d legacy copies converted'):format(storage.i-1,storage.converted)
+        end
         local u=A.HistorySections
         a[#a+1]=('Sections: %d cached, %d computed; raid archives built on request: %d'):format(u.hits or 0,u.built or 0,u.compressed or 0)
         a[#a+1]=A.MainDirectory.Debug()

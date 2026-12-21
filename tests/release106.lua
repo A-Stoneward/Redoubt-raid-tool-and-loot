@@ -120,11 +120,57 @@ return function(a,clients,names,main,rid,clock,ticks,wait,all,chat,make,link)
  c.Journal.Incremental=err;queue(c,{event});assert(c.Data().players[main[2]].ep==old+11)
  track('interrupted + retry exactly once')
  local gap=ep(5);local higher=ep(1)
+ local function refuse(owner,key,pending)
+    local original=owner[key]
+    local count,players,nextID=#d.ledger,M.Copy(d.players),d.nextID
+    owner[key]=pending
+    local ok,reason=pcall(M.Decay,d,names[1],clock())
+    owner[key]=original
+    assert(not ok and reason:find('complete guild history',1,true),tostring(reason))
+    assert(#d.ledger==count and d.nextID==nextID and a.Journal.Equal(players,d.players))
+ end
+ refuse(S.store,'openReceipts',{[higher.id]=true})
+ refuse(S.store,'inbox',{[higher.id]='pending'})
+ refuse(S,'staged',{[higher.id]=higher})
+ refuse(S,'verifying',{[higher.id]={}})
+ refuse(S,'projectJob',{reason='history'})
+ refuse(a.HistoryFingerprint.p,'audit',true)
+ refuse(a.HistorySync,'loginWanted',true)
+ refuse(a.HistorySync,'run',{mode='login'})
+ refuse(a.HistorySync,'run',{mode='full'})
+ refuse(a.Gossip,'want',{pending={}})
+ refuse(S.store,'conflict',higher.id)
+ refuse(S,'noteForks',{[higher.body.pk]={}})
+ local detached=M.New()
+ M.AddPlayer(detached,names[1],main[1],100,55,names[1],clock())
+ local wanted=a.HistorySync.loginWanted
+ a.HistorySync.loginWanted=true
+ M.Decay(detached,names[1],clock())
+ a.HistorySync.loginWanted=wanted
+ assert(detached.players[main[1]].ep==80 and detached.players[main[1]].gp==50)
+ print('PASS: incomplete live history blocks decay without modifying balances or ledger')
  M.Decay(d,names[1],clock());S.Commit(d)
  local decay=S.lastEntry
+ assert(a.Journal.HasDecay(decay) and not a.Journal.HasDecay(gap))
+ assert(a.Journal.HasDecay({body={op={events={{kind='points'},decay.body.op.events[1]}}}}))
+ local rows=#c.Data().ledger
+ local gp=c.Data().players[main[2]].gp
  queue(c,{higher,decay})
- assert(c.Data().players[main[2]].ep==(old+12)*.8)
- queue(c,{gap});before=before+1;track('late points before decay')
+ assert(c.Data().players[main[2]].ep==old+12 and c.Data().players[main[2]].gp==gp)
+ assert(#c.Data().ledger==rows+1 and c.Sync.staged[decay.id] and not c.Sync.store.entries[decay.id])
+ queue(c,{gap})
+ if c.Sync.staged[decay.id] then
+    assert(c.Sync.applyAt,'late parent did not reschedule decay')
+    local time=c.env.GetTime
+    c.env.GetTime=function()return time()+1 end
+    c.Sync.Tick();finish(c)
+    c.env.GetTime=time
+ end
+ assert(c.Data().players[main[2]].ep==(old+17)*.8)
+ assert(c.Data().players[main[2]].gp==math.max(M.MIN_GP,gp*.8))
+ assert(#c.Data().ledger==rows+2+#decay.body.op.events)
+ queue(c,{gap,decay})
+ before=before+1;track('late points before decay, applied exactly once')
  local tail={ep(3),ep(2),ep(1)}
  for _,e in ipairs(tail) do assert(c.Sync.FullPut(e)=='add') end
  c.Sync.FullRebuild(true);finish(c);track('append-only catch-up')

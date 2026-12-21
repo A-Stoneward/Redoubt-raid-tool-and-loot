@@ -300,6 +300,17 @@ function M.EnsureMinimumGP(d,actor,stamp)
 end
 function M.Decay(d,actor,stamp)
     if A.Access then A.Access.Require(d) end
+    -- Decay records a fixed list of accounts. A replay can correct the order
+    -- of earlier point awards, but cannot add accounts the author never saw.
+    if A.db and A.Sync and d==A.Data() then
+        local s,h=A.Sync,A.HistorySync
+        local fp=A.HistoryFingerprint and A.HistoryFingerprint.p
+        assert(not (h.run or h.loginWanted or s.store.openReceipts or s.store.inbox
+            or s.projectJob or s.held or next(s.staged) or next(s.verifying)
+            or A.Gossip.PendingComparison() or (fp and (fp.audit or fp.invalidKey or next(fp.unknown)))
+            or s.HistoryBlocked()),
+            'Decay requires complete guild history. Wait for synchronization to finish.')
+    end
     for _,r in pairs(d.raids) do assert(r.finish or r.pendingStart,'Decay is only available between raids.') end
     assert(not d.activeRaid and not (A.db and d==A.Data() and A.Access and A.Access.RaidInProgress(d)),'Decay is only available between raids.')
     local changes={}
@@ -356,7 +367,7 @@ function M.Progress(d,amount,actor,stamp)
     local rid=d.activeRaid
     assert(rid and d.raids[rid] and not d.raids[rid].finish,'Start a raid before awarding progress EP.')
     amount=number(amount);assert(amount>0,'Progress EP must be positive.')
-    local members=A.SyncRaid(false)
+    local members=A.SyncRaid(false,false,true)
     assert(rid==d.activeRaid and #members>0 and #members<=40 and #members==GetNumGroupMembers(),
         'Raid roster changed or incomplete. Try again.')
     local awards,seen={},{}
@@ -528,15 +539,18 @@ function M.DisplayMain(d,key)
     local p=key and d.players[key]
     return (mainLabels[d] and mainLabels[d][key]) or (p and p.name) or key
 end
-function M.Standings(d,names)
+function M.Standings(d,names,live)
     local rows={}
     if not names then names={}; for name in pairs(d.characters) do names[#names+1]=name end end
     local seen={}
     for _,name in ipairs(names) do
-        local key=d.characters[name]; local p=key and d.players[key]
+        local member=live and live[name]
+        local key=member and member.main or d.characters[name];local p=key and d.players[key]
+        -- Show a confirmed first-time raider without creating a saved account.
+        if member and member.main and not p then p={ep=0,gp=M.MIN_GP,rank=member.rank or 'Raider'} end
         if p and not (d.retired and d.retired[key]) and not seen[name] then
             seen[name]=true
-            rows[#rows+1]={character=name,player=M.DisplayMain(d,key),key=key,rank=p.rank,priority=d.ranks[p.rank] or 0,ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp),class=d.classes[name]}
+            rows[#rows+1]={character=name,player=M.DisplayMain(d,key),key=key,rank=p.rank,priority=d.ranks[p.rank] or 0,ep=p.ep,gp=p.gp,pr=M.Priority(p.ep,p.gp),class=member and member.class or d.classes[name]}
         end
     end
     table.sort(rows,function(a,b)
@@ -690,7 +704,26 @@ local function refreshLabels(d,guild,byPlayer,directory)
     end
     mainLabels[d]=labels
 end
-function M.SyncRaid(d,roster,guild,actor,stamp,complete)
+-- A waiting loot bid can become resolvable between roster events. Register
+-- that one authenticated member without saving changes for unrelated raiders.
+function M.RegisterRaider(d,name)
+    local index=raidIdentities[d]
+    local member=index and index[A.Compat.FullNameKey(name)]
+    if not member or not member.main or member.pug then return end
+    local main,character=member.main,member.character
+    if d.retired and d.retired[main] then return end
+    if not d.players[main] then
+        d.players[main]={name=main,rank=member.rank or 'Raider',ep=0,gp=M.MIN_GP}
+    end
+    local class=A.Compat.ValidClass(member.class) and member.class or d.classes[character]
+    if d.characters[character]~=main or d.classes[character]~=class then
+        d.characters[character]=main;d.classes[character]=class
+        if A.Sync then A.Sync.Dirty(d) end
+    end
+end
+-- Passive refreshes update only the live identity lookup. The historical
+-- links, accounts and classes are materialized by raid and loot operations.
+function M.SyncRaid(d,roster,guild,actor,stamp,complete,readOnly)
     local available=M.Directory(d);local directory=available or {}
     local byPlayer,stored,liveGuild,byGUID=playerIndex(d),{exact={},full={}},{exact={},full={}},{}
     for name in pairs(d.characters) do addIdentity(stored,name,name) end
@@ -723,23 +756,17 @@ function M.SyncRaid(d,roster,guild,actor,stamp,complete)
             else
                 main,reason=noteAccount(d,byPlayer,guildEntry,directory)
                 if main then
-                    if not d.players[main] then
-                        d.players[main]={name=main,rank=guildEntry.rank or 'Raider',ep=0,gp=M.MIN_GP}
-                        byPlayer[playerKey(main)]=main
-                    end
+                    if not d.players[main] then byPlayer[playerKey(main)]=main end
                     if not character then character=guildEntry.name;addIdentity(stored,character,character) end
-                    if d.characters[character]~=main then
-                        d.characters[character]=main;if A.Sync then A.Sync.Dirty(d) end
-                    end
                 end
             end
-            if guildEntry and not pug and character and A.Compat.ValidClass(class) and d.classes[character]~=class then d.classes[character]=class;if A.Sync then A.Sync.Dirty(d) end end
-            local m={character=character or entry.name,liveName=entry.name,class=class,main=main or false,pug=pug,
+            local m={character=character or entry.name,liveName=entry.name,class=class,rank=guildEntry and guildEntry.rank,main=main or false,pug=pug,
                 pending=not main,reason=reason,online=entry.online}
             members[#members+1]=m;index[A.Compat.FullNameKey(m.character)]=m;index[key]=m
+            if not readOnly and main then M.RegisterRaider(d,entry.name) end
         end
     end
-    if d.activeRaid then
+    if not readOnly and d.activeRaid then
         local raid=d.raids[d.activeRaid]; raid.members={}; raid.participants=raid.participants or {}
         for _,member in ipairs(members) do
             raid.members[#raid.members+1]=member.character
@@ -870,12 +897,12 @@ function M.AccountRows(d,guild,mode,query,ready)
     return filtered
 end
 function M.RaidRows(d,members)
-    local names,rows={},{}
+    local names,rows,live={},{},{}
     for _,m in ipairs(members or {}) do
-        if not m.pending then names[#names+1]=m.character
+        if not m.pending then names[#names+1]=m.character;live[m.character]=m
         else rows[#rows+1]={character=m.character,player=m.pug and 'PUG' or m.reason=='Waiting for guild roster' and m.reason or 'Waiting for Main',key=nil,rank=m.pug and 'PUG' or 'Pending',
             priority=-1,ep=0,gp=m.pug and 0 or M.MIN_GP,pr=0,class=m.class,pending=true,pug=m.pug,reason=m.reason} end
     end
-    for _,r in ipairs(M.Standings(d,names)) do rows[#rows+1]=r end
+    for _,r in ipairs(M.Standings(d,names,live)) do rows[#rows+1]=r end
     return rows
 end

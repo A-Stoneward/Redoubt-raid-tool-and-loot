@@ -60,7 +60,7 @@ local function make(i,source,saved,setup)
  A.Data=function()return A.Sync.guest or A.db.profiles[A.db.profile] end;A.Roster=A.Compat.Roster;A.RaidRoster=A.Roster;A.GuildMembers=A.Compat.GuildMembers
  A.SyncRaid=function()A.Model.SyncRaid(A.Data(),A.Roster(),A.GuildMembers(),names[i],clock(),true) end
  A.db=saved or {profile='Guild',schema=2,profiles={Guild=A.Model.New()},ui={syncDebug=i==22}};A.Model.OpenSeason(A.db)
- if setup then setup(E,i,unit) end
+ if setup then setup(E,i,unit,A) end
  A.Sync.Init()
  -- Guild-switch tests advance the game clock themselves, including time
  -- spent waiting for a missing realm, roster or guild.
@@ -110,6 +110,18 @@ if arg[1]=='release113' then
  assert(loadfile('tests/release113.lua'))()(make,names,ranks,clock,function(dt)T=T+dt end,previous)
  return
 end
+if arg[1]=='startup114' then
+ assert(loadfile('tests/startup114.lua'))()(make,names,main,clock,function(dt)T=T+dt end,link,previous)
+ return
+end
+if arg[1]=='directory114' or arg[1]=='writer114' or arg[1]=='fresh114' or arg[1]=='roster114' or arg[1]=='select114' or arg[1]=='pipeline114' or arg[1]=='speed114' or arg[1]=='frame114' then
+ assert(loadfile('tests/'..arg[1]..'.lua'))()(make,names,main,ranks,clock,function(dt)T=T+dt end,link,previous)
+ return
+end
+if arg[1]=='auto114' then
+ assert(loadfile('tests/auto114.lua'))()(make,names,main,ranks,clock,function(dt)T=T+dt end,link)
+ return
+end
 if arg[1]=='trace104' then
  assert(loadfile('tests/trace104.lua'))()(chars,make,names,main,ticks,clock)
  return
@@ -124,9 +136,19 @@ local function roster(c)c.Model.SyncRaid(c.Data(),c.Roster(),c.GuildMembers(),c.
 a.SyncRaid=function()roster(a) end
 local notes={};for i,name in ipairs(names) do notes[a.Compat.RosterNameKey(name)]={main=main[i]} end
 a.Sync.PublishNotes(d,notes);roster(a);a.Sync.Commit(d)
-wait('guild setup',function()return all(function(c)return c.Data().players[main[2]] and c.Versions.Allows(names[1]) or c==a end) end)
-if arg[1]=='release108' then
- assert(loadfile('tests/release108.lua'))()(a,make,names,main,ranks,clock,function(dt)T=T+dt end)
+-- The directory and account ledger travel independently. Raid actions require both.
+wait('guild setup',function()return all(function(c)
+    if c~=a and not c.Versions.Allows(names[1]) then return false end
+    for i=1,20 do
+        local note=c.Sync.notes[c.Compat.RosterNameKey(names[i])]
+        if not note or note.value.main~=main[i] then return false end
+        -- The other raid's leader registers team 2 when that raid starts below.
+        if (not multi or team(i)==1) and not c.Data().players[main[i]] then return false end
+    end
+    return true
+end) end)
+if arg[1]=='release108' or arg[1]=='sync114' then
+ assert(loadfile('tests/'..arg[1]..'.lua'))()(a,make,names,main,ranks,clock,function(dt)T=T+dt end)
  return
 end
 if multi then
@@ -135,7 +157,11 @@ if multi then
  if arg[1]=='multi' then wait('A known by B',function()return b.Data().raids[aid] end) end
  local bid=b.Model.StartRaid(b.Data(),'UBRS',names[11],clock());roster(b);assert(aid~=bid)
  for _,x in ipairs({{a,1,aid},{b,11,bid}}) do local c,i=x[1],x[2];local ns={};for j=i,i+9 do ns[#ns+1]=names[j] end;c.Model.Checkpoint(c.Data(),'Start',ns,names[i],clock());c.Sync.Commit(c.Data()) end
- wait('both runs / local binding',function()return all(function(c,i)local db=c.Data();return db.raids[aid] and db.raids[bid] and db.activeRaid==(i<=10 and aid or i<=20 and bid or nil) end) end)
+ wait('both runs / local binding',function()return all(function(c,i)
+    local db=c.Data()
+    for j=11,20 do if not db.players[main[j]] then return false end end
+    return db.raids[aid] and db.raids[bid] and db.activeRaid==(i<=10 and aid or i<=20 and bid or nil)
+ end) end)
  if arg[1]=='parallel' then
     -- A uses Group Loot, B uses ML, while three guild members are not in either raid.
     local prev,shown={},{}
@@ -270,11 +296,19 @@ a.Drops.Scan();a.Drops.Scan()
 wait('corpse drop + source',function()return all(function(c)local v=c.Data().raids[rid].drops;return v and #v==1 and v[1].item=='item:16868' and v[1].source=='General Drakkisath' and some(c.msgs,'General Drakkisath dropped') end)end)
 assert(not pcall(chars[2].Model.MainPoints,chars[2].Data(),main[2],"gp",10,"unauthorized",names[2],clock()))
 local s=assert(a.Loot.Start(link,0,1,{order=1,unit=1,record=d.raids[rid].drops[1],item='item:16868'}));local sid=s.id
-wait('open loot session',function()return all(function(c,i)local v=c.Data().lootSessions and c.Data().lootSessions[sid];local tab=c.Group.TabSessions();return (not v or v.transient) and (i<=20 and #tab==1 and tab[1].s=='bidding' or i>20 and #tab==0) end)end)
+if migrating then
+ wait('open loot session',function()return all(function(c,i)local v=c.Data().lootSessions and c.Data().lootSessions[sid];local tab=c.Group.TabSessions();return v and v.status=='bidding' and (i<=20 and #tab==1 or i>20 and #tab==0) end)end)
+else
+ wait('open loot session',function()return all(function(c,i)local v=c.Data().lootSessions and c.Data().lootSessions[sid];local tab=c.Group.TabSessions();return (not v or v.transient) and (i<=20 and #tab==1 and tab[1].s=='bidding' or i>20 and #tab==0) end)end)
+end
 a.Loot.Bid('+',names[2]);a.Loot.Bid('+',names[3])
 if clock()<s.endsAt then ticks(s.endsAt-clock()+.2) end
 a.Loot.Finish(s);a.Loot.Assign(s,names[2])
-wait('closed bidding',function()return all(function(c,i)local v=c.Group.TabSessions()[1];return i>20 and not v or v and v.s=='pending' and #v.r==2 end)end)
+if migrating then
+ wait('closed bidding',function()return all(function(c)local v=(c.Data().lootSessions or {})[sid];return v and v.status=='pending' and v.bids[names[2]] and v.bids[names[3]] and not v.eventID end)end)
+else
+ wait('closed bidding',function()return all(function(c,i)local v=c.Group.TabSessions()[1];return i>20 and not v or v and v.s=='pending' and #v.r==2 end)end)
+end
 a.Loot.Confirm(s);local award=s.eventID;local gp=s.gp;assert(award and gp>0)
 wait('confirmed award / GP',function()return all(function(c)local v=(c.Data().lootSessions or {})[sid];return v and v.winner==names[2] and v.eventID==award and history(c,award)==1 and c.Data().players[main[2]].gp==60+gp and some(c.msgs,'Loot award:') end)end)
 for i,c in ipairs(chars) do local list=c.Drops.AwardHistory(c.Data());local found=0;for _,v in ipairs(list) do if v.lootSession==sid and v.id==award and v.character==names[2] and v.delta==gp then found=found+1 end end;assert(found==1,'Award history projection '..i) end

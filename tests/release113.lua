@@ -237,9 +237,9 @@ return function(make,names,ranks,clock,advance,previous)
  c.Model.MainPoints(d,'OldMain','gp',12,'continue',names[bank],clock())
  c.Sync.Commit(d)
  local body=c.Sync.lastEntry.body
- assert(body.g==head.body.g and body.pk==head.body.pk and body.seq==head.body.seq+1 and body.deps[body.pk]==head.id)
+ assert(body.g==head.body.g and body.pk~=head.body.pk and body.seq==1 and body.deps[head.body.pk]==head.id)
  assert(d.players.OldMain.gp==81 and not d.players.TestMain)
- print('PASS: delayed membership, new guild login, existing key collision and original writer continuity')
+ print('PASS: delayed membership, new guild login, existing key collision and fresh writer linked to original head')
 
  -- Conflicting metadata is different from missing login data. Never attach
  -- a journal whose immutable records contradict the saved binding.

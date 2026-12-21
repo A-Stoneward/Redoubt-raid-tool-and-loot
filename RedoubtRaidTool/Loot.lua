@@ -305,9 +305,9 @@ local function storedCharacter(d,member,index)
     local row,err=C.MatchMember(member.name,chars)
     return row and row.name,err
 end
-function L.SyncRoster(d)
+function L.SyncRoster(d,readOnly)
     local guild,complete=guildRosterData()
-    A.Model.SyncRaid(d,L.Roster(),guild,C.Actor(),now(),complete)
+    A.Model.SyncRaid(d,L.Roster(),guild,C.Actor(),now(),complete,readOnly)
 end
 local function matchOffline(name,rows,guid)
     local row,why=C.MatchMember(name,rows,guid)
@@ -386,7 +386,7 @@ function L.DisplayBids(offer)
 end
 -- Promote only after the current group, guild note, rank, class and announced price agree.
 -- An unresolved character is never a Main and never contributes a made-up priority.
-function L.ResolveBids(s)
+function L.ResolveBids(s,registerWaiting)
     if not next(s.waitingBids or {}) then return end
     local changed=false;local roster,guild=L.Roster(),guildRosterData()
     for _,n in ipairs(L.WaitingNames(s)) do
@@ -394,6 +394,7 @@ function L.ResolveBids(s)
         if g then
             local guid=type(g)=='string' and g or nil
             local row=C.MatchMember(n,roster,guid) or (not guid and C.ChatMember(n,roster))
+            if registerWaiting and row and not row.otherGuild then A.Model.RegisterRaider(A.Data(),row.name) end
             local c=row and L.Candidate(A.Data(),row.name,roster,guild,guid)
             if (row and row.otherGuild) or (c and C.ValidClass(c.class) and not priced(s,c)) then
                 -- A confirmed, ineligible class will never resolve to a valid bid.
@@ -897,8 +898,8 @@ function L.Tick()
         for _,offer in pairs(L.CurrentSessions(d)) do
             if offer.raid==d.activeRaid and (offer.status=='bidding' or offer.status=='review' or offer.status=='pending')
                 and next(offer.waitingBids or {}) and same(offer.owner,C.Actor()) and A.Access.CanEdit(d) then
-                if not refreshed then L.SyncRoster(d);refreshed=true end
-                if L.ResolveBids(offer) then
+                if not refreshed then L.SyncRoster(d,true);refreshed=true end
+                if L.ResolveBids(offer,true) then
                     if offer.status=='bidding' then
                         offer.bidSnapshot=L.BidRows(offer)
                         local o=A.Group and A.Group.ActiveOffer()

@@ -828,7 +828,7 @@ function U.ConfirmBoss()
     local names=availableBosses(d);local name=p.selectedBoss;local valid=false
     for _,boss in ipairs(names) do if boss==name then valid=true;break end end
     if not valid then U.RefreshBossPicker();return end
-    A.SyncRaid(false);U.RefreshBossMatrix()
+    A.SyncRaid(false,false,true);U.RefreshBossMatrix()
     local assessments={};local draft=p.drafts[name] or {}
     for _,member in ipairs(p.matrixMembers) do
         local row={character=member.character};local values=draft[member.character] or {}
@@ -976,7 +976,7 @@ function U.ConfirmAttendance()
     if not A.Access.CanControlRaid(d) or p.database~=d or p.raidID~=d.activeRaid or not d.activeRaid or U.view~='Raid' then p:Hide();return end
     if d.raids[d.activeRaid].attendance then U.RefreshAttendance();return end
     local reviewed=p.reviewed
-    A.SyncRaid(false);U.RefreshAttendance()
+    A.SyncRaid(false,false,true);U.RefreshAttendance()
     if reviewed~=p.reviewed then p.note:SetText('Roster, Main or EP changed. Review and confirm again.');return end
     local rows={};for _,member in ipairs(p.members) do rows[#rows+1]={character=member.character,present=p.draft[member.character]==true} end
     local ok=A.Safe(function()

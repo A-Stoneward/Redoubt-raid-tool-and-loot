@@ -15,14 +15,13 @@ local function set(p,id,status)
     p.status[id]=status
     p.bad[id]=status=='-' or nil
 end
-function P.Attach(g,force,step)
+local function build(g,force,step)
     local c=g.historyFingerprint
     if type(c)~='table' or c.format~=2 or c.scope~=g.scope or c.season~=g.season
         or type(c.verified)~='table' or type(c.blocks)~='table' then
         c={format=2,scope=g.scope,season=g.season,verified={},blocks={}};g.historyFingerprint=c
     end
     local p={g=g,cache=c,status={},bad={},members={},lists={},dirty={},unknown={},n=0}
-    P.p=p
     for id,e in pairs(g.entries) do
         if step then step() end
         if not X.ValidHex(id,64) then p.invalidKey=true
@@ -35,11 +34,37 @@ function P.Attach(g,force,step)
             if not X.ValidHex(c.blocks[k],64) then mark(p,k) end
         end
     end
-    for id in pairs(c.verified) do if not g.entries[id] then
-        c.verified[id]=nil;if X.ValidHex(id,64) then mark(p,id:sub(1,2)) end
-    end end
+    for id in pairs(c.verified) do
+        if step then step() end
+        if not g.entries[id] then
+            c.verified[id]=nil;if X.ValidHex(id,64) then mark(p,id:sub(1,2)) end
+        end
+    end
     for k in pairs(c.blocks) do if not p.members[k] then c.blocks[k]=nil;c.root=nil end end
     if not p.invalidKey and not next(p.unknown) and not next(p.dirty) and c.n==p.n and X.ValidHex(c.root,64) then p.root=c.root end
+    return p
+end
+function P.Attach(g,force,step)
+    P.p=build(g,force,step)
+end
+-- Keep the prospective replacement private across frame boundaries. The
+-- caller rechecks its epoch and original chain immediately before commit.
+function P.PrepareRepair(g,entries,step)
+    local src=g.historyFingerprint
+    local shadow={entries=entries,scope=g.scope,season=g.season,damaged=g.damaged}
+    if src and src.verified and src.blocks then
+        local cache={format=src.format,scope=src.scope,season=src.season,verified={},blocks={}}
+        for id,ok in pairs(src.verified) do step();cache.verified[id]=ok end
+        for key,digest in pairs(src.blocks) do step();cache.blocks[key]=digest end
+        shadow.historyFingerprint=cache
+    end
+    local p=build(shadow,false,step)
+    p.g=g
+    return p
+end
+function P.CommitRepair(p)
+    p.g.historyFingerprint=p.cache
+    P.p=p
 end
 -- Called only after a local entry or a checked original has been committed.
 function P.Written(id,e)

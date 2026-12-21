@@ -6,7 +6,11 @@ local stride=4294967296
 function J.ID(d,nextID)
     if not A.db or d~=A.Data() then return nextID end
     local guid=C.UnitGUID('player');local low=guid and guid:match('(%x+)$')
-    local owner=low and tonumber(low:sub(-8),16) or tonumber(A.HistoryHash.Hash(C.FullNameKey(C.Actor())):sub(1,8),16)
+    -- A restored snapshot can repeat both the actor GUID and the previous
+    -- event counter. Keep the compact batch stride, but use the current
+    -- writer's stable suffix for newly created event and loot IDs.
+    local owner=A.Sync and A.Sync.WriterTag and A.Sync.WriterTag(d)
+        or low and tonumber(low:sub(-8),16) or tonumber(A.HistoryHash.Hash(C.FullNameKey(C.Actor())):sub(1,8),16)
     -- Preserve a writer's high-water mark across backups/imports as well.
     local clocks=A.db.journalIDs or {};A.db.journalIDs=clocks
     local k=tostring(guid or C.FullNameKey(C.Actor()))
@@ -368,6 +372,16 @@ function J.ProgressBatch(rows)
         mains[e.main]=true;characters[e.character]=true
     end
     return first
+end
+-- One journal operation can contain multiple events. A decay can follow
+-- another event in the same commit, so checking only the first is unsafe.
+function J.HasDecay(env)
+    local o=env.body.op
+    if not (o and o.events) then return false end
+    for _,e in ipairs(o.events) do
+        if e.kind=='decay' or e.decay then return true end
+    end
+    return false
 end
 function J.Standalone(env)
     local o=env.body.op;if not o or env.body.base or type(o.events)~='table' or not o.events[1] then return end

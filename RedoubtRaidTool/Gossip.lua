@@ -2,8 +2,8 @@ local _,A=...
 -- Anti-entropy for the guild journal. A live broadcast is delivered at most
 -- once and only to clients that are listening at that moment; this periodic
 -- comparison is what makes all online clients converge on the same history.
--- Each client advertises the last complete sequence number of every writer
--- stream. Whoever lacks an advertised record asks one advertiser for it.
+-- Advertise contiguous writer heads. Large histories use a recent sample
+-- and the same digest of all heads. A missing head can be requested directly.
 -- Display and balances still come only from verified journal records.
 local G={};A.Gossip=G
 local C=A.Compat
@@ -17,6 +17,7 @@ G.stats={sent=0,differing=0,requests=0,served=0}
 function G.Reset()
     G.seen={};G.next=nil;G.want={};G.expect={};G.sent={};G.told={};G.asked={};G.prefixes=nil;G.prefixCount=nil
     G.healAt=nil;G.healWait=nil;G.tickAt=nil;G.cleanAt=nil;G.token=nil;G.tokenAt=nil
+    G.compared={}
     if A.Checkpoint then A.Checkpoint.Reset() end
 end
 G.Reset()
@@ -35,12 +36,35 @@ local function busy()
     local n=0;for _ in pairs(A.Sync.jobs) do n=n+1;if n>BUSY then return true end end
     return false
 end
+-- Older receivers discard advertisements above 128 parts. Keep the latest
+-- seven heads in a single packet (even with 16-digit sequence numbers).
+-- The marker cannot be a ten-digit writer prefix, so legacy receivers still
+-- request the advertised rows while newer ones can detect omissions.
+local function recent(s)
+    local keys,clocks={},{}
+    for pk,h in pairs(s.head) do
+        local e=s.store.entries[h.id]
+        local clock=e and e.body.clock or 0
+        local i=1
+        while keys[i] and (clocks[i]>clock or clocks[i]==clock and keys[i]<pk) do i=i+1 end
+        if i<=7 then
+            for j=7,i+1,-1 do keys[j]=keys[j-1];clocks[j]=clocks[j-1] end
+            keys[i]=pk;clocks[i]=clock
+        end
+    end
+    local list={'0=0'}
+    for _,pk in ipairs(keys) do list[#list+1]=pk:sub(1,10)..'='..('%.0f'):format(s.head[pk].n) end
+    return table.concat(list,',')
+end
 -- HB = heads beacon; HK = raid checkpoint (same body, asks the raid to answer).
 local function lines(kind)
     local s=A.Sync;local list={}
-    for pk,h in pairs(s.head) do list[#list+1]=pk:sub(1,10)..'='..('%.0f'):format(h.n) end
-    table.sort(list)
     local head=kind..'|'..H().io.digest():sub(1,12)..'|'
+    for pk,h in pairs(s.head) do
+        if #list==128 then return {head..'1/1|'..recent(s)} end
+        list[#list+1]=pk:sub(1,10)..'='..('%.0f'):format(h.n)
+    end
+    table.sort(list)
     local parts={};local line=''
     for _,item in ipairs(list) do
         if #line+#item+1>200 then parts[#parts+1]=line;line='' end
@@ -110,7 +134,7 @@ function G.Raw(m,peer,ch)
         if ch~='RAID' and ch~='PARTY' and not (op=='HB|' and ch=='GUILD') then return true end
         local own=H().io.digest():sub(1,12)
         part,parts=tonumber(part),tonumber(parts)
-        if not part or not parts or part<1 or part>parts or parts>128 then return true end
+        if not part or not parts or part<1 or part>parts or parts>65535 then return true end
         if digest==own then
             G.seen[peer]=nil
             -- Someone already announced exactly this state: stay quiet for a period.
@@ -121,8 +145,16 @@ function G.Raw(m,peer,ch)
         if not v or v.digest~=digest or v.total~=parts or t-v.at>FRESH then
             v={digest=digest,total=parts,parts={},got=0};G.seen[peer]=v
         end
-        if not v.parts[part] then v.got=v.got+1 end
-        v.parts[part]=list;v.at=t;G.stats.differingAt=t
+        v.at=t;G.stats.differingAt=t
+        if parts>128 or list:sub(1,4)=='0=0,' then
+            -- Also accept oversized legacy announcements without retaining
+            -- every fragment. Give cheap HG repairs time to finish first.
+            v.partial=true;v.checkAt=v.checkAt or t+25+math.random()*20
+        else
+            if not v.parts[part] then v.got=v.got+1 end
+            v.parts[part]=list
+            if v.got==parts then v.checkAt=v.checkAt or t+5 end
+        end
         -- Requests are spread over a few seconds: a whole raid asking one
         -- leader at once would only queue behind the send allowance.
         local start=t+2+math.random()*8
@@ -140,13 +172,16 @@ function G.Raw(m,peer,ch)
         return true
     end
     local pk10,a,z=m:match('^HG|(%x+)|(%d+)|(%d+)$');a,z=tonumber(a),tonumber(z)
-    if ch~='WHISPER' or not pk10 or #pk10~=10 or not a or not z or a<1 or z<a or z-a>=8 or busy() then return true end
+    if ch~='WHISPER' or not pk10 or #pk10~=10 or not a or not z or a<1 or z<a or z-a>=8 or busy() or A.Sync.HistoryBlocked() then return true end
     local s=A.Sync;local pk=streams()[pk10];local stream=pk and s.streams[pk];if not stream then return true end
     local own=C.FullNameKey(C.Actor());local writer=A.Access.CanEdit(s.d)
     local head=s.head[pk] and s.head[pk].n or 0
     for seq=a,math.min(z,head) do
         local id=stream[seq];local e=id and s.store.entries[id]
         if not e then break end
+        -- This peer is catching up. Wait for its next announcement before
+        -- considering a pull in the opposite direction.
+        local v=G.seen[peer];if v and v.partial then v.checkAt=nil end
         G.stats.served=G.stats.served+1
         if writer and e.body.by==own then
             -- The author's own rebroadcast repairs every listener at once. A peer
@@ -155,7 +190,7 @@ function G.Raw(m,peer,ch)
             if G.told[k] and t-G.told[k]<300 then H().io.entry(e,peer,2,nil,true)
             else
                 G.told[k]=t
-                if not G.sent[id] or t-G.sent[id]>=30 then G.sent[id]=t;H().io.entry(e,nil,1) end
+                if not G.sent[id] or t-G.sent[id]>=30 then G.sent[id]=t;H().io.entry(e,nil,1,nil,true) end
             end
         else H().io.entry(e,peer,2,nil,true) end
     end
@@ -169,7 +204,7 @@ end
 -- the group compares with this client's history and differing members answer.
 function G.Checkpoint() return A.Checkpoint.Start() end
 local function direction(v)
-    if v.got~=v.total or A.Sync.store.openReceipts or A.Sync.store.needsProjection then return 'unknown' end
+    if v.partial or v.got~=v.total or A.Sync.store.openReceipts or A.Sync.store.needsProjection then return 'unknown' end
     local map,remote=streams(),{}
     for _,line in ipairs(v.parts) do
         if line~='' then for pair in (line..','):gmatch('([^,]*),') do
@@ -187,7 +222,28 @@ local function direction(v)
     end
     if next(remote) then ahead=true end
     if ahead and behind then return 'diverged' end
-    return ahead and 'newer' or behind and 'older' or 'unknown'
+    if not ahead and not behind then return 'unknown',true end
+    return ahead and 'newer' or 'older'
+end
+-- A complete officer announcement with the same counts but different IDs,
+-- or a truncated one, may still hide a fork. Wait for the scheduled check.
+function G.PendingComparison()
+    if next(G.want) then return true end
+    local t,own=now()
+    for peer,v in pairs(G.seen) do
+        if v.checkAt and t-v.at<FRESH then
+            own=own or H().io.digest():sub(1,12)
+            if v.digest~=own and not G.compared[own..v.digest] and A.Versions.Fingerprint(peer) then
+                local row=A.Sync.GuildPeer(peer)
+                if row and C.WriterRank(row.rank) then
+                    if v.partial then return true end
+                    local _,same=direction(v)
+                    if same then return true end
+                end
+            end
+        end
+    end
+    return false
 end
 local function summary()
     local rows,n={}, {newer=0,older=0,diverged=0,unknown=0}
@@ -211,6 +267,20 @@ function G.Status()
         s.sent,#rows,n.newer,n.older,n.diverged,n.unknown,s.requests,s.served)
     return line..A.Checkpoint.Status()
 end
+-- A long section transfer may have stored hundreds of rows before the
+-- published writer heads advance. Avoid asking for them again. Count data
+-- progress on either side, not pings or an idle fingerprint watcher.
+local function transferring(t)
+    local function active(c)
+        return c.bulkAt and t-c.bulkAt<45 and not (c.failed or c.retired or c.reported or c.same)
+    end
+    local run=H().run
+    if run then
+        if t-run.start<120 then return true end
+        for _,c in pairs(run.selected) do if active(c) then return true end end
+    end
+    for _,c in pairs(A.FullHistory.watch) do if active(c) then return true end end
+end
 function G.Tick()
     local t=now()
     if t<(G.tickAt or 0) then return end;G.tickAt=t+1
@@ -227,9 +297,37 @@ function G.Tick()
         elseif s.store.needsProjection then pcall(s.FullRebuild)
         else G.healWait=nil;G.healAt=t+10 end
     end
-    if t>=G.next and not s.queue[8] then beacon(t) end
-    -- A fresh login or full sync already transfers complete histories.
-    if running and t-H().run.start<120 then return end
+    if t>=G.next and not s.queue[8] and not s.HistoryBlocked() then beacon(t) end
+    if not G.cleanAt or t>=G.cleanAt then G.cleanAt=t+60
+        for k,at in pairs(G.expect) do if t-at>=120 then G.expect[k]=nil end end
+        for k,at in pairs(G.sent) do if t-at>=30 then G.sent[k]=nil end end
+        for k,at in pairs(G.told) do if t-at>=300 then G.told[k]=nil end end
+        for k,at in pairs(G.asked) do if t-at>=60 then G.asked[k]=nil end end
+        for k,at in pairs(G.compared) do if t-at>=300 then G.compared[k]=nil end end
+    end
+    if transferring(t) then return end
+    -- Equal lengths can mask different originals. A sampled beacon can also
+    -- omit a missing predecessor, leaving the tail staged and HG unresolved.
+    -- Compare only with officers, once per pair of differing digests.
+    if not running and next(G.seen) and A.HistoryFingerprint.View() then
+        local own
+        for peer,v in pairs(G.seen) do
+            if t-v.at>=FRESH then G.seen[peer]=nil
+            elseif v.checkAt and t>=v.checkAt and (v.partial or not next(G.want) and A.FullHistory.ReadyRoot()) then
+                v.checkAt=nil
+                own=own or H().io.digest():sub(1,12)
+                local key=own..v.digest
+                local row=s.GuildPeer(peer)
+                local _,sameCounts=direction(v)
+                if v.digest~=own and not G.compared[key] and (v.partial or sameCounts)
+                    and row and C.WriterRank(row.rank) and A.Versions.Fingerprint(peer) then
+                    G.compared[key]=t
+                    H().Start('login',peer)
+                    return
+                end
+            end
+        end
+    end
     for pk10,w in pairs(G.want) do
         local have=mine(pk10);local best,candidates=0,{}
         for peer,ad in pairs(w.peers) do
@@ -249,11 +347,5 @@ function G.Tick()
                 break -- one request per second; the shared send budget is small
             end
         end
-    end
-    if not G.cleanAt or t>=G.cleanAt then G.cleanAt=t+60
-        for k,at in pairs(G.expect) do if t-at>=120 then G.expect[k]=nil end end
-        for k,at in pairs(G.sent) do if t-at>=30 then G.sent[k]=nil end end
-        for k,at in pairs(G.told) do if t-at>=300 then G.told[k]=nil end end
-        for k,at in pairs(G.asked) do if t-at>=60 then G.asked[k]=nil end end
     end
 end

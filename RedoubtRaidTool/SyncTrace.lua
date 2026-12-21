@@ -280,6 +280,10 @@ end
 -- put a hard bound on probing sparse, unindexed tails.
 local function coverage(c)
     local s=A.Sync
+    if c.section and c.section.keys then
+        local done=c.section.pos-1-(c.secWait and (c.secWait.count or 1) or 0)
+        return ('%d/%d differing sections received'):format(done,#c.section.keys)
+    end
     if not c.receiveRange then
         local m=c.inMeter
         return m and ('%d/%d received'):format(m.done,m.total) or 'no range plan'
@@ -323,6 +327,8 @@ local function phase(c,x,ok)
     if c.tx and next(c.tx.flight) then return 'batch delivery / ACK' end
     if c.suffix=='receive' and not c.finishedStream then return 'waiting for streamEnd' end
     if c.checkRoot or c.check then return 'final comparison / done' end
+    if c.secWait then return 'waiting for section data or end85' end
+    if c.section and (not c.section.keys or c.section.keys[c.section.pos]) then return 'comparing sections' end
     if A.Sync.projectJob or A.Sync.store.needsProjection then return 'local projection pending' end
     if x and x.wait and x.wait~='local content check' then return x.wait end
     return 'no outstanding check identified'

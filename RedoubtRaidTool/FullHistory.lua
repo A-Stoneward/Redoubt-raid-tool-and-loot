@@ -136,7 +136,7 @@ end
 local function healthy(v)
     local s=A.Sync
     return v and v.root and not v.invalidKey and not next(v.bad) and not pending(s) and not (s.dirty and next(s.touched or {}))
-        and not s.store.damaged and not s.store.needsProjection and not s.store.openReceipts
+        and not s.store.damaged and not s.store.needsProjection and not s.store.openReceipts and not s.HistoryBlocked()
 end
 function F.ReadyRoot()
     local v=P.View();return healthy(v) and v.root or nil
@@ -228,15 +228,16 @@ end
 local function slice()
     if H.CPU()>=F.deadline then coroutine.yield() end
 end
-local function schedule(c,fn)
-    F.tasks[#F.tasks+1]={c=c,co=coroutine.create(fn)}
+local function schedule(c,fn,tx)
+    F.tasks[#F.tasks+1]={c=c,co=coroutine.create(fn),tx=tx}
 end
-function F.Work(stop)
+function F.Work(stop,sendOnly)
     stop=stop or H.CPU()+(A.Sync.workBudget or 1.3)
     local q=F.tasks
     if not q or not q[1] then if P.p and not P.p.root and not P.p.invalidKey then P.Work(stop) elseif A.HistorySections.Pending() then A.HistorySections.Work(stop) end;return end
     F.deadline=stop
     repeat
+        if sendOnly and not q[1].tx then break end
         local task=table.remove(q,1)
         if not closed(task.c) then
             local m=task.c.stats;local start=m and H.CPU()
@@ -249,7 +250,12 @@ function F.Work(stop)
     F.deadline=nil
 end
 local safeHeads
+-- Advertise support explicitly. A released peer with the same addon
+-- version may still accept just one section per transfer.
+local SECTION_WINDOW=3
+local SECTION_ROWS=192
 local function summary(c)
+    if A.Sync.store.conflict then fail(c,'conflict',A.Sync.store.conflict);return end
     local v=view(c);if not v then c.reply=true;return end
     c.reply=nil
     if c.stats and not c.stats.readyMs then
@@ -270,7 +276,10 @@ local function summary(c)
     if not c.noSections and A.Versions.Events85(c.peer) and not v.invalidKey and not next(v.bad) then
         local index=A.HistorySections.Manifest(v)
         if not index then c.reply=true;return end
-        send(c,'sections85',{root=v.root,index=index,n=v.n},'sections:'..v.root);return
+        -- Keep only this requester's last offer. A write in a different
+        -- section does not invalidate the immutable IDs in the one requested.
+        c.offeredSections={root=v.root,index=index,view=v}
+        send(c,'sections85',{root=v.root,index=index,n=v.n,win85=SECTION_WINDOW},'sections:'..v.root);return
     end
     local modern=A.Versions.Blocks(c.peer)
     if modern and c.askedEmpty==nil and c.offered and c.offered~='-' and c.offered~=v.root then
@@ -331,17 +340,24 @@ local function take(c,o,checked)
             T.Mark(c,'verified')
             if c.trace.checking then c.trace.checking[id]=nil end
         end
-        local start=c.stats and H.CPU();local kind,err=s.FullPut(e,c)
-        if err then T.Result(e,'rejected',c,'conflict')
-        elseif kind then T.Result(e,kind=='add' and 'added' or 'repaired',c) end
-        if start then c.stats.putUs=(c.stats.putUs or 0)+math.floor((H.CPU()-start)*1000+.5) end
-        if err then fail(c,'conflict',id);return end
-        if c.pendingVerify then c.pendingVerify[id]=nil end
-        stored(c,id);c.want[id]=nil;c.at=now();T.Timer(c,'record stored')
-        if kind then c.progress=now();c[kind]=c[kind]+1
-            if c.initiator and H.run then H.run.rx=H.run.rx+1;H.run.applied=now();H.run.usefulAt=now();D.Put(H.run,c.peer);D.Step(H.run,c.peer,'verified record written',true) end
+        local function complete(kind,err,start)
+            if closed(c) then return end
+            if err then T.Result(e,'rejected',c,'conflict')
+            elseif kind then T.Result(e,kind=='add' and 'added' or 'repaired',c) end
+            if start then c.stats.putUs=(c.stats.putUs or 0)+math.floor((H.CPU()-start)*1000+.5) end
+            if err then fail(c,'conflict',id);return end
+            if c.pendingVerify then c.pendingVerify[id]=nil end
+            stored(c,id);c.want[id]=nil;c.at=now();T.Timer(c,'record stored')
+            if kind then c.progress=now();c[kind]=c[kind]+1
+                if c.initiator and H.run then H.run.rx=H.run.rx+1;H.run.applied=now();H.run.usefulAt=now();D.Put(H.run,c.peer);D.Step(H.run,c.peer,'verified record written',true) end
+            end
+            if not c.initiator and not o.batch then ack(c) end
         end
-        if not c.initiator and not o.batch then ack(c) end
+        if s.ResolveNote(e,c.peer,function(ok,kind)
+            if ok then complete(kind) else complete(nil,'conflict') end
+        end,c) then return end
+        local start=c.stats and H.CPU();local kind,err=s.FullPut(e,c)
+        complete(kind,err,start)
     end,function(err)
         if c.trace and c.trace.checking then c.trace.checking[id]=nil end
         if not closed(c) then T.Result(e,'rejected',c,D.Code(err));fail(c,D.Code(err),id) end
@@ -351,6 +367,7 @@ local function take(c,o,checked)
 end
 local function rebuild(c)
     local v=view(c);if not v or v.invalidKey or next(v.bad) then return false end
+    if A.Sync.store.conflict then fail(c,'conflict',A.Sync.store.conflict);return false end
     if c.fast and healthy(v) then return true end
     if pending(A.Sync) then return false end
     local ok,good=pcall(A.Sync.FullRebuild,true)
@@ -390,6 +407,7 @@ local function tell(c,step)
     if c.initiator then D.Step(H.run,c.peer,step,true);D.Wait(H.run,c.peer,step) end
 end
 local function startTx(c,ranges,ids,total)
+    c.bulkAt=now()
     if ranges then
         total=(c.outMeter and c.outMeter.done or 0)
         for _,r in ipairs(ranges) do total=total+r.z-r.i+1 end
@@ -476,8 +494,23 @@ local function prepareSections(c,groups)
                 for _,id in ipairs(group.ids) do rest[#rest+1]=id end
             end
         end
-        tx.ready=ready;tx.ids=rest;tx.archive=#ready>0 and #rest==0;tx.preparing=nil
-    end)
+        tx.ready=ready;tx.ids=rest;tx.archive=#ready>0;tx.eof=#rest==0;tx.preparing=nil
+        H.nextTick=0
+    end,tx)
+end
+-- While the receiver verifies two flights, prepare at most one more group
+-- of rows in the existing sliced queue. Prepared bytes never count as a
+-- receipt. A retry remains eligible even if it arrives during compression.
+local function prefetch(c,tx)
+    if #tx.ready>0 or tx.build then return end
+    if tx.eof then return end
+    tx.build=true
+    schedule(c,function()
+        if c.tx~=tx then return end
+        fill(c,tx)
+        tx.build=nil;tx.eof=#tx.ready==0 and not (tx.retry and #tx.retry>0)
+        H.nextTick=0
+    end,tx)
 end
 local function pump(c,t)
     local tx=c.tx;if not tx or tx.preparing then return end
@@ -497,16 +530,10 @@ local function pump(c,t)
         if not A.Sync.jobs[tag] then send(c,'batchStatus',{token=b.token,ids=not A.Versions.Compact(c.peer) and b.ids or nil},'status:'..b.token,2) end;b.at=t
     end end
     while active<2 do
-        if tx.archive and #tx.ready==0 then tx.eof=not tx.retry or #tx.retry==0 end
-        if #tx.ready==0 and not tx.eof and not tx.build then
-            tx.build=true;schedule(c,function()
-                if c.tx~=tx then return end
-                fill(c,tx);tx.build=nil;tx.eof=(#tx.ready==0)
-            end)
-        end
         local b=table.remove(tx.ready,1);if not b then break end
         active=active+1;tx.flight[b.token]=b;transmit(b)
     end
+    prefetch(c,tx)
     if active==0 and tx.eof and not tx.build then c.tx=nil
         if tx.secEnd then
             c.lastSecEnd=tx.secEnd;send(c,'end85',tx.secEnd,'sectionEnd:'..tx.secEnd.key,2)
@@ -543,13 +570,19 @@ local function receivedBatch(c,o)
         local range=c.receiveRange and c.receiveRange[e.body.pk]
         if c.suffix and not (range and e.body.seq>=range[1] and e.body.seq<=range[2]) then fail(c,'rows');return end
         local d=c.delta8;local q=d and d.request
-        if c.initiator and c.secWait and not c.got[e.id] and A.HistorySections.Key(e)==c.secWait.key then c.want[e.id]=true end
+        if c.initiator and c.secWait and not c.got[e.id] then
+            local key=A.HistorySections.Key(e)
+            if not c.secWait.keys[key] then fail(c,'rows');return end
+            c.want[e.id]=true
+        end
         if c.initiator and q and (q.all or q.keys[e.id:sub(1,2)]) then c.want[e.id]=true end
         if c.initiator and not c.suffix and not c.want[e.id] and not c.got[e.id] then fail(c,'rows');return end
         seen[e.id]=true;ids[#ids+1]=e.id
         if c.initiator and c.suffix then c.want[e.id]=true end
     end
     if #A.Sync.verifyQueue+#ids>240 then return end
+    c.bulkAt=now()
+    if c.secWait then c.secWait.at=c.bulkAt;H.nextTick=0 end
     c.batchRx[o.token]=ids
     for _,e in ipairs(rows) do take(c,{e=e,batch=true},verified[e]) end
 end
@@ -566,7 +599,8 @@ local function receipts(c)
         local q=c.acks or {};c.acks=q;for _,token in ipairs(acked) do q[#q+1]=token end
         c.ackAt=c.ackAt or now()+.25
     end
-    if c.acks and (#c.acks>=2 or now()>=c.ackAt) then
+    -- Release a flight as soon as every original in it has been stored.
+    if c.acks and (c.secWait or #c.acks>=2 or now()>=c.ackAt) then
         send(c,'stored85',{tokens=c.acks,a=c.add,b=c.repair},'acks:'..c.acks[1],1);c.acks=nil;c.ackAt=nil
     end
 end
@@ -600,26 +634,61 @@ local function onFast(c,o,k)
             count=count+val[2]
         end
         if count~=o.n then return true end
-        resetPass(c);c.hasAnswer=true;c.remote={root=o.root,modern=true};c.section={index=o.index};c.progress=now()
+        resetPass(c);c.hasAnswer=true;c.remote={root=o.root,modern=true}
+        c.section={index=o.index,window=o.win85==SECTION_WINDOW and SECTION_WINDOW or 1};c.progress=now()
+        H.nextTick=0
         H.run.usefulAt=now();D.Step(H.run,c.peer,'comparing raid and non-raid sections');return true
     elseif k=='getSec85' and not c.initiator and A.Versions.Events85(c.peer) then
-        if not v or v.root~=o.root then c.noTail=true;summary(c);return true end
+        -- A retry must not replace the receiver's plan while a batch from
+        -- that very plan is still in flight, even if the source changed.
         if c.tx then return true end
-        local key=o.key;local sec=type(key)=='string' and A.HistorySections.groups and A.HistorySections.groups[key]
-        if not sec or sec.hash~=o.hash or type(o.have)~='table' or #o.have>100000 then return true end
+        local key=o.key
+        if type(key)~='string' or not hex(o.root,64) or not num(o.request,10000000) then return true end
+        local requests={o}
+        if o.more~=nil then
+            if type(o.more)~='table' or #o.more<1 or #o.more>=SECTION_WINDOW then return true end
+            for _,other in ipairs(o.more) do requests[#requests+1]=other end
+        end
         if c.lastSecEnd and c.lastSecEnd.root==o.root and c.lastSecEnd.key==key and c.lastSecEnd.request==o.request then
             send(c,'end85',c.lastSecEnd,'sectionEnd:'..key);return true end
-        local have,extra,miss={},{},{}
-        for _,id in ipairs(o.have)do if not hex(id,64) then return true end;have[id]=true;if not sec.ids[id] then extra[#extra+1]=id end end
-        for _,id in ipairs(sec.list)do if not have[id] then miss[#miss+1]=id end end
-        startTx(c,nil,byWriter(miss),#miss)
-        prepareSections(c,{{key=key,sec=sec,ids=c.tx.ids}})
-        c.tx.secEnd={key=key,request=o.request,root=o.root,extra=extra};return true
+        -- The global root can still be rebuilding after an unrelated write.
+        -- An audit or rebind replaces the view and invalidates previous offers.
+        local offer,p=c.offeredSections,P.p
+        local offered=offer and offer.view==p and offer.root==o.root and offer.index
+        if not p or p.g~=s.store or p.audit or p.invalidKey or next(p.bad) or next(p.unknown) then
+            c.noTail=true;summary(c);return true
+        end
+        -- Validate the complete window before queuing any of it. One
+        -- changed section invalidates the plan, never the final root check.
+        local groups,extra,keys,total,size={},{},{},0,0
+        for _,q in ipairs(requests) do
+            if type(q)~='table' or type(q.key)~='string' or keys[q.key] or not hex(q.hash,64)
+                or type(q.have)~='table' or #q.have>100000 then return true end
+            keys[q.key]=true
+            local sec=A.HistorySections.groups and A.HistorySections.groups[q.key]
+            local proof=offered and offered[q.key]
+            if not sec or sec.hash~=q.hash or ((#requests>1 or p.root~=o.root) and not (proof and proof[1]==q.hash)) then
+                c.noTail=true;summary(c);return true
+            end
+            size=size+math.max(#sec.list,#q.have)
+            if #requests>1 and size>SECTION_ROWS then return true end
+            local have,miss={},{}
+            for _,id in ipairs(q.have)do
+                if not hex(id,64) or have[id] then return true end
+                have[id]=true;if not sec.ids[id] then extra[#extra+1]=id end
+            end
+            for _,id in ipairs(sec.list)do if not have[id] then miss[#miss+1]=id end end
+            groups[#groups+1]={key=q.key,sec=sec,ids=byWriter(miss)}
+            total=total+#miss
+        end
+        startTx(c,nil,{},total)
+        prepareSections(c,groups)
+        c.tx.secEnd={key=key,request=o.request,root=o.root,extra=extra,count=#requests>1 and #requests or nil};return true
     elseif k=='end85' and c.initiator and c.secWait then
         local q=c.secWait
-        if o.root==q.root and o.key==q.key and o.request==q.request and type(o.extra)=='table' then
-            for _,id in ipairs(o.extra)do if q.haveSet[id] and not c.pullOnly then c.give[id]=true end end
-            c.secWait=nil;c.progress=now();H.run.usefulAt=now()
+        if o.root==q.root and o.key==q.key and o.request==q.request and (o.count or 1)==(q.count or 1) and type(o.extra)=='table' then
+            for _,id in ipairs(o.extra)do if q.haveSet[id] and s.store.entries[id] and not c.pullOnly then c.give[id]=true end end
+            c.secWait=nil;c.progress=now();H.run.usefulAt=now();c.bulkAt=now();H.nextTick=0
         end
         return true
     end
@@ -691,7 +760,8 @@ local function onFast(c,o,k)
         if b then
             if c.stats and b.flushed then c.stats.ackMs=(c.stats.ackMs or 0)+math.floor((now()-b.flushed)*1000+.5) end
             if c.trace then c.trace.lastAck=b.token end
-            confirmed(c,b.ids);tx.flight[o.token]=nil;c.at=now();c.progress=now()
+            confirmed(c,b.ids);tx.flight[o.token]=nil;c.at=now();c.progress=now();c.bulkAt=now()
+            H.nextTick=0
             for _,id in ipairs(b.ids) do if c.give then c.give[id]=nil end end
             if c.initiator then
                 local r=H.run;r.usefulAt=now();D.Reply(r,c.peer,'batch acknowledged')
@@ -1152,13 +1222,23 @@ local function tickPeer(r,c,t)
             table.sort(d.keys)
         end
         if not c.secWait and d.keys[d.pos] then
-            local k=d.keys[d.pos];d.pos=d.pos+1;c.secSerial=(c.secSerial or 0)+1
-            local sec=U.groups[k];local have=sec and sec.list or {};local lookup={};for _,id in ipairs(have)do lookup[id]=true end
-            c.secWait={key=k,root=c.remote.root,hash=d.index[k][1],have=have,haveSet=lookup,request=c.secSerial}
+            c.secSerial=(c.secSerial or 0)+1
+            local q={root=c.remote.root,haveSet={},keys={},request=c.secSerial,count=0}
+            local size=0
+            while d.keys[d.pos] and q.count<d.window do
+                local k=d.keys[d.pos];local sec=U.groups[k];local have=sec and sec.list or {}
+                size=size+math.max(#have,d.index[k][2])
+                if q.count>0 and size>SECTION_ROWS then break end
+                for _,id in ipairs(have) do q.haveSet[id]=true end
+                if q.count==0 then q.key=k;q.hash=d.index[k][1];q.have=have
+                else q.more=q.more or {};q.more[#q.more+1]={key=k,hash=d.index[k][1],have=have} end
+                q.keys[k]=true;q.count=q.count+1;d.pos=d.pos+1
+            end
+            c.secWait=q
         end
         local q=c.secWait
         if q then
-            if not q.at or t-q.at>=15 then q.at=t;send(c,'getSec85',{key=q.key,root=q.root,hash=q.hash,have=q.have,request=q.request},'section:'..q.key) end
+            if not q.at or t-q.at>=15 then q.at=t;send(c,'getSec85',{key=q.key,root=q.root,hash=q.hash,have=q.have,request=q.request,more=q.more},'section:'..q.key) end
             return
         end
         c.planned=true

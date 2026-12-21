@@ -28,18 +28,22 @@ function S.Resolve(d,name)
     name=O.Trim(C.Text(name) or '');if name=='' then return nil,'Empty name.' end
     for key,p in pairs(d.players) do if not (d.retired and d.retired[key]) and (same(key,name) or same(p.name or key,name)) then return p.name or key end end
     local wanted=rosterKey(name)
+    -- A roster refresh can relink or clear an alt without changing the saved
+    -- character used in past awards. Resolve the current link first.
+    local guild=A.GuildMembers()
+    for _,row in ipairs(M.GuildRows(d,guild)) do
+        if not row.pending and same(row.main,name) then return row.main end
+        for _,c in ipairs(row.characters) do
+            if same(c.character,name) or (wanted and rosterKey(c.character)==wanted) then
+                if row.pending then return nil,'No confirmed Main for '..name end
+                return row.main
+            end
+        end
+    end
     for character,main in pairs(d.characters) do
         if same(character,name) or (wanted and rosterKey(character)==wanted) then
             if d.retired and d.retired[main] then return nil,'Profile archived.' end
             local p=d.players[main];return p and (p.name or main) or main
-        end
-    end
-    for _,row in ipairs(M.GuildRows(d,A.GuildMembers())) do
-        if not row.pending then
-            if same(row.main,name) then return row.main end
-            for _,c in ipairs(row.characters) do
-                if same(c.character,name) or (wanted and rosterKey(c.character)==wanted) then return row.main end
-            end
         end
     end
     return nil,'Unknown Main or character: '..name

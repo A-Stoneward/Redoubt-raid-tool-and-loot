@@ -133,7 +133,11 @@ end
 function U.Select(key,sec,missing,step)
     local id=tonumber(key:match('^r(%d+)$'))
     local r=id and A.Sync.d.raids[id]
-    if not (r and r.finish and sec and sec.hash and sec.list and #sec.list<=3000) or #missing==0 then return end
+    -- For holes in a raid, stream only the missing IDs through fill().
+    -- Building both variants before sending a single batch can cost a
+    -- background client tens of seconds. Keep archives for complete raids.
+    if not (r and r.finish and sec and sec.hash and sec.list and #sec.list<=3000)
+        or #missing==0 or #missing~=#sec.list then return end
     local rev,store=sec.epoch,U.g
     local function current() return store==U.g and store==A.Sync.store and U.groups[key]==sec and sec.epoch==rev end
     local all=sec.archive
@@ -143,8 +147,6 @@ function U.Select(key,sec,missing,step)
         U.cache[key].archive=nil;U.cache[key].bytes=nil
     end
     if not current() then return end
-    -- Do not compress an entire large raid to answer a small request.
-    if not all and #missing*4<#sec.list then return end
     if not all then
         local ids={};for i,v in ipairs(sec.list)do ids[i]=v end
         table.sort(ids,function(a,b)return A.Journal.Compare(store.entries[a],store.entries[b]) end)
@@ -158,7 +160,5 @@ function U.Select(key,sec,missing,step)
             U.cache[key].archive=all;U.cache[key].bytes=ac
         end
     end
-    if #missing==#sec.list then return all end
-    local partial=blocks(missing,step,store)
-    if current() then return cost(partial)<cost(all) and partial or all end
+    return all
 end

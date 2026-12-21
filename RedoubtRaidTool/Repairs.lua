@@ -92,17 +92,20 @@ function P.test(e,r)
     return search(1) or 'UNRESOLVED'
 end
 
--- SavedVariables may shorten a floating-point literal. Keep a sparse tree
--- of exact decimal strings, local to this installation and never transmitted.
--- Sensitive numeric keys are rare: retain the canonical body in that case.
-local function sensitive(n)return n%1~=0 or math.abs(n)>=1000000000000 end
-local function precision(t)
+-- Most writer/loot IDs exceed 10^12 but still survive the client's 14
+-- significant digits exactly. Only a key that could actually change needs
+-- the serialized fallback (two distinct keys could collapse into one).
+local function losesDigits(n)
+    return (n%1~=0 or math.abs(n)>=1e14) and tonumber(('%.14g'):format(n))~=n
+end
+local function precision(t,step)
     local p
+    if step then step() end
     for k,v in pairs(t) do
-        if type(k)=='number' and sensitive(k) then return nil,true end
+        if type(k)=='number' and losesDigits(k) then return nil,true end
         local x,raw
-        if type(v)=='number' and sensitive(v) then x=('%.17g'):format(v)
-        elseif type(v)=='table' then x,raw=precision(v);if raw then return nil,true end end
+        if type(v)=='number' and (v%1~=0 or losesDigits(v)) then x=('%.17g'):format(v)
+        elseif type(v)=='table' then x,raw=precision(v,step);if raw then return nil,true end end
         if x then p=p or {};p[k]=x end
     end
     return p
@@ -125,8 +128,13 @@ end
 function P.Remember(g,e)
     local patch,raw=precision(e.body)
     if raw then patch=B.Encode(e.body) end
-    if patch then g.exactNumbers=g.exactNumbers or {};g.exactNumbers[e.id]=patch
-    elseif g.exactNumbers then g.exactNumbers[e.id]=nil end
+    if patch then
+        g.exactNumbers=g.exactNumbers or {};g.exactNumbers[e.id]=patch
+        g.numberTags=g.numberTags or {};g.numberTags[e.id]=A.Startup.PrecisionTag(patch)
+    else
+        if g.exactNumbers then g.exactNumbers[e.id]=nil end
+        if g.numberTags then g.numberTags[e.id]=nil end
+    end
 end
 local function slice()
     if X.deadline and A.HistorySync.CPU()>=X.deadline then coroutine.yield() end
@@ -136,8 +144,8 @@ end
 local function recover(fn)
     local co=coroutine.create(fn)
     repeat
-        local ok,value=coroutine.resume(co)
-        if not ok or coroutine.status(co)=='dead' then return ok,value end
+        local ok,value,extra=coroutine.resume(co)
+        if not ok or coroutine.status(co)=='dead' then return ok,value,extra end
         coroutine.yield()
     until false
 end
@@ -145,30 +153,13 @@ local function repair(r,id,e)
     assert(type(e)=='table' and e.id==id and X.ValidHex(id,64) and type(e.body)=='table')
     local b=e.body
     local patch=r.g.exactNumbers and r.g.exactNumbers[id]
-    if patch and r.receipts and not r.retrying then
-        local ok,corrected=recover(function()
-            local tag
-            if r.receiptFormat==1 then
-                tag=type(patch)=='string' and B.Checksum(patch,slice) or B.Encode(patch,slice):match('CHECKSUM (%d+)')
-            else tag=A.Startup.PrecisionTag(patch,slice) end
-            assert(r.receipts[id]==tag and r.g.historyFingerprint.verified[id])
-            if type(patch)=='string' then return B.DecodeSliced(patch,slice) end
-            return restore(b,patch,true)
-        end)
-        if ok then
-            if corrected~=b then e.body=corrected;r.restored=r.restored+1 end
-            r.cached=r.cached+1;return
-        end
-        r.g.startup=nil;r.receipts=nil;r.retrying=true
-    end
     if patch then
         local ok,c=recover(function()
             if type(patch)=='string' then return B.DecodeSliced(patch,slice) end
             return restore(b,patch)
         end)
-        if ok and c==b and not r.legacy and not r.retrying then return end
         if ok and c~=b and X.Hash(B.Encode(c))==id then
-            e.body=c;r.restored=r.restored+1;return
+            e.body=c;r.restored=r.restored+1;P.Remember(r.g,e);return
         end
     end
     if X.Hash(B.Encode(b))~=id then
@@ -178,53 +169,115 @@ local function repair(r,id,e)
     end
     P.Remember(r.g,e)
 end
--- First upgrade: audit in slices, including entries without bidders. On later
--- logins visit only precision-protected or previously rejected entries.
-function P.Ready(d)
-    local g=d.guildSync;if not g then return true end
-    local r=P.run
-    if r and r.g==g and r.done then return true end
-    if not r or r.g~=g then
-        r={profile=d,g=g,legacy=g.precisionFormat~=1,bad={},fixed=0,restored=0,ids={},i=1}
-        for id in pairs(g.damaged or {})do r.bad[id]=true end
-        if r.legacy then for id in pairs(g.entries)do r.ids[#r.ids+1]=id end
-        else
-            for id in pairs(g.exactNumbers or {})do if g.entries[id] then r.ids[#r.ids+1]=id end end
-            for id in pairs(r.bad)do if not(g.exactNumbers and g.exactNumbers[id]) then r.ids[#r.ids+1]=id end end
+-- Numeric corrections are separate from the history. Check their local
+-- storage tag before changing a rounded value, including after an interrupted
+-- logout. No journal contents are encoded or hashed on the normal path.
+local function numberTag(patch,oldFormat,step)
+    if oldFormat then
+        if type(patch)=='string' then return B.Checksum(patch,step) end
+        return B.Encode(patch,step):match('CHECKSUM (%d+)')
+    end
+    return A.Startup.PrecisionTag(patch,step)
+end
+-- 1.0.13 stored many whole records for otherwise stable numeric table keys.
+-- Import those once, retaining only the sparse corrections on future logins.
+local function unpackNumbers(e,patch,tag,oldFormat,step)
+    assert(type(e)=='table' and type(e.body)=='table')
+    if type(patch)=='table' then
+        local body=restore(e.body,patch,true)
+        if body~=e.body and tag then assert(tag==numberTag(patch,oldFormat,step)) end
+        return body,patch
+    end
+    assert(type(patch)=='string')
+    if tag then assert(tag==numberTag(patch,oldFormat,step)) end
+    local exact=B.DecodeSliced(patch,step)
+    local compact,raw=precision(exact,step)
+    if raw then
+        -- A rounded key cannot be looked up reliably in the loaded table.
+        assert(tag and exact.g==e.body.g and exact.season==e.body.season and exact.pk==e.body.pk
+            and exact.seq==e.body.seq and exact.by==e.body.by)
+        return exact,patch
+    end
+    local body=compact and restore(e.body,compact,true) or e.body
+    assert(A.Journal.Equal(body,exact))
+    return body,compact
+end
+function P.Load(d,step)
+    local g=d.guildSync
+    local r={profile=d,g=g,legacy=g.precisionFormat~=1,bad={},fixed=0,restored=0,ids={},i=1,cached=0,converted=0}
+    P.run=r
+    for id in pairs(g.damaged or {}) do r.bad[id]=true end
+    local mark=g.startup
+    local oldFormat=type(mark)=='table' and mark.format==1
+    local tags=type(mark)=='table' and type(mark.precision)=='table' and mark.precision
+        or type(g.numberTags)=='table' and g.numberTags or {}
+    g.numberTags=oldFormat and {} or tags
+    local patches=g.exactNumbers or {}
+    if r.legacy then
+        -- One-time migration of journals predating exact numeric storage.
+        for id in pairs(g.entries) do step();r.ids[#r.ids+1]=id end
+    else
+        local function suspect(id)
+            g.startup=nil
+            r.ids[#r.ids+1]=id
         end
-        local mark,fp=g.startup,g.historyFingerprint
-        r.cached=0
-        if not r.legacy and not (g.damaged or g.needsProjection or g.inbox or g.openReceipts or d.pendingSetup)
-            and type(mark)=='table' and (mark.format==A.Startup.format or mark.format==1) and mark.profile==A.db.profile and mark.profileRules==1
-            and type(mark.precision)=='table' and type(fp)=='table' and fp.root and fp.root==mark.root and fp.n==mark.n then
-            r.receipts=mark.precision;r.receiptFormat=mark.format
-            for id in pairs(r.receipts) do
-                if not (g.entries[id] and g.exactNumbers and g.exactNumbers[id]) then
-                    r.receipts=nil;g.startup=nil;r.legacy=true;r.ids={}
-                    for key in pairs(g.entries) do r.ids[#r.ids+1]=key end
-                    break
+        for id in pairs(tags) do
+            step()
+            if not g.entries[id] then g.startup=nil;tags[id]=nil
+            elseif patches[id]==nil and not r.bad[id] then suspect(id) end
+        end
+        for id,patch in pairs(patches) do
+            step()
+            local e=g.entries[id]
+            if e and not r.bad[id] then
+                local ok,body,compact
+                if type(patch)=='table' and not oldFormat then
+                    ok,body,compact=pcall(unpackNumbers,e,patch,tags[id],false)
+                else
+                    -- May yield inside the old, full-record decoder.
+                    ok,body,compact=recover(function()return unpackNumbers(e,patch,tags[id],oldFormat,step) end)
+                end
+                if not ok then
+                    -- Check only the inconsistent row, never the entire profile.
+                    suspect(id)
+                else
+                    if body~=e.body then e.body=body;r.restored=r.restored+1 end
+                    if compact~=patch or not tags[id] or oldFormat then
+                        if compact~=patch then patches[id]=compact;r.converted=r.converted+1 end
+                        g.numberTags[id]=compact and A.Startup.PrecisionTag(compact) or nil
+                    end
+                    r.cached=r.cached+1
                 end
             end
         end
-        P.run=r
     end
+    if #r.ids==0 then
+        g.precisionFormat=1;r.done=true;r.ids=nil
+    end
+    return r
+end
+-- Only legacy migration and concrete storage errors reach the repair worker.
+function P.Ready(d)
+    local r=P.run
+    if r.done then return true end
+    local g=d.guildSync
     local deadline=A.Sync.frameStop or A.HistorySync.CPU()+1.5
     local steps=0
     repeat
         steps=steps+1
         local id=r.ids[r.i]
         if not id then
-            r.done=true;r.receipts=nil;g.precisionFormat=1;g.damaged=next(r.bad) and r.bad or nil;r.index=nil;r.ids=nil
+            r.done=true;g.precisionFormat=1;g.damaged=next(r.bad) and r.bad or nil;r.index=nil;r.ids=nil
             if r.fixed>0 then A.Print(('Guild history: restored %d original records. No points reapplied.'):format(r.fixed)) end
             if g.damaged then A.Print('Guild history: unreadable records retained. Looking for verified originals during sync.') end
             return true
         end
         if not r.co then
-            r.co=coroutine.create(function()r.retrying=r.bad[id];r.bad[id]=nil;repair(r,id,g.entries[id])end)
+            r.co=coroutine.create(function()r.bad[id]=nil;repair(r,id,g.entries[id])end)
         end
         X.deadline=deadline;X.steps=0;local ok=coroutine.resume(r.co);X.deadline=nil
         if not ok then r.bad[id]=true end
         if not ok or coroutine.status(r.co)=='dead' then r.co=nil;r.i=r.i+1 else return false end
-    until (not r.receipts and steps>=8) or A.HistorySync.CPU()>=deadline
+    until steps>=8 or A.HistorySync.CPU()>=deadline
     return false
 end

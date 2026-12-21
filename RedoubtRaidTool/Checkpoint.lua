@@ -98,7 +98,7 @@ function K.Tick(t)
         if ch~=c.channel then c.summary='Group changed; run /rr checkpoint again.'
         elseif not c.started then
             local sending=false
-            for _,j in pairs(A.Sync.jobs) do if j.entryID and not j.target then sending=true;break end end
+            for _,j in pairs(A.Sync.jobs) do if j.entryID and not j.target and not j.background then sending=true;break end end
             if not sending or t-c.at>=20 then
                 c.started=t;c.root=fingerprint();c.heads=heads();c.members=roster();c.answers={};c.legacy={}
                 for k in pairs(c.members) do local p=A.Versions.Peer(k)

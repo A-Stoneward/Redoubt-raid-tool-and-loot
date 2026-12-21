@@ -126,6 +126,9 @@ function P.Save(sync)
     end
     g.startup={precision=receipts,format=P.format,profileRules=1,profile=A.db.profile,root=v.root,n=v.n,
         head=A.Model.Copy(sync.head),checksum=check,patch=patch}
+    -- On a clean exit keep just one copy in the existing snapshot format.
+    -- Without a snapshot the per-write numeric tags survive independently.
+    g.numberTags=nil
 end
 function P.Restore(d,repairs,step)
     P.running=nil

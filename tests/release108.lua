@@ -74,11 +74,14 @@ return function(a,make,names,main,ranks,clock,advance)
  print('PASS: stale subset, duplicate reply during active transfer, last peer adds 3, then all four agree',r.rx,r.tx)
  net={};wire={}
  c=spawn(22,one);local member=spawn(3,one);settle()
- c.HistorySync.Start('login')
- for i=1,180 do step() end
- assert(c.HistorySync.run and not c.HistorySync.run.chosen)
+ c.HistorySync.Start('login');local memberRun=c.HistorySync.run
+ -- A member's FV! alone cannot complete login. Adaptive selection must
+ -- still make a separate scoped fingerprint request to this peer.
+ for i=1,15 do step() end
+ assert(c.HistorySync.run==memberRun and memberRun.peers[key(3)]==false and not memberRun.chosen)
  for i=1,100 do step() end
  assert(not c.HistorySync.run and c.HistorySync.last=='login sync over, no updates')
+ assert(not memberRun.discoveryMatch and memberRun.selected[key(3)].firstSend and memberRun.finalResult=='matched')
  for _,rank in ipairs({'Officer','Officer Alt','Guild Master'}) do
   ranks[21]=rank;c.Sync.frame:OnEvent('GUILD_ROSTER_UPDATE')
   local officer=spawn(21,one);settle()
@@ -92,7 +95,7 @@ return function(a,make,names,main,ranks,clock,advance)
   assert(not c.HistorySync.run and #c.msgs==n+1 and c.msgs[n+1]=='login sync over, no updates')
  end
  ranks[21]='Officer'
- print('PASS: member waits, three privileged ranks fast-finish once, wrong or absent root cannot finish')
+ print('PASS: member confirms separately, three privileged ranks fast-finish once, wrong or absent root cannot finish')
  -- Drop a reply from an already known compatible player. Require a fresh
  -- root, not another version whisper, and actually consume the missing rows.
  net={};wire={}
