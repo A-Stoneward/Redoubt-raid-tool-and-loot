@@ -89,14 +89,16 @@ local function iconFor(c)
     local kind,id
     if c.link then kind,id=c.link:match('^(%a+):(%d+)$');id=tonumber(id) end
     local spell=c.spell or (kind=='spell' and id)
-    if spell then
-        local fn=C_Spell and C_Spell.GetSpellTexture or GetSpellTexture
-        if fn then
-            local ok,texture=pcall(fn,spell)
-            if ok and not (issecretvalue and issecretvalue(texture)) and texture then return texture end
+    if not c.preferItem then
+        if spell then
+            local fn=C_Spell and C_Spell.GetSpellTexture or GetSpellTexture
+            if fn then
+                local ok,texture=pcall(fn,spell)
+                if ok and not (issecretvalue and issecretvalue(texture)) and texture then return texture end
+            end
         end
+        if c.icon then return c.icon end
     end
-    if c.icon then return c.icon end
     if kind=='item' then
         local fn=C_Item and C_Item.GetItemIconByID or GetItemIcon
         if fn then
@@ -106,7 +108,11 @@ local function iconFor(c)
         local get=C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
         if get then
             local ok,_,_,_,_,texture=pcall(get,id)
-            if ok and not (issecretvalue and issecretvalue(texture)) then return texture end
+            if ok and not (issecretvalue and issecretvalue(texture)) and texture then return texture end
+        end
+        if c.preferItem then
+            local _,_,_,texture=C.ItemDetails(c.link)
+            return texture
         end
     end
 end

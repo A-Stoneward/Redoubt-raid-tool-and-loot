@@ -20,8 +20,7 @@ local E={
  whale=entry(nil,1250981,'Elixir of the Whale',250348), jujuMight=entry(nil,16329,'Juju Might',12460),
  winterfall=entry(nil,17038,'Winterfall Firewater',12820), distilled=entry(nil,17038,'Distilled Firewater',246948),
  fortitude=entry(nil,1250931,'Elixir of Greater Fortitude',250335), phalanx=entry(nil,1250920,'Elixir of the Phalanx',250329),
- defense=entry(nil,11348,'Elixir of Greater Defense',13445), trolls=entry(nil,24361,"Major Troll's Blood Elixir",20004),
- trolls12=entry(nil,3223,"Troll's Blood Elixir",3826),
+ defense=entry(nil,11348,'Elixir of Greater Defense',13445), trolls=entry(nil,3223,"Troll's Blood Elixir",3826),
  arcane=entry(nil,17539,'Greater Arcane Elixir',13454), fire=entry(nil,7844,'Elixir of Fire Power',6373),
  frost=entry(nil,21920,'Elixir of Frost Power',17708), nature=entry(nil,1250972,'Elixir of Nature Power',250343),
  shadow=entry(nil,11474,'Elixir of Shadow Power',9264), holy=entry(nil,1310077,'Elixir of Holy Power',21546),
@@ -64,7 +63,7 @@ end
 local elixirs={
  STR={'Strength','strength jujuPower grizzly'}, AGI={'Agility','agility cunning mongoose'}, Crit={'Crit','mongoose grizzly owl sages whale'},
  AP={'Attack Power','jujuMight winterfall distilled'}, RAP={'Ranged Attack Power','jujuMight'}, HP={'Maximum Health','fortitude phalanx'},
- Armor={'Armor','defense phalanx'}, HP5={'Health per 5 sec','trolls trolls12'}, SP={'Spell Power','arcane'}, Heal={'Healing Power','cleric'},
+ Armor={'Armor','defense phalanx'}, HP5={'Health per 5 sec','trolls'}, SP={'Spell Power','arcane'}, Heal={'Healing Power','cleric'},
  Fire={'Fire Power','fire'}, Frost={'Frost Power','frost'}, Nature={'Nature Power','nature'}, Shadow={'Shadow Power','shadow'},
  Holy={'Holy Power','holy'}, MP5={'Mana per 5 sec','mageblood'},
 }
@@ -76,7 +75,7 @@ local profiles={
  Tank={'titans precision','STR AGI Crit AP HP Armor HP5',tankFood,'sharp weight elemental'},
  TankPal={'titans supreme precision','STR AGI Crit AP HP Armor HP5 SP Holy',tankFood..' salmon lobster','sharp weight elemental wizard'},
  Physical={'titans '..allNatural,'STR AGI Crit AP HP',physFood,'sharp weight elemental'},
- Hunter={'titans '..allNatural,'AGI Crit RAP HP MP5','flank swift mightfish poached squid bass',''},
+ Hunter={'titans wisdom '..allNatural,'AGI Crit RAP HP MP5','flank swift mightfish poached squid bass',''},
  Spell={'supreme','Crit HP SP MP5','squid bass salmon lobster','wizard'},
  Mixed={'supreme '..allNatural,'STR AGI Crit AP HP SP MP5',physFood..' salmon lobster','sharp weight elemental wizard'},
  Healer={'wisdom','Crit HP Heal MP5','squid bass tea','wizard mana'},
@@ -149,6 +148,36 @@ end
 -- Even with unreadable talents, the familiar and two universal imbues are unambiguous.
 local mageShared={clause('catFamiliar','Familiar'),clause('magePrecision mageAccuracy','StaffImbue',nil,'staff')}
 for k in pairs(nat) do E[k].localFlask=true end
+-- Local presentation only. Different items can share an aura (e.g. the
+-- two Firewaters), so remember the item/spell link, never the buff ID.
+local playerGUID
+local function favourites(create)
+ local ui=A.db and A.db.ui
+ if not ui or not (create or ui.consumableFavourites) then return end
+ playerGUID=playerGUID or A.Compat.UnitGUID('player')
+ if not playerGUID then return end
+ if create then
+  ui.consumableFavourites=ui.consumableFavourites or {}
+  ui.consumableFavourites[playerGUID]=ui.consumableFavourites[playerGUID] or {}
+ end
+ return ui.consumableFavourites[playerGUID]
+end
+local function requirement(key,detail)
+ return key..':'..(detail or '')
+end
+function D.ToggleFavourite(row,item)
+ for _,option in ipairs(row.items) do
+  if option.item==item then
+   local saved=favourites(true)
+   if not saved then return end
+   if saved[row.key]==item.link then saved[row.key]=nil else saved[row.key]=item.link end
+   return true
+  end
+ end
+end
+local function allowed(v,zone)
+ return not v.localFlask or zones[zone]
+end
 local function checkRule(rule,seen,complete,zone,hands)
  if rule.hand then
   if rule.hand=='staff' then
@@ -175,7 +204,7 @@ local function checkRule(rule,seen,complete,zone,hands)
  local uncertain=false
  for _,v in ipairs(rule.options) do
   if seen[v.id] then
-   if not v.localFlask or zones[zone] then return 'Y' end
+   if allowed(v,zone) then return 'Y' end
    if not zone or zone=='' then uncertain=true end
   end
  end
@@ -183,6 +212,7 @@ local function checkRule(rule,seen,complete,zone,hands)
 end
 function D.Check(class,role,spec,seen,complete,zone,hands,alerts)
  local rules=resolve(class,role,spec)
+ local prefs=alerts and favourites()
  local result={missing={}}
  for _,key in ipairs(D.keys) do
   local state='U'
@@ -200,12 +230,18 @@ function D.Check(class,role,spec,seen,complete,zone,hands,alerts)
      state='N';if rule.detail then result.missing[rule.detail]=true end
      if key=='weapon' then result.weaponHands={MH=mh,OH=oh,mask=rule.weaponMask} end
      if alerts then
-      -- Alternatives satisfy one requirement: offer a single valid representative.
+      local k=requirement(key,rule.detail)
+      local wanted=prefs and prefs[k]
+      local choice
       for _,v in ipairs(rule.options) do
-       if not v.localFlask or zones[zone] then
-        alerts[#alerts+1]={key=key..':'..(rule.detail or ''),spell=not rule.hand and v.id or nil,link=v.link}
-        break
+       if allowed(v,zone) then
+        choice=choice or v
+        if not wanted or v.link==wanted then choice=v;break end
        end
+      end
+      if choice then
+       alerts[#alerts+1]={key=k,spell=not rule.hand and choice.id or nil,link=choice.link,
+                          preferItem=choice.link==wanted and choice.itemID~=nil}
       end
      end
     elseif status=='U' and state~='N' then state='U' end
@@ -241,11 +277,11 @@ function D.BagReadiness(sp,zone,staff,countItem)
   local any=false;local pooled={}
   for _,rule in ipairs(sp.rules[key]) do
    if rule.hand~='staff' or staff~=false then
-    local req={items={},name=rule.title or alternativeTitles[rule.detail] or rule.options[1].effect,have=0}
+    local req={items={},detail=rule.detail,name=rule.title or alternativeTitles[rule.detail] or rule.options[1].effect,have=0}
     local seen,byEffect,parts={},{},{}
     for _,v in ipairs(rule.options) do
      local id=v.itemID
-     if id and not seen[id] and (not v.localFlask or zones[zone]) then
+     if id and not seen[id] and allowed(v,zone) then
       any=true;seen[id]=true
       local n=count(id)
       local option={item=v,count=n}
@@ -285,8 +321,10 @@ function D.Supplies(sp,zone,staff,count)
  local _,sections=D.BagReadiness(sp,zone,staff,count)
  local plan={rows={},needs={},shopping={},ready=0,partial=0,missing=0,unknown=0}
  local byID,choices={},{}
+ local prefs=favourites()
  local function add(i,row)
   row.category=headings[i][1];row.index=#plan.rows+1
+  row.key=requirement(D.keys[i],row.detail)
   plan.rows[row.index]=row
   if row.status~='na' then plan[row.status]=plan[row.status]+1 end
   if row.status=='partial' or row.status=='missing' then
@@ -294,6 +332,7 @@ function D.Supplies(sp,zone,staff,count)
    plan.needs[#plan.needs+1]=row
   end
   for _,o in ipairs(row.items) do
+   if prefs and prefs[row.key]==o.item.link then row.favourite=o.item end
    local id=o.item.itemID
    if id then
     local x=byID[id]
@@ -307,7 +346,7 @@ function D.Supplies(sp,zone,staff,count)
    for _,r in ipairs(s.details) do add(i,r) end
    for _,rule in ipairs(sp.rules[D.keys[i]]) do
     if rule.detail=='Imbue' then
-     local r={name='Weapon imbue',items={},status='na'}
+     local r={name='Weapon imbue',detail=rule.detail,items={},status='na'}
      for _,v in ipairs(rule.options) do r.items[#r.items+1]={item=v} end
      add(i,r)
     end
@@ -320,13 +359,17 @@ function D.Supplies(sp,zone,staff,count)
  -- Re-evaluate coverage after each purchase. Buy enough to finish the
  -- smallest outstanding deficit first, then combine repeated suggestions.
  while true do
-  local best,n,qty=nil,0
+  local best,n,qty,preferred=nil,0,nil,0
   for _,x in ipairs(choices) do
-   local score,min=0,math.huge
+   local score,min,votes=0,math.huge,0
    for _,r in ipairs(x.rows) do if r.left and r.left>0 then
     score=score+1;min=math.min(min,r.left)
+    if r.favourite==x.item then votes=votes+1 end
    end end
-   if score>n or score==n and x.buy and not (best and best.buy) then best,n,qty=x,score,min end
+   -- Favourites break ties only; a single purchase can still cover two effects.
+   if score>n or score==n and (votes>preferred or votes==preferred and x.buy and not (best and best.buy)) then
+    best,n,qty,preferred=x,score,min,votes
+   end
   end
   if n==0 then break end
   if not best.buy then

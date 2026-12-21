@@ -2,7 +2,7 @@
 return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
  local d,L,E,D=a.Data(),a.Loot,a.env,a.Consumables
  local bags={[13510]=1,[12451]=10,[9187]=4,[250328]=2,[13452]=1,[250337]=6,[12460]=10,
-     [250335]=10,[13445]=10,[20004]=10,[250068]=14,[12404]=10,[21151]=10,[247755]=10}
+     [250335]=10,[13445]=10,[3826]=10,[250068]=14,[12404]=10,[21151]=10,[247755]=10}
  local function count(id)return bags[id] or 0 end
  local sp=D.classes[9][4]
  local p=D.Supplies(sp,'Molten Core',false,count)

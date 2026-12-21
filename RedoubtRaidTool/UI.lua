@@ -1606,13 +1606,14 @@ function U.BuildConsumables(parent)
     local ci,si=1,2
     local function picker(caption,x,max,onPick)
         label(top,caption,x,11,216,14,C.muted)
-        local menu=CreateFrame('Frame',nil,footer);menu:SetSize(216,max*31+8)
-        menu:SetPoint('TOPLEFT',x,-82);menu:SetFrameLevel(p:GetFrameLevel()+35)
+        local menu=CreateFrame('Frame',nil,top);menu:SetSize(216,max*31+8)
+        menu:SetFrameLevel(p:GetFrameLevel()+35)
         menu:EnableMouse(true);fill(menu,C.bg);S.CreateContentPanel(menu)
         local btn=button(top,'',x,39,216,40,function()
             local was=menu:IsShown();for _,m in ipairs(p.menus) do m:Hide() end
             if not was then menu:Show() end
         end,false,15)
+        menu:SetPoint('TOPLEFT',btn,'BOTTOMLEFT',0,-3)
         local options={}
         for i=1,max do local n=i;options[i]=button(menu,'',4,4+(i-1)*31,208,30,function()menu:Hide();onPick(n)end,false,14) end
         menu:Hide();table.insert(p.menus,menu);return btn,options,menu
@@ -1787,12 +1788,17 @@ function U.BuildConsumables(parent)
     local progress=strip(right,19,91,453,10)
     local callout=text(right,'',20,124,450,19,C.gold)
     local detail=text(right,'',20,156,450,15,C.muted)
-    text(right,'Accepted items',20,203,307,16,C.gold,nil,'section')
+    text(right,'Accepted items',20,203,160,16,C.gold,nil,'section')
+    text(right,'Click to toggle favourite',182,204,191,13,C.muted)
     text(right,'In bags',377,203,90,15,C.muted,'RIGHT')
     for i=1,5 do
         local b=row(right,14,237+(i-1)*49,459,49);options[i]=b
         b.icon=itemCell(b,6,6,36);b.title=text(b,'',54,11,330,16)
         b.note=text(b,'',54,23,330,13,C.gold);b.count=text(b,'',385,11,62,17,C.text,'RIGHT')
+        b:SetScript('OnClick',function()
+            local r=p.plan.rows[p.selected]
+            if r and D.ToggleFavourite(r,b.item) then refresh() end
+        end)
     end
     local tip=box(right,18,493,455,96,{.14,.12,.08,1});S.CreateInset(tip)
     local tipTitle=text(tip,'',14,8,427,16,C.gold,nil,'section')
@@ -1820,7 +1826,7 @@ function U.BuildConsumables(parent)
         end
         local color=colors[r.status]
         category:SetText(r.category);selected:SetText(effect(r))
-        setIcon(r.items[1].item);amount:SetText((quantity(r)));amount:SetTextColor(unpack(color))
+        setIcon(r.favourite or r.items[1].item);amount:SetText((quantity(r)));amount:SetTextColor(unpack(color))
         progress(r.status~='unknown' and r.have or 0,r.target or 0,color)
         callout:SetText(r.need and 'Add '..r.need..' more' or supplyStyles[r.status][1]);callout:SetTextColor(unpack(color))
         detail:SetText(r.status=='na' and 'Use one imbue per equipped weapon.' or r.status=='unknown' and 'Bag count or equipment not yet available.' or
@@ -1831,10 +1837,14 @@ function U.BuildConsumables(parent)
             if o then
                 local links={}
                 for _,other in ipairs(o.covers or {}) do if other~=r then links[#links+1]=effect(other) end end
-                b.icon(o.item);b.title:SetText(o.item.name);b.title:ClearAllPoints();b.title:SetPoint('TOPLEFT',54,#links>0 and -1 or -11)
-                b.note:SetText(#links>0 and 'Also counts toward '..table.concat(links,', ') or '')
+                local fav=r.favourite==o.item
+                local note=#links>0 and 'Also counts toward '..table.concat(links,', ') or ''
+                if fav then note=note=='' and 'Favourite' or 'Favourite  /  '..note end
+                b.icon(o.item);b.title:SetText(o.item.name);b.title:ClearAllPoints();b.title:SetPoint('TOPLEFT',54,note~='' and -1 or -11)
+                b.note:SetText(note)
                 b.count:SetText(o.item.itemID and (o.count or '?') or '-')
-                b.bg:SetVertexColor(unpack(#links>0 and {.13,.115,.085,1} or i%2==0 and C.panel or C.row))
+                b.line:SetShown(fav)
+                b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.13,.115,.085,1} or i%2==0 and C.panel or C.row))
             end
         end
         local buy=r.suggestion
@@ -1864,7 +1874,7 @@ function U.BuildConsumables(parent)
         for i,b in ipairs(canvas) do
             local r=i<=limit and list[start+i] or nil;b.r=r;b:SetShown(r~=nil)
             if r then
-                local v=r.items[1].item
+                local v=r.favourite or r.items[1].item
                 b.cat:SetText((i==1 or list[start+i-1].category~=r.category) and r.category or '')
                 b.effect:SetText(effect(r));b.title:SetText(v.name);b.icon(v)
                 b.options:SetText(#r.items>1 and #r.items..'  >' or '1')

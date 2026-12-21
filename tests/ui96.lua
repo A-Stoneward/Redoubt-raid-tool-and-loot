@@ -1,7 +1,7 @@
 -- Simulate frame creation, navigation and history rendering, not GPU rendering.
 return function(A,rid)
  local E=A.env
- local methods={}
+ local methods,frames={},{}
  local noop=function()end
  local mt={__index=function(_,k)
   if methods[k] then return methods[k] end
@@ -9,8 +9,10 @@ return function(A,rid)
  end}
  local function frame(kind,name,parent)
   local f=setmetatable({kind=kind,parent=parent,scripts={},w=0,h=0,txt='',scale=1},mt)
+  frames[#frames+1]=f
   if name then E[name]=f end;return f
  end
+ function methods:SetTexture(value)self.texture=value end
  function methods:CreateTexture()return frame('Texture',nil,self) end
  methods.CreateFontString=methods.CreateTexture
  function methods:GetParent()return self.parent end
@@ -93,6 +95,7 @@ return function(A,rid)
  E.GetItemCount=function()return 0 end
  page.scripts.OnShow()
  assert(page.spec[1]=='Protection' and #page.plan.needs==13)
+ assert(loadfile('tests/consumes110.lua'))()(A,page,frames)
  page.restock.scripts.OnClick();assert(page.needs)
  E.GetItemCount=function()return 10 end
  page.scripts.OnEvent(nil,'BAG_UPDATE_DELAYED');page.scripts.OnUpdate()
