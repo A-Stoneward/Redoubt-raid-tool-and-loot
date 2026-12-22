@@ -346,7 +346,7 @@ local function projectAll(entries,extra,step,reason)
     if step then step('replay') end
     local ok,state=tryProject(set,step)
     S.replayCount=(S.replayCount or 0)+1
-    projectionLog(('full replay: %s | %d records | %.2f ms | %s'):format(reason or 'startup',n,math.max(H.CPU()-started,(now()-t)*1000),ok and 'complete' or 'failed'))
+    if A.SyncDebug.Enabled() then projectionLog(('full replay: %s | %d records | %.2f ms | %s'):format(reason or 'startup',n,math.max(H.CPU()-started,(now()-t)*1000),ok and 'complete' or 'failed')) end
     if not ok then error(state,0) end
     return state,next(held) and held or nil
 end
@@ -789,7 +789,7 @@ local function entry(e,target,priority,trace,background)
     local rank=background and 4 or (not target and math.min(priority or 1,-1.5) or priority)
     local j=packet({t='entry',e=e,trace=trace},target,rank,'E:'..(target or '*')..':'..e.id)
     if j then j.background=j.priority==4 or nil end
-    if j and not target then j.repairable=e.id;A.SyncDebug.RecordEvent("queued",e.id,j.id.." / "..j.n.." parts") end
+    if j and not target then j.repairable=e.id;if A.SyncDebug.Enabled() then A.SyncDebug.RecordEvent("queued",e.id,j.id.." / "..j.n.." parts") end end
 end
 local function verifyJob(key,fn,done,failed)
     if S.verifying[key] or #S.verifyQueue>=256 then return end
@@ -1656,7 +1656,7 @@ function S.Receive(prefix,message,ch,peer)
         if mainChunk~=(obj.t=='m9') or mainRun and mainRun~=obj.run or mainChunk and mainLive~=(obj.k=='live') then return end
         T.Assembled(t,obj)
         handle(obj,peer,row,ch,t.first)
-        if liveJournal then S.liveFinished[k]=now();if obj.t=="entry" and obj.e then A.SyncDebug.RecordEvent("assembled",obj.e.id,id.." / "..total.." parts") end end
+        if liveJournal then S.liveFinished[k]=now();if A.SyncDebug.Enabled() and obj.t=="entry" and obj.e then A.SyncDebug.RecordEvent("assembled",obj.e.id,id.." / "..total.." parts") end end
     end
 end
 local function transmit()
@@ -1798,7 +1798,7 @@ function S.Tick()
             if t.live and now()-t.at>3 and now()-(t.lastAsk or -10)>5 and (t.tries or 0)<6 and A.Versions.Compact(t.peer) then
                 local a={};t.askedParts=t.askedParts or {}
                 for n=1,t.n do if not t.p[n] then a[#a+1]=n;t.askedParts[n]=true;if #a==8 then break end end end
-                if #a>0 then A.SyncDebug.RecordEvent("missing parts",t.id,table.concat(a,','));raw('F3?|'..t.id..'|'..table.concat(a,','),t.peer);t.tries=(t.tries or 0)+1;t.lastAsk=now();break end
+                if #a>0 then if A.SyncDebug.Enabled() then A.SyncDebug.RecordEvent("missing parts",t.id,table.concat(a,',')) end;raw('F3?|'..t.id..'|'..table.concat(a,','),t.peer);t.tries=(t.tries or 0)+1;t.lastAsk=now();break end
             end
         end
     end
@@ -2208,7 +2208,7 @@ function S.StepProjection(stop)
     if j.store~=S.store or j.db~=S.d or j.epoch~=A.FullHistory.epoch or S.dirty and next(S.created) then
         S.projectJob=nil;S.rebuildAt=now()+.35
         if next(S.staged) then S.applyAt=S.rebuildAt end
-        projectionLog(j.reason..' | stale snapshot discarded: '..j.phase)
+        if A.SyncDebug.Enabled() then projectionLog(j.reason..' | stale snapshot discarded: '..j.phase) end
         return
     end
     j.stop=stop
@@ -2218,11 +2218,13 @@ function S.StepProjection(stop)
     if ok and coroutine.status(j.co)~='dead' then return end
     S.projectJob=nil
     local id=j.entry and j.entry.id or 'state'
-    local n=0;for _ in pairs(S.staged) do n=n+1 end
     local attempt=(S.retries[id] or 0)+1
-    local message=('%s | %s %s %s | queue %d attempt %d | CPU %.2f ms step %.2f ms peak %.2f ms | %s'):format(
-        j.reason,j.phase,id:sub(1,12),j.kind or '-',n,attempt,j.cpu,elapsed,j.peak,ok and 'done' or tostring(why):sub(1,180))
-    if not ok or A.SyncDebug.Enabled() then projectionLog(message) end
+    if A.SyncDebug.Enabled() then
+        local n=0;for _ in pairs(S.staged) do n=n+1 end
+        local message=('%s | %s %s %s | queue %d attempt %d | CPU %.2f ms step %.2f ms peak %.2f ms | %s'):format(
+            j.reason,j.phase,id:sub(1,12),j.kind or '-',n,attempt,j.cpu,elapsed,j.peak,ok and 'done' or tostring(why):sub(1,180))
+        projectionLog(message)
+    end
     if not ok then
         S.retries[id]=attempt
         if j.reason=='live' then

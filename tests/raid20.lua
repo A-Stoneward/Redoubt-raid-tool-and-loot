@@ -147,6 +147,39 @@ wait('guild setup',function()return all(function(c)
     end
     return true
 end) end)
+if arg[1]=='discovery117' then
+ local id=a.Model.StartRaid(d,'UBRS',names[1],clock());a.Sync.Commit(d)
+ wait('initial announcement',function()return chars[2].Data().activeRaid==id end)
+ ticks(3)
+ local member=chars[2]
+ local original=a.Group.Accept
+ local requests,replies=0,0
+ a.Group.Accept=function(msg,sender)
+    if sender==names[2] and msg.t=='Q' and not msg.offersOnly then
+        requests=requests+1
+        if requests==1 then return end
+    end
+    return original(msg,sender)
+ end
+ chars[2]=make(2,nil,member.db)
+ ticks(14)
+ assert(chars[2].Data().activeRaid==id and requests==0,'known raid triggered discovery')
+ member=chars[2];member.db.groupRuns={};member.Group.Reset();member.Data().activeRaid=nil
+ local receive=member.Group.Accept
+ member.Group.Accept=function(msg,sender)
+    if msg.t=='R' and msg.open and sender==names[1] then
+        replies=replies+1
+        if replies==1 then return end
+    end
+    return receive(msg,sender)
+ end
+ wait('retry after lost request and reply',function()return member.Data().activeRaid==id end)
+ local count=requests
+ ticks(26)
+ assert(count>=3 and replies==2 and requests==count,'unexpected repeat or periodic broadcast')
+ print('PASS: local reload, lost request, lost reply, quiet confirmed raid')
+ return
+end
 if arg[1]=='queue116' then
  local receiver=chars[22];local sync=receiver.Sync
  local before=receiver.Data().players[main[2]].ep

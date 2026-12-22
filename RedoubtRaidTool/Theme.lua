@@ -198,12 +198,6 @@ function S.CreateSidebarItem(b,id)
     end)
     return b
 end
-function S.CreateActionButton(b,color)
-    b.bg:SetAlpha(0)
-    b.skinNormal=S.CreateStrip(b,color or 'red',10)
-    S.SetButtonState(b,false,false)
-    return b
-end
 
 S.sectionIcons={control='RaidControlIcon',bosses='BossProgressIcon',attendance='AttendanceSnapshotIcon'}
 function S.CreateSection(parent,title,x,y,w,h,label,icon)

@@ -517,10 +517,6 @@ local function finishRaid(d,actor,stamp,id,departed)
     if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end
     return e
 end
-function M.CloseOrphan(d,id,actor,stamp)
-    A.Access.Require(d);assert(not A.Group.Channel() and d.raids[id] and A.Compat.FullNameKey(d.raids[id].owner)==A.Compat.FullNameKey(A.Compat.Actor()),'Not the former controller.')
-    return finishRaid(d,actor,stamp,id,true)
-end
 function M.CloseGuildRaid(d,id)
     A.Access.Require(d)
     local raid=d.raids[id]

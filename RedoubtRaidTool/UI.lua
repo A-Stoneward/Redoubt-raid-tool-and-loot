@@ -68,7 +68,7 @@ function U.MainWarning(names,stacked)
     else f:SetPoint('TOP',UIParent,'CENTER',0,168) end
     f:Show()
 end
-local function button(parent,text,x,y,w,h,fn,accent,size)
+local function button(parent,text,x,y,w,h,fn,accent,size,stripTab)
     local b=CreateFrame('Button',nil,parent); b:SetSize(w,h or 30); b:SetPoint('TOPLEFT',x,-y)
     b.base=accent and C.red or C.row; b.bg=fill(b,b.base)
     local inset=w<50 and 2 or 10
@@ -77,7 +77,12 @@ local function button(parent,text,x,y,w,h,fn,accent,size)
     b.caption:SetJustifyH('CENTER'); b:SetScript('OnClick',fn)
     b:SetScript('OnEnter',function(self) self.bg:SetVertexColor(.26,.18,.19,1) end)
     b:SetScript('OnLeave',function(self) self.bg:SetVertexColor(unpack(self.active and C.red or self.base)) end)
-    if (h or 30)>=24 then S.CreateTab(b) end
+    if stripTab then
+        b.bg:SetAlpha(0)
+        b.skinNormal=S.CreateStrip(b,'tab',10);b.skinActive=S.CreateStrip(b,'activeTab',10)
+        b:SetScript('OnEnter',function(self) S.SetButtonState(self,self.active,true) end)
+        b:SetScript('OnLeave',function(self) S.SetButtonState(self,self.active,false) end)
+    elseif (h or 30)>=24 then S.CreateTab(b) end
     return b
 end
 -- Slice the supplied art: borders, icons and live text scale independently.
@@ -2336,15 +2341,10 @@ function U.Create()
     U.search:SetScript('OnTextChanged',function() U.offset=0; U.Refresh() end)
     U.searchHint=label(U.search:GetParent(),'Search character / Main',12,6,380,12,C.muted)
     U.rosterTabs=box(shared,0,0,L.contentWidth,38,C.bg)
-    U.standingsTab=button(U.rosterTabs,'Standings',0,0,150,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end)
-    U.buffTab=button(U.rosterTabs,'Buff Check',154,0,150,38,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end)
-    U.dropTab=button(U.rosterTabs,'Drop',308,0,150,38,function() U.buffShown=false;U.dropShown=true;U.lootTabShown=false;U.Refresh() end)
-    U.lootTab=button(U.rosterTabs,'Active Loot Session',462,0,226,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=true;U.Refresh() end)
-    for _,tab in ipairs({U.standingsTab,U.buffTab,U.dropTab,U.lootTab}) do
-        tab.bg:SetAlpha(0);tab.quietSkin:Hide();tab.quietSkin=nil
-        for _,t in ipairs(tab.insetSkin) do t:Hide() end;tab.insetSkin=nil
-        tab.skinNormal=S.CreateStrip(tab,'tab',10);tab.skinActive=S.CreateStrip(tab,'activeTab',10)
-    end
+    U.standingsTab=button(U.rosterTabs,'Standings',0,0,150,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
+    U.buffTab=button(U.rosterTabs,'Buff Check',154,0,150,38,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
+    U.dropTab=button(U.rosterTabs,'Drop',308,0,150,38,function() U.buffShown=false;U.dropShown=true;U.lootTabShown=false;U.Refresh() end,nil,nil,true)
+    U.lootTab=button(U.rosterTabs,'Active Loot Session',462,0,226,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=true;U.Refresh() end,nil,nil,true)
     U.BuildLootTab(shared)
     U.BuildDrop(shared)
     U.BuildBuffCheck(shared)
@@ -2428,7 +2428,7 @@ function U.Create()
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
         if U.updatingHistorySlider then return end
-        U.historyOffset=math.floor(value+.5);U.RefreshHistory()
+        U.historyOffset=math.floor(value+.5);U.PaintHistory()
     end)
     slider:EnableMouseWheel(true);slider:SetScript('OnMouseWheel',function(_,delta) U.ScrollHistory(-delta*3) end)
     U.historyCount=label(hist,'',20,L.contentHeight-34,PAGE_WIDTH-220,12,C.muted)
@@ -2536,6 +2536,7 @@ function U.Reset() U.Create(); U.ApplyPosition(); U.frame:Show(); U.Refresh() en
 function U.ProfileChanged()
     U.LootWarning(nil);U.MainWarning(nil)
     U.discord,U.reviewCopyIndex,U.selected,U.browseLoot=nil,nil,nil,nil
+    U.historyList=nil
     U.historyDatabase,U.historySearchCollapsed,U.historyRequests,U.dropDatabase=nil,nil,nil,nil
     U.offset,U.guildOffset,U.lootOffset,U.historyOffset,U.dropOffset=0,0,0,0,0
     if U.dialog then U.dialog.callback=nil end
@@ -2665,7 +2666,7 @@ function U.RefreshRaid()
     updateAttendanceStatus(U.attendanceStatus,r and r.attendance)
 end
 function U.ScrollHistory(delta)
-    U.historyOffset=math.max(0,math.min(math.max(0,(U.historyTotal or 0)-HISTORY_ROWS),U.historyOffset+delta));U.RefreshHistory()
+    U.historyOffset=math.max(0,math.min(math.max(0,(U.historyTotal or 0)-HISTORY_ROWS),U.historyOffset+delta));U.PaintHistory()
 end
 local function historyFolderTitle(folder)
     local prefix=date('%d.%m.%Y',folder.time)..'  '..folder.name..(folder.owner and (' · '..charLabel(folder.owner)) or '')..'  /  '
@@ -2749,6 +2750,13 @@ function U.RefreshHistory()
     table.sort(blocks,function(a,b)return a.order>b.order end)
     local list={};for _,block in ipairs(blocks)do for _,row in ipairs(block.rows)do list[#list+1]=row end end
     U.historyTotal=#list;U.historyEventTotal=events;U.historyGroupTotal=groups
+    U.historyCount:SetText(groups..' groups / '..events..' events / newest first'..(#list==0 and (query~='' and ' / No matches' or ' / No records yet') or ''))
+    U.historyList=list
+    U.PaintHistory()
+end
+function U.PaintHistory()
+    local list=U.historyList
+    if not list then return end
     U.historyOffset=math.max(0,math.min(U.historyOffset or 0,math.max(0,#list-HISTORY_ROWS)))
     for i,row in ipairs(U.historyRows) do
         local index=U.historyOffset+i;local entry=list[index];local band=U.historyBands[i]
@@ -2772,7 +2780,6 @@ function U.RefreshHistory()
     U.historySlider:SetMinMaxValues(0,math.max(0,#list-HISTORY_ROWS));U.historySlider:SetValue(U.historyOffset)
     U.historySlider:EnableMouse(#list>HISTORY_ROWS);U.historySlider:SetAlpha(#list>HISTORY_ROWS and 1 or .35)
     U.updatingHistorySlider=false
-    U.historyCount:SetText(groups..' groups / '..events..' events / newest first'..(#list==0 and (query~='' and ' / No matches' or ' / No records yet') or ''))
 end
 
 function U.JournalChanged(op)
@@ -2808,7 +2815,7 @@ function U.Refresh()
     U.activeRaidName:SetText(activeRaid and activeRaid.name or 'None')
     U.measureButton.caption:SetText(A.HistorySync.Enabled() and 'Measure sync: on' or 'Measure sync: off')
     U.syncDebug.caption:SetText(A.SyncDebug.Enabled() and 'Sync debug: on' or 'Sync debug: off')
-    if hasTable and not U.lootTabShown then U.RefreshTable() end
+    if hasTable and U.tablePanel:IsShown() then U.RefreshTable() end
     if U.view=='Raid' then
         if U.lootTabShown then U.RefreshLootTab()
         else
