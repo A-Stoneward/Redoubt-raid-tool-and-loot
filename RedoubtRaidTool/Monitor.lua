@@ -97,9 +97,10 @@ function N.Snapshot()
     return healers,druids
 end
 function N.Receive(prefix,message,channel,sender)
-    prefix,message,channel,sender=C.Text(prefix),C.Text(message),C.Text(channel),C.Text(sender)
+    if C.Text(prefix)~=N.prefix then return end
+    message,channel,sender=C.Text(message),C.Text(channel),C.Text(sender)
     local expected=N.Channel()
-    if not expected or prefix~=N.prefix or not message or #message>64 or not sender or channel~=expected then return end
+    if not expected or not message or #message>64 or not sender or channel~=expected then return end
     local state,seconds=message:match('^1;([A-Z]+);(%d+)$');seconds=tonumber(seconds)
     if not seconds or seconds>7200 or not ({READY=true,CD=true,UNKNOWN=true,UNLEARNED=true})[state] then return end
     if state~='CD' and seconds~=0 then return end

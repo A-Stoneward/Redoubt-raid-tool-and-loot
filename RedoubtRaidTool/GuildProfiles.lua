@@ -9,7 +9,7 @@ function P.Guild()
     return C.Text((GetGuildInfo('player')))
 end
 function P.Realm()
-    return C.Text(GetNormalizedRealmName and GetNormalizedRealmName()) or C.Text(GetRealmName and GetRealmName()) or ''
+    return C.UseRealm(C.Text(GetNormalizedRealmName and GetNormalizedRealmName()) or C.Text(GetRealmName and GetRealmName()) or '')
 end
 function P.Scope(guild)
     if guild then return guild..'\031'..P.Realm() end

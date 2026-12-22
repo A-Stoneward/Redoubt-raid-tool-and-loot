@@ -236,6 +236,31 @@ function C.RosterNameKey(name)
     end
     return s~='' and s:lower() or nil
 end
+-- These keys depend only on the name and the realm. The same few dozen names
+-- are looked up many times per second, so keep the results.
+do
+    local realm
+    local caches={}
+    -- Called with the realm each time the guild identity is read. The client
+    -- can supply it late, which changes the keys.
+    function C.UseRealm(r)
+        if r~=realm then realm=r;for k in pairs(caches) do caches[k]={n=0,rows={}} end end
+        return r
+    end
+    for _,k in ipairs({'NameKey','FullNameKey','RosterNameKey'}) do
+        local fn=C[k];caches[k]={n=0,rows={}}
+        C[k]=function(name)
+            name=C.Text(name);if not name then return end
+            local cache=caches[k];local v=cache.rows[name];if v then return v end
+            v=fn(name)
+            if v then
+                if cache.n>=4000 then cache={n=0,rows={}};caches[k]=cache end
+                cache.rows[name]=v;cache.n=cache.n+1
+            end
+            return v
+        end
+    end
+end
 function C.MatchMember(name,rows,guid)
     guid=C.Text(guid)
     if guid then

@@ -508,6 +508,27 @@ local function fastSender(sender)
     local member=C.MatchMember(sender,C.GuildMembers())
     return member and C.WriterRank(member.rank)
 end
+-- A delivery only advances an already identified award. The history journal
+-- supplies the full award to late joiners and clients missing the live offer.
+function G.PublishDelivered(sessions)
+    local scope=G.CurrentScope()
+    if not scope or not G.Ready() or not G.registered then return end
+    local ids={}
+    for _,s in ipairs(sessions) do
+        if not s.directDrop and raidScope(A.Data(),s.raid)==scope and key(s.owner)==key(C.Actor()) then
+            local o=G.Snapshot(A.Data(),s);G.offers[o.id]=o
+            local prev=G.published[s] or {};G.published[s]=prev
+            prev.status=s.status;prev.winner=s.winner;prev.gp=s.gp;prev.given=true
+            ids[#ids+1]=whole(s.id)
+        end
+    end
+    if #ids==0 then return end
+    local msg='V7|'..scope..'|'..table.concat(ids,',')
+    if #msg>255 or not sendNow(msg) then
+        for _,s in ipairs(sessions) do G.Publish(s,true) end
+    end
+    refresh()
+end
 local function openVisible(o)
     G.current=o.id
     if A.UI and A.UI.LiveOffer then A.UI.LiveOffer(o.id) end
@@ -549,7 +570,14 @@ local function fastAccept(p,sender)
 end
 local function fastMessage(msg,sender)
     local f=fields(msg)
-    if f[1]=='C7' and #f==10 then
+    if f[1]=='V7' and #f==3 then
+        if f[2]~=G.CurrentScope() or not fastSender(sender) or not f[3]:match('^[%d,]+$') then return end
+        local ids={};for id in f[3]:gmatch('%d+') do ids[tonumber(id)]=true end
+        for _,o in pairs(G.offers) do
+            if o.scope==f[2] and key(o.owner)==key(sender) and ids[o.sid] and o.s=='awarded' then o.given=true end
+        end
+        refresh()
+    elseif f[1]=='C7' and #f==10 then
         local d=A.Data();local id,k,r,peer=A.Drops.View(d);r=r or peer
         if id==tonumber(f[3]) and k==f[2] and r and r.name==f[4] and C.FullNameKey(A.Drops.Master())==C.FullNameKey(sender) then
             local row={sourceGUID=f[5],item='item:'..f[6],quality=tonumber(f[7]),quantity=tonumber(f[8]),time=tonumber(f[9]),source=f[10],mlCapture=true}
@@ -872,11 +900,12 @@ function G.Accept(p,sender)
     if show then local best=G.ActiveOffer();G.current=best and best.id or id;if fastSender(sender) then openVisible(best or G.offers[id]) end end;refresh()
 end
 function G.Receive(prefix,message,channel,sender)
-    prefix,message,channel,sender=C.Text(prefix),C.Text(message),C.Text(channel),C.Text(sender)
-    if prefix~=G.prefix or not G.Ready() or not G.Channel() or (channel~='GUILD' and channel~=G.Channel()) or key(sender)==key(C.Actor()) or not message or #message>255 then return end
+    if C.Text(prefix)~=G.prefix then return end
+    message,channel,sender=C.Text(message),C.Text(channel),C.Text(sender)
+    if not G.Ready() or not G.Channel() or (channel~='GUILD' and channel~=G.Channel()) or key(sender)==key(C.Actor()) or not message or #message>255 then return end
     local member=C.ChatMember(sender,roster());if not A.Sync.GroupPeer(member) then return end
     sender=member.name;if key(sender)==key(C.Actor()) then return end
-    if message:match('^[CHOFQ]7|') then fastMessage(message,sender);return end
+    if message:match('^[CHOFQV]7|') then fastMessage(message,sender);return end
     local id,part,total,data=message:match('^D|([%w%-]+)|(%d+)|(%d+)|(.*)$');part,total=tonumber(part),tonumber(total)
     if not id or #id>80 or not part or not total or total<1 or total>128 or part<1 or part>total or #data>180 then return end
     local token=key(sender)..':'..id;if G.seen[token] then return end

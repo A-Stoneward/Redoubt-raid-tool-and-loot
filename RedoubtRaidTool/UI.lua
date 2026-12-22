@@ -984,6 +984,13 @@ function U.BuildTable(parent)
             b.cells[j]=label(b,'',v[2]+(j==1 and 42 or 12),8,v[3]-(j==1 and 48 or 24),16)
             if j>=3 then b.cells[j]:SetJustifyH('CENTER') end
         end
+        b.cells[5]:SetWidth(48)
+        b.prioTrack=b:CreateTexture(nil,'ARTWORK')
+        b.prioTrack:SetSize(48,6);b.prioTrack:SetPoint('RIGHT',-8,0)
+        b.prioTrack:SetColorTexture(.16,.15,.13,1)
+        b.prioFill=b:CreateTexture(nil,'OVERLAY')
+        b.prioFill:SetPoint('LEFT',b.prioTrack,'LEFT');b.prioFill:SetHeight(6)
+        b.prioFill:SetColorTexture(unpack(C.gold))
         b:SetScript('OnClick',function(self) U.selected=self.row.character; U.Refresh() end)
         U.rows[i]=b
     end
@@ -2611,7 +2618,9 @@ function U.RefreshTable()
     U.rosterTitle:SetText('Current Raid Roster ('..#rows..'/40)')
     for i,b in ipairs(U.columnHeaders) do b.arrow:SetText(U.sort==sortKeys[i] and (U.descending and 'v' or '^') or '') end
     local filtered={}; local query=(U.search:GetText() or ''):lower()
+    local maxPr=0
     for _,r in ipairs(rows) do
+        if not r.pug then maxPr=math.max(maxPr,r.pr or 0) end
         if query=='' or r.character:lower():find(query,1,true) or charLabel(r.character):lower():find(query,1,true) or r.player:lower():find(query,1,true) then filtered[#filtered+1]=r end
     end
     local key=U.sort
@@ -2634,6 +2643,10 @@ function U.RefreshTable()
             local vals={charLabel(r.character),r.player,r.pug and '—' or fmt(r.ep),r.pug and '—' or fmt(r.gp),r.pug and '—' or fmt(r.pr)}
             for j,cell in ipairs(b.cells) do cell:SetText(vals[j]); cell:SetTextColor(unpack(C.text)) end
             b.cells[1]:SetTextColor(A.Compat.ClassColor(class))
+            b.prioTrack:SetShown(not r.pug)
+            local fraction=maxPr>0 and math.max(0,r.pr or 0)/maxPr or 0
+            b.prioFill:SetShown(not r.pug and fraction>0)
+            if fraction>0 then b.prioFill:SetWidth(48*fraction) end
         else b:Hide() end
     end
     U.empty:SetText(#filtered==0 and (query~='' and 'No matching characters.' or 'No characters in this view.\nJoin a raid: its members appear automatically.') or '')

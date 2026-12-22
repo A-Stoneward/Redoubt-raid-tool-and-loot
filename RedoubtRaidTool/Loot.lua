@@ -32,7 +32,7 @@ function L.BagItem(bag,slot)
     if type(raw)=='table' then count,locked,link=public(raw.stackCount),public(raw.isLocked),C.Text(raw.hyperlink)
     else local _,n,l=call(container('GetContainerItemInfo'),bag,slot);count,locked=public(n),public(l) end
     link=link or C.Text(call(container('GetContainerItemLink'),bag,slot))
-    if not link then return end
+    if not link then return nil,raw~=nil end
     local loc=ItemLocation and ItemLocation.CreateFromBagAndSlot and ItemLocation:CreateFromBagAndSlot(bag,slot)
     local guid=loc and C.Text(call(C_Item and C_Item.GetItemGUID,loc))
     return {bag=bag,slot=slot,count=count,locked=locked,link=link,item=C.Item(link),guid=guid}
@@ -41,7 +41,7 @@ function L.Bags()
     local rows={};local complete=true
     for bag=0,(NUM_BAG_SLOTS or 4) do
         local n=public(call(container('GetContainerNumSlots'),bag))
-        if type(n)=='number' then for slot=1,n do local item=L.BagItem(bag,slot);if item then rows[#rows+1]=item;if not item.guid then complete=false end end end else complete=false end
+        if type(n)=='number' then for slot=1,n do local item,unreadable=L.BagItem(bag,slot);if unreadable then complete=false end;if item then rows[#rows+1]=item;if not item.guid then complete=false end end end else complete=false end
     end
     return rows,complete
 end
@@ -170,6 +170,7 @@ function L.Invalidate()
 end
 function L.ProfileChanged()
     L.tradeRequest,L.trade,L.delivery,L.retryAt,L.closed=nil,nil,nil,nil,nil
+    L.receipts=nil
     L.Invalidate()
 end
 -- The bag shortcut identifies one physical copy. Never infer a replacement
@@ -724,35 +725,38 @@ function L.TryAwardTrade(s,winnerGUID)
 end
 function L.TradeShow()
     local request=L.tradeRequest;L.tradeRequest=nil
-    L.trade=nil;L.closed=nil
-    if not A.Access.CanEdit(A.Data()) then return end
-    local name=L.TradePartner();if not name then return end
-    if request and request.database==A.Data() and now()<=request.untilTime then
-        local guid=C.UnitGUID('NPC')
-        if not same(request.winner,name) or (request.guid and guid and request.guid~=guid) then return end
-    else request=nil end
-    L.trade={partner=name,database=A.Data(),slots={},accepted=false,autofill=true,firstAward=request and request.id}
-    -- For manual placement the trade slot exposes a link, not an item GUID.
-    -- Match only a unique physical copy from the bags before anything moved.
-    local pending={}
-    for _,s in ipairs(L.List(L.trade.database)) do
-        if awaitingTrade(s) and same(s.owner,C.Actor()) and same(s.winner,name) then pending[s.guid]=s end
-    end
-    if next(pending) then
-        local bags,complete=L.Bags()
-        if complete then
-            local seen,manual={},{}
-            for _,item in ipairs(bags) do
-                local k=payload(item.link)
-                if k then
-                    if seen[k] then manual[k]=nil
-                    elseif pending[item.guid] and item.count==1 then manual[k]={id=pending[item.guid].id,guid=item.guid,link=item.link} end
-                    seen[k]=true
-                end
-            end
-            L.trade.manual=manual
+    -- Seal outstanding inventory comparisons before another exchange changes the bags.
+    local uncertainOut,uncertainIn={},{}
+    if L.delivery then
+        L.CheckDelivery()
+        for _,previous in ipairs(L.delivery or {}) do
+            previous.sealed=true
+            for k in pairs(previous.offers) do uncertainOut[k]=true end
+            for k in pairs(previous.incoming) do uncertainIn[k]=true end
         end
     end
+    L.trade=nil
+    local name=L.TradePartner()
+    local t={partner=name,database=A.Data(),slots={},accepted=false,uncertainOut=uncertainOut,uncertainIn=uncertainIn}
+    L.trade=t
+    local bags,complete=L.Bags()
+    t.before={};t.copies={}
+    for _,item in ipairs(bags) do
+        local k=payload(item.link)
+        if item.guid and k then
+            t.before[item.guid]=true
+            local copies=t.copies[k] or {};t.copies[k]=copies
+            copies[#copies+1]=item.guid
+        end
+    end
+    t.complete=complete
+    if not A.Access.CanEdit(t.database) then return end
+    if request and request.database==t.database and now()<=request.untilTime then
+        local guid=C.UnitGUID('NPC')
+        if (name and not same(request.winner,name)) or (request.guid and guid and request.guid~=guid) then return end
+        t.firstAward=request.id
+    end
+    t.autofill=true
     L.FillTrade()
 end
 function L.FillTrade()
@@ -788,84 +792,176 @@ function L.FillTrade()
     end
     t.autofill=false
 end
-function L.VerifyTrade(t)
-    if not t or t.database~=A.Data() or not same(t.partner,L.TradePartner()) then return false end
-    if t.manual then
-        local added={}
-        for i=1,6 do
-            local k=payload(call(GetTradePlayerItemLink,i))
-            if t.slots[i] and payload(t.slots[i].link)~=k then t.slots[i]=nil end
-            local v=t.slots[i] or t.manual[k]
-            if v then
-                if added[v.guid] then return false end
-                t.slots[i]=v;added[v.guid]=true
-            end
+local function offered(t)
+    local offers,incoming={},{}
+    local pending={}
+    if A.Access.CanEdit(t.database) then
+        for _,s in pairs(L.Sessions(t.database)) do
+            if awaitingTrade(s) and same(s.owner,C.Actor()) and same(s.winner,t.partner) and s.guid then pending[s.guid]=s end
         end
     end
-    local n=0
-    for slot,v in pairs(t.slots) do
-        local s=L.Sessions(t.database)[v.id]
-        if not s or not awaitingTrade(s) or not same(s.winner,t.partner) or payload(call(GetTradePlayerItemLink,slot))~=payload(v.link) then return false end
-        local _,_,count=call(GetTradePlayerItemInfo,slot);if public(count)~=1 then return false end
-        n=n+1
+    for i=1,6 do
+        local k=payload(call(GetTradePlayerItemLink,i))
+        local _,_,count=call(GetTradePlayerItemInfo,i)
+        if k and public(count)==1 then
+            local v=t.slots[i]
+            local candidates={}
+            if v and payload(v.link)==k and pending[v.guid] then
+                candidates[v.guid]=v.id
+            else
+                for guid,s in pairs(pending) do
+                    if payload(s.link)==k and (t.before[guid] or not t.complete) then candidates[guid]=s.id end
+                end
+            end
+            if next(candidates) then
+                local group=offers[k] or {ids={},count=0};offers[k]=group
+                group.count=group.count+1
+                for guid,id in pairs(candidates) do group.ids[guid]=id end
+            end
+        end
+        local target=payload(call(GetTradeTargetItemLink,i))
+        if target then incoming[target]=(incoming[target] or 0)+1 end
     end
-    return n>0
+    return offers,incoming
 end
 function L.TradeChanged(slot)
-    local t=L.trade;if not t or t.placing then return end;t.accepted=false
-    if slot and t.slots[slot] then
-        local v=t.slots[slot];local link=call(GetTradePlayerItemLink,slot)
-        if payload(link)~=payload(v.link) then t.slots[slot]=nil;t.autofill=false end
+    local t=L.trade;if not t or t.placing then return end
+    if not slot then
+        -- A change on the receiver's side cannot substitute an outgoing copy.
+        t.incoming={};t.accepted=t.accepted and next(t.offers or {})~=nil
+        return
     end
-    -- Filling only on open or subsequent confirmed slot updates prevents an intentionally removed
-    -- item being silently put back into the trade.
+    t.accepted=false
+    -- A manual replacement can have the same item link as the original.
+    if slot and t.slots[slot] then
+        local v=t.slots[slot]
+        if v.observed or payload(call(GetTradePlayerItemLink,slot))~=payload(v.link) then
+            t.slots[slot]=nil;t.autofill=false
+        else v.observed=true end
+    end
 end
 function L.TradeAccept(player,target)
     local t=L.trade;if not t then return end
-    -- Some clients settle without a final (1,1). Positive server completion
-    -- plus a verified offered slot and GUID removal is still required below.
-    t.accepted=(public(player)==1 or public(target)==1 or public(player)==true or public(target)==true) and L.VerifyTrade(t)
-    if t.accepted then t.acceptedAt=now() end
+    local partner=L.TradePartner()
+    t.accepted=false
+    if not partner or (t.partner and not same(t.partner,partner)) then return end
+    t.partner=partner
+    if public(player)==1 or public(target)==1 or public(player)==true or public(target)==true then
+        t.offers,t.incoming=offered(t)
+        t.accepted=next(t.offers)~=nil or next(t.incoming)~=nil
+    end
 end
 function L.TradeClosed()
     local t=L.trade
-    if t and t.accepted then t.closedAt=now();L.closed=t end
+    if t and not t.success then
+        -- An untagged server result cannot identify two unresolved windows.
+        if L.closed then L.closed.ambiguous=true end
+        t.ambiguous=t.ambiguous or L.closed~=nil
+        t.closedAt=now();L.closed=t
+    end
     L.trade=nil
 end
 function L.TradeSuccess()
-    local t=L.trade or L.closed
-    if not t or not t.accepted or t.database~=A.Data() or now()-(t.acceptedAt or 0)>10 then return end
-    if L.trade and not L.VerifyTrade(t) then return end
-    t.success=true;t.successAt=now();L.delivery=t;L.closed=nil;L.CheckDelivery()
+    if L.closed and L.trade then L.closed=nil;L.trade.ambiguous=true;return end
+    local t=L.closed or L.trade
+    L.closed=nil
+    if not t then return end
+    if t.ambiguous or t.success or not t.accepted or t.database~=A.Data() then t.success=true;return end
+    t.success=true;t.successAt=now();t.stamp=call(GetServerTime) or now()
+    L.delivery=L.delivery or {};table.insert(L.delivery,t)
+    L.CheckDelivery()
 end
-function L.CheckDelivery()
-    local t=L.delivery;if not t then return end
-    if t.database~=A.Data() then L.delivery=nil;return end
-    local remaining,changed=false,false
-    for _,v in pairs(t.slots) do
-        local s=L.Sessions(t.database)[v.id]
-        if s and awaitingTrade(s) then
-            local found,known=L.FindGUID(v.guid)
-            if known and not found then
-                s.deliveredAt=now();changed=true;if A.Sync then A.Sync.TouchLoot(t.database,s.id) end
-                if A.Sync and A.Sync.Commit then A.Sync.Commit(t.database) end
-                if call(IsInRaid) then
-                    local send=C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
-                    local message='Loot delivered: '..(s.link or s.item)..' to '..C.CharacterLabel(s.winner)..'.'
-                    local ok,result=pcall(send,message,'RAID')
-                    if not ok or (issecretvalue and issecretvalue(result)) or (result~=nil and result~=true and result~=0) then
-                        A.Print('Trade verified, but raid chat could not send the delivery announcement.')
+local function serverTime() return call(GetServerTime) or now() end
+local function receiptWhisper(kind,id,guid,partner,stamp)
+    local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+    if send then pcall(send,'RRTrade1',kind..'|'..('%.0f'):format(id)..'|'..guid..'|'..stamp,'WHISPER',partner) end
+end
+function L.ReceiptMessage(msg,sender)
+    local kind,id,guid,stamp=msg:match('^([QA])|(%d+)|([%w%-]+)|(%d+)$')
+    id,stamp=tonumber(id),tonumber(stamp);if not id or not stamp or math.abs(stamp-serverTime())>65 then return end
+    if kind=='Q' then
+        for _,r in ipairs(L.receipts or {}) do
+            if r.guid==guid and C.FullNameKey(r.partner)==C.FullNameKey(sender) and math.abs(r.stamp-stamp)<=5 and now()-r.at<=60 then
+                receiptWhisper('A',id,guid,sender,stamp);return
+            end
+        end
+    else
+        for _,t in ipairs(L.delivery or {}) do
+            if t.stamp==stamp and C.FullNameKey(t.partner)==C.FullNameKey(sender) and t.asked and t.asked[guid]==id then
+                t.proved=t.proved or {};t.proved[guid]=true;L.CheckDelivery();return
+            end
+        end
+    end
+end
+local function recordIncoming(t,bags)
+    if not t.complete or t.sealed then return end
+    local gains={}
+    for _,item in ipairs(bags) do
+        local k=payload(item.link)
+        if k and t.incoming[k] and item.guid and not t.before[item.guid] then
+            local list=gains[k] or {};gains[k]=list;list[#list+1]=item.guid
+        end
+    end
+    for k,list in pairs(gains) do
+        if not t.uncertainIn[k] and #list==t.incoming[k] then
+            L.receipts=L.receipts or {}
+            for _,guid in ipairs(list) do
+                table.insert(L.receipts,{partner=t.partner,guid=guid,at=t.successAt,stamp=t.stamp})
+                if #L.receipts>48 then table.remove(L.receipts,1) end
+            end
+            t.incoming[k]=nil
+        end
+    end
+end
+local function reconcile(t,present,complete)
+    local changed={}
+    for k,group in pairs(t.offers) do
+        local missing=0
+        for _,guid in ipairs(t.copies[k] or {}) do if not present[guid] then missing=missing+1 end end
+        local localProof=t.complete and complete and not t.sealed and not t.uncertainOut[k] and missing<=group.count
+        local done=true
+        for guid,id in pairs(group.ids) do
+            local s=L.Sessions(t.database)[id]
+            if s and s.guid==guid and awaitingTrade(s) and same(s.owner,C.Actor()) and same(s.winner,t.partner) then
+                if not present[guid] and ((localProof and t.before[guid]) or (t.proved and t.proved[guid])) then
+                    s.deliveredAt=t.successAt;s.error=nil;changed[#changed+1]=s
+                    if A.Sync then A.Sync.TouchLoot(t.database,id) end
+                elseif not (localProof and missing==group.count and present[guid]) then
+                    done=false
+                    if now()-t.successAt>=2 and (not t.nextQuery or now()>=t.nextQuery) then
+                        t.asked=t.asked or {};t.asked[guid]=id;receiptWhisper('Q',id,guid,t.partner,t.stamp)
                     end
                 end
-                if A.Group then A.Group.Publish(s,true) end
-            else remaining=true end
+            end
         end
-
+        if done then t.offers[k]=nil end
     end
-    if not remaining or now()-(t.successAt or 0)>10 then
-        if remaining then changed=true;for _,v in pairs(t.slots) do local s=L.Sessions(t.database)[v.id];if s and awaitingTrade(s) then s.error='Trade completed but item removal could not be verified.';if A.Sync then A.Sync.TouchLoot(t.database,s.id) end end end end
-        L.delivery=nil
-    end;if changed then notify() end
+    if t.asked and (not t.nextQuery or now()>=t.nextQuery) then t.nextQuery=now()+10 end
+    if #changed>0 then
+        if A.Group then A.Group.PublishDelivered(changed) end
+        if call(IsInRaid) then
+            local names={}
+            for _,s in ipairs(changed) do names[#names+1]=s.link or s.item end
+            local send=C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
+            if send then pcall(send,'Loot delivered: '..table.concat(names,', ')..' to '..C.CharacterLabel(t.partner)..'.','RAID') end
+        end
+        notify()
+    end
+end
+function L.CheckDelivery()
+    local queue=L.delivery;if not queue then return end
+    local bags,complete=L.Bags()
+    local present={}
+    for _,item in ipairs(bags) do if item.guid then present[item.guid]=true end end
+    for i=#queue,1,-1 do
+        local t=queue[i]
+        if t.database==A.Data() then
+            if complete then recordIncoming(t,bags) end
+            reconcile(t,present,complete)
+        end
+        if t.database~=A.Data() or now()-t.successAt>=60 or not next(t.offers) and (not next(t.incoming) or t.sealed) then table.remove(queue,i) end
+    end
+    if #queue==0 then L.delivery=nil end
 end
 -- Only the session's local owner sends chat. The saved low-water mark avoids
 -- repeating a second after /reload. A delayed frame skips elapsed numbers.
@@ -921,7 +1017,7 @@ function L.Tick()
             local ok,err=pcall(L.Finish,s);if not ok then s.status='review';s.error=tostring(err);notify(s);A.Print(err) end end
     end
     if L.closed and now()-(L.closed.closedAt or 0)>10 then L.closed=nil end
-    if L.delivery then L.CheckDelivery() end
+    if L.delivery and now()~=(L.lastBagCheck or -1) then L.lastBagCheck=now();L.CheckDelivery() end
     if L.trade and L.trade.autofill then
         local ok,err=pcall(L.FillTrade);if not ok then L.trade.autofill=false;A.Print(err) end
     end
@@ -942,9 +1038,16 @@ end
 function L.Init()
     if L.frame then return end
     A.ItemPrice.Init()
+    local register=(C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
+    if register then pcall(register,'RRTrade1') end
     local f=CreateFrame('Frame');L.frame=f
-    for _,event in ipairs({'CHAT_MSG_RAID','CHAT_MSG_RAID_LEADER','CHAT_MSG_PARTY','CHAT_MSG_PARTY_LEADER','TRADE_SHOW','TRADE_PLAYER_ITEM_CHANGED','TRADE_TARGET_ITEM_CHANGED','TRADE_ACCEPT_UPDATE','TRADE_CLOSED','TRADE_REQUEST_CANCEL','UI_INFO_MESSAGE','BAG_UPDATE_DELAYED'}) do pcall(f.RegisterEvent,f,event) end
+    for _,event in ipairs({'CHAT_MSG_ADDON','CHAT_MSG_RAID','CHAT_MSG_RAID_LEADER','CHAT_MSG_PARTY','CHAT_MSG_PARTY_LEADER','TRADE_SHOW','TRADE_PLAYER_ITEM_CHANGED','TRADE_TARGET_ITEM_CHANGED','TRADE_ACCEPT_UPDATE','TRADE_CLOSED','TRADE_REQUEST_CANCEL','UI_INFO_MESSAGE','BAG_UPDATE_DELAYED'}) do pcall(f.RegisterEvent,f,event) end
     f:SetScript('OnEvent',function(_,event,...)
+        if event=='CHAT_MSG_ADDON' then
+            local prefix,msg,channel,sender=...
+            if C.Text(prefix)=='RRTrade1' and C.Text(channel)=='WHISPER' and C.Text(msg) and C.Text(sender) then L.ReceiptMessage(msg,sender) end
+            return
+        end
         local args={...};local ok,err=pcall(function()
             if not A.db then return end
             if event=='CHAT_MSG_RAID' or event=='CHAT_MSG_RAID_LEADER' or event=='CHAT_MSG_PARTY' or event=='CHAT_MSG_PARTY_LEADER' then L.Bid(args[1],args[2],args[12])

@@ -367,8 +367,9 @@ local function sendBuff(payload,channel)
     local ok,r=pcall(f,B.prefix,payload,channel);return ok and (r==nil or r==true or r==0)
 end
 function B.Receive(prefix,message,channel,sender)
-    prefix,message,channel,sender=C.Text(prefix),C.Text(message),C.Text(channel),C.Text(sender)
-    if not channel or channel~=N.Channel() or prefix~=B.prefix or not message or not sender then return end
+    if C.Text(prefix)~=B.prefix then return end
+    message,channel,sender=C.Text(message),C.Text(channel),C.Text(sender)
+    if not channel or channel~=N.Channel() or not message or not sender then return end
     if not B.InInstance() or not A.Sync.GuildPeer(sender) then return end
     if message:sub(1,2)=='S;' then
         if channel=='RAID' and A.BuffAlert then A.BuffAlert.Receive(message,sender) end
