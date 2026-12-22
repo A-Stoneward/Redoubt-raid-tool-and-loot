@@ -421,13 +421,40 @@ local function adopt(d,verified,step)
     local bids=localBidsFor(d,verified);S.eventIndex=nil;local base=J.State(verified,step);J.AddSetup(verified,d.pendingSetup);local meta=J.Meta(verified,step)
     J.Apply(d,verified);S.canonical=base;S.meta=meta;S.count=#d.ledger;S.touched={};keepLocalBids(d,bids)
 end
+-- Only the persisted projection can have passed through SavedVariables' decimal
+-- representation. Keep this one-way comparison outside all journal/wire checks.
+local function savedNumberMatches(saved,exact)
+    return type(saved)=='number' and type(exact)=='number'
+        and saved==tonumber(('%.16g'):format(exact))
+end
+local projectedNumbers={before=true,after=true,delta=true}
 local function mismatch(d,verified,step)
     if #d.ledger~=#verified.ledger then return T.Review(('row count %d -> %d'):format(#d.ledger,#verified.ledger)) end
-    for i,e in ipairs(d.ledger)do if step then step() end;if not J.Equal(e,verified.ledger[i])then return T.Difference(d.ledger,verified.ledger,i) end end
-    for k,p in pairs(d.players)do local v=verified.players[k]
-        if p.ep~=(v and v.ep or 0) or p.gp~=(v and v.gp or 50)then return T.Balance(k,p,v) end
+    local corrections={}
+    local function compare(target,key,exact,allowDecimal)
+        if J.Equal(target[key],exact) then return true end
+        if not allowDecimal or not savedNumberMatches(target[key],exact) then return false end
+        corrections[#corrections+1]={target,key,exact}
+        return true
+    end
+    for i,row in ipairs(d.ledger) do
+        if step then step() end
+        local ref=verified.ledger[i]
+        if not J.Equal(row,ref) then
+            local points=ref.kind=='points' or ref.kind=='loot'
+            for key in pairs(row) do
+                if not compare(row,key,ref[key],points and projectedNumbers[key]) then return T.Difference(d.ledger,verified.ledger,i) end
+            end
+            for key in pairs(ref) do if row[key]==nil then return T.Difference(d.ledger,verified.ledger,i) end end
+        end
+    end
+    for k,p in pairs(d.players) do
+        local v=verified.players[k]
+        if not compare(p,'ep',v and v.ep or 0,true) or not compare(p,'gp',v and v.gp or 50,true) then return T.Balance(k,p,v) end
     end
     for k,p in pairs(verified.players)do if not d.players[k] and (p.ep~=0 or p.gp~=50) then return T.Balance(k,nil,p) end end
+    -- Preserve the untouched original for archive() if any later check differs.
+    for _,patch in ipairs(corrections) do patch[1][patch[2]]=patch[3] end
     return false
 end
 -- Stop every consumer of the previous profile before publishing the next
