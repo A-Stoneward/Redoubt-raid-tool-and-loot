@@ -954,7 +954,8 @@ function U.Attendance()
     GameTooltip:Hide();p:Show();U.RefreshAttendance()
 end
 local rosterWidth=L.contentWidth-24
-local columns={{'Character Name',0,350},{'Main',350,230},{'EP',580,110},{'GP',690,110},{'Prio',800,rosterWidth-800}}
+local columns={{'Character Name',0,326},{'Main',326,214},{'EP',540,110},{'GP',650,110},{'Prio',760,rosterWidth-760}}
+local prioBarWidth=columns[5][3]-72
 local sortKeys={'character','player','ep','gp','prio'}
 function U.BuildTable(parent)
     local p=box(parent,0,86,L.contentWidth,704,C.bg); S.CreateRosterPanel(p); U.tablePanel=p
@@ -986,7 +987,7 @@ function U.BuildTable(parent)
         end
         b.cells[5]:SetWidth(48)
         b.prioTrack=b:CreateTexture(nil,'ARTWORK')
-        b.prioTrack:SetSize(48,6);b.prioTrack:SetPoint('RIGHT',-8,0)
+        b.prioTrack:SetSize(prioBarWidth,6);b.prioTrack:SetPoint('RIGHT',-8,0)
         b.prioTrack:SetColorTexture(.16,.15,.13,1)
         b.prioFill=b:CreateTexture(nil,'OVERLAY')
         b.prioFill:SetPoint('LEFT',b.prioTrack,'LEFT');b.prioFill:SetHeight(6)
@@ -2691,7 +2692,7 @@ function U.RefreshTable()
             b.prioTrack:SetShown(not r.pug)
             local fraction=maxPr>0 and math.max(0,r.pr or 0)/maxPr or 0
             b.prioFill:SetShown(not r.pug and fraction>0)
-            if fraction>0 then b.prioFill:SetWidth(48*fraction) end
+            if fraction>0 then b.prioFill:SetWidth(prioBarWidth*fraction) end
         else b:Hide() end
     end
     U.empty:SetText(#filtered==0 and (query~='' and 'No matching characters.' or 'No characters in this view.\nJoin a raid: its members appear automatically.') or '')
