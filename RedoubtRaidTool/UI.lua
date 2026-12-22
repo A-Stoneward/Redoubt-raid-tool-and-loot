@@ -2460,15 +2460,58 @@ function U.Create()
     U.exportSummary=label(exp,'Generate a snapshot of the current profile. WoW uses copy / paste for file transfer.',20,108,PAGE_WIDTH-40,13,C.gold)
     U.exportEdit=scrollText(exp,18,140,PAGE_WIDTH-36,L.contentHeight-208)
     U.exportEdit:SetMaxLetters(A.Backup.MAX_BYTES)
+    local review,prevPage,nextPage
+    local function clearReview()
+        exp:SetScript('OnUpdate',nil)
+        review=nil;prevPage:Hide();nextPage:Hide()
+    end
+    U.ClearReview=clearReview
+    local function showPage(index)
+        local first=review.starts[index]
+        local last=(review.starts[index+1] or (#review.raw+1))-1
+        U.exportEdit:SetText(review.raw:sub(first,last));U.exportEdit:SetFocus();U.exportEdit:HighlightText()
+        review.page=index
+        U.exportSummary:SetText(('%s  /  Part %d of %d  /  Copy parts in order to TXT.'):format(review.title,index,#review.starts))
+        enabled(prevPage,index>1);enabled(nextPage,index<#review.starts)
+    end
+    prevPage=button(exp,'Previous part',PAGE_WIDTH-280,99,124,30,function() if review and review.page and review.page>1 then showPage(review.page-1) end end)
+    nextPage=button(exp,'Next part',PAGE_WIDTH-148,99,124,30,function() if review and review.page and review.page<#review.starts then showPage(review.page+1) end end)
+    clearReview()
+    exp:HookScript('OnHide',function()
+        if review and not review.raw then clearReview();U.exportSummary:SetText('Review preparation cancelled.') end
+    end)
     button(exp,'Review copy',20,L.contentHeight-52,140,32,function()
         A.Safe(function()
             local db=A.Data();local copies=db.guildSync and db.guildSync.reviewCopies
             assert(copies and #copies>0,'No local history was set aside for review.')
-            local i=U.reviewCopyIndex or #copies;if i>#copies then i=#copies end
-            local copy=copies[i];local raw=A.Backup.Encode({format='Redoubt local review',createdAt=copy.at,reason=copy.reason,database=copy.data})
-            U.exportEdit:SetText(raw);U.exportEdit:SetFocus();U.exportEdit:HighlightText()
-            U.exportSummary:SetText(string.format('Local review %d/%d  /  %s  /  %s  Copy to TXT; not importable.',i,#copies,dateText(copy.at),copy.reason))
-            U.reviewCopyIndex=i>1 and i-1 or #copies
+            clearReview();U.discord=nil
+            local i=math.min(U.reviewCopyIndex or #copies,#copies)
+            local copy=copies[i]
+            review={title=('Local review %d/%d  /  %s'):format(i,#copies,dateText(copy.at)),starts={1}}
+            U.exportEdit:SetText('');U.exportSummary:SetText(review.title..'  /  Preparing…')
+            local deadline
+            local function step() if A.HistorySync.CPU()>=deadline then coroutine.yield() end end
+            local job=coroutine.create(function()
+                local raw=A.Backup.Encode({format='Redoubt local review',createdAt=copy.at,reason=copy.reason,database=copy.data},step)
+                local first=1
+                while first+4096<=#raw do
+                    local boundary=first+4096
+                    while raw:byte(boundary)>=128 and raw:byte(boundary)<192 do boundary=boundary-1 end
+                    review.starts[#review.starts+1]=boundary;first=boundary;step()
+                end
+                return raw
+            end)
+            exp:SetScript('OnUpdate',function()
+                if db~=A.Data() then clearReview();return end
+                deadline=A.HistorySync.CPU()+1
+                local ok,raw=coroutine.resume(job)
+                if not ok then clearReview();U.exportSummary:SetText('Review export failed.');A.Print(tostring(raw));return end
+                if coroutine.status(job)=='dead' then
+                    exp:SetScript('OnUpdate',nil);review.raw=raw
+                    prevPage:Show();nextPage:Show();showPage(1)
+                    U.reviewCopyIndex=i>1 and i-1 or #copies
+                end
+            end)
         end)
     end)
     button(exp,'Discord report',172,L.contentHeight-52,152,32,function() U.ShowDiscord() end)
@@ -2477,6 +2520,7 @@ function U.Create()
     button(exp,'Select text',PAGE_WIDTH-406,L.contentHeight-52,160,32,function() U.exportEdit:SetFocus();U.exportEdit:HighlightText() end)
     U.generateBackupButton=button(exp,'Generate backup',PAGE_WIDTH-238,L.contentHeight-52,220,32,function()
         A.Safe(function()
+            clearReview()
             local profile=A.Group.LocalStore().profile
             local raw,summary=A.Backup.Create(A.Data(),A.GuildMembers(),profile,A.Compat.Now())
             U.exportEdit:SetText(raw);U.exportEdit:SetFocus();U.exportEdit:HighlightText()
@@ -2553,6 +2597,7 @@ function U.Reset() U.Create(); U.ApplyPosition(); U.frame:Show(); U.Refresh() en
 -- Revoke confirmations and drafts now, before the next guild can reuse the
 -- same player or raid IDs. The caller redraws after binding the new database.
 function U.ProfileChanged()
+    if U.ClearReview then U.ClearReview() end
     U.LootWarning(nil);U.MainWarning(nil)
     U.discord,U.reviewCopyIndex,U.selected,U.browseLoot=nil,nil,nil,nil
     U.guildList,U.lootList,U.historyList=nil,nil,nil
@@ -2589,7 +2634,7 @@ local function discordMessage()
     U.exportSummary:SetText(string.format('Discord report  /  message %d of %d  /  %d changes  /  Ctrl+C, paste into the channel, then Mark as posted.',i,#r.messages,r.changes))
 end
 function U.ShowDiscord(all)
-    U.Show('Export')
+    U.Show('Export');U.ClearReview()
     A.Safe(function() U.discord={report=A.Discord.Build(A.Data(),all),index=1};discordMessage() end)
 end
 function U.DiscordNext()
