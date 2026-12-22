@@ -563,9 +563,8 @@ function L.Finish(s)
 end
 function L.CanDispose(s)
     local d=A.Data()
-    return s and s.status=='review' and s.raid==d.activeRaid and L.Sessions(d)[s.id]==s
-        and not s.eventID and not s.choice and not s.winner and not s.deliveredAt and now()>=s.endsAt
-        and not next(s.bids) and not next(s.waitingBids or {}) and not next(s.finalBids or {})
+    return s and (s.status=='review' or s.status=='pending') and s.raid==d.activeRaid and L.Sessions(d)[s.id]==s
+        and not s.eventID and not s.winner and not s.deliveredAt and now()>=s.endsAt
         and same(s.owner,C.Actor()) and L.IsML() and A.Access.CanEdit(d)
         and (not A.Group or A.Group.CurrentScope()~=nil)
 end
@@ -573,7 +572,9 @@ function L.Dispose(s,outcome)
     L.Require(s)
     assert(A.Model.LootDestinations[outcome],'Unknown loot destination.')
     if s.status==outcome then return false end
-    assert(L.CanDispose(s),'Only the Master Looter may record this outcome after bidding closes with no interested players.')
+    assert(L.CanDispose(s),'Only the Master Looter may record this outcome after bidding closes and before the award is confirmed.')
+    -- Keep the terminal session compatible with existing journal and group readers.
+    s.bids={};s.choice=nil;s.osBids=nil;s.waitingBids=nil;s.finalBids=nil;s.bidSnapshot=nil
     s.transient=nil;s.status=outcome;s.resolvedAt=now();s.error=nil
     notify(s)
     if A.Group then A.Group.Publish(s,true) end

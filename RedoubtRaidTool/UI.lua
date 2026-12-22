@@ -1206,6 +1206,47 @@ local function showItem(p,o,s)
     fitTooltip(tip,slot);tip:ClearAllPoints();tip:SetPoint(anchor,slot,anchor,0,0)
     p.tipKey,p.tipQuality=ref,quality;p.loading:Hide()
 end
+local function openRecipientPicker(card,session)
+    local picker=U.recipientPicker
+    if not picker then
+        picker=CreateFrame('Button','RedoubtRaidToolRecipientPicker',U.frame);U.recipientPicker=picker
+        picker:SetAllPoints();picker:SetFrameLevel(U.frame:GetFrameLevel()+40)
+        picker:SetScript('OnClick',function(self) self:Hide() end)
+        local panel=CreateFrame('Frame',nil,picker);picker.panel=panel
+        panel:SetPoint('CENTER');panel:SetFrameLevel(picker:GetFrameLevel()+1);panel:EnableMouse(true)
+        fill(panel,C.bg);S.CreateContentPanel(panel)
+        label(panel,'Select raid character',14,10,360,18,C.gold,'section')
+        button(panel,'Close',630,5,80,30,function() picker:Hide() end)
+        picker.rows={}
+        local function refresh()
+            if not picker.card:IsVisible() or picker.card.manageSession()~=picker.session or not A.Loot.CanDispose(picker.session) then picker:Hide();return end
+            local names={}
+            for _,member in ipairs(A.Loot.Roster()) do names[#names+1]=member.name end
+            table.sort(names)
+            panel:SetSize(720,54+math.max(1,math.ceil(#names/3))*30)
+            for i,name in ipairs(names) do
+                local b=picker.rows[i]
+                if not b then
+                    b=button(panel,'',10+((i-1)%3)*234,40+math.floor((i-1)/3)*30,230,28,function(self)
+                        A.Safe(function()
+                            assert(picker.card.manageSession()==picker.session,'Loot session changed.')
+                            A.Loot.Assign(picker.session,self.character)
+                            picker:Hide();U.Refresh()
+                        end)
+                    end,false,14)
+                    picker.rows[i]=b
+                end
+                b.character=name;b.caption:SetText(charLabel(name));b:Show()
+            end
+            for i=#names+1,#picker.rows do picker.rows[i]:Hide() end
+        end
+        picker.refresh=refresh;picker:SetScript('OnEvent',refresh)
+        picker:SetScript('OnHide',function(self) self:UnregisterEvent('GROUP_ROSTER_UPDATE');self.card=nil;self.session=nil end)
+        tinsert(UISpecialFrames,'RedoubtRaidToolRecipientPicker')
+    end
+    picker.card=card;picker.session=session;picker:RegisterEvent('GROUP_ROSTER_UPDATE')
+    picker:Show();picker.refresh()
+end
 local function buildActions(p,parent,w,y,h)
     local footer=box(parent,16,y,w-32,h,C.bg);S.CreateInset(footer)
     local inner=w-64
@@ -1222,12 +1263,11 @@ local function buildActions(p,parent,w,y,h)
     local function session()
         if not p.archive then return A.Group.ManagedSession(p.offer) end
     end
+    p:HookScript('OnHide',function() if U.recipientPicker and U.recipientPicker.card==p then U.recipientPicker:Hide() end end)
     p.manageSession=session
     p.cancel=action('Cancel',0,106,function() A.Loot.Cancel(assert(session())) end)
     p.reassign=action('Other raider…',116,158,function()
-        local s=assert(session())
-        U.Dialog('Select recipient',{{'Character Name',''}},function(v) A.Loot.Assign(s,v[1]) end,
-            'Enter a raid character, including a non-bidder. Confirm the award separately in Active Loot Session.',2,'Select')
+        openRecipientPicker(p,assert(session()))
     end)
     local bidWidth=232
     local bidX=inner-2*bidWidth-10
@@ -1239,8 +1279,8 @@ local function buildActions(p,parent,w,y,h)
         local s=not p.archive and A.Group.OwnSession(p.offer)
         A.Loot.Confirm(assert(s,'This award is no longer pending.'))
     end,true)
-    p.bank=action('Guild Bank',inner-334,162,function() A.Loot.Dispose(assert(session()),'banked') end)
-    p.disenchant=action('Disenchant',inner-162,162,function() A.Loot.Dispose(assert(session()),'disenchanted') end)
+    p.bank=action('Guild Bank',inner-500,138,function() A.Loot.Dispose(assert(session()),'banked') end)
+    p.disenchant=action('Disenchant',inner-352,146,function() A.Loot.Dispose(assert(session()),'disenchanted') end)
     p.undo=action('Undo GP',inner-142,142,function()
         local s=assert(session())
         U.Dialog('Undo loot GP',{{'Reason',''}},function(v) A.Loot.Undo(s,v[1]) end,
@@ -1432,7 +1472,7 @@ function U.RefreshLootView(p,o)
     elseif who then
         action=confirmed and (o.s=='undone' and 'Award reversed' or 'Winner') or 'Selected recipient'
         detail=charLabel(who)..'   /   '..A.Model.DisplayMain(d,main or '—')
-    elseif canDispose then
+    elseif canDispose and #o.r==0 and not next(o.waiting or {}) then
         action='No bids';detail='Choose a destination or another raider.'
     elseif picking then
         action='Select a recipient';detail='Choose a bidder or another raider.'
@@ -2605,7 +2645,7 @@ function U.ProfileChanged()
     U.historyDatabase,U.historySearchCollapsed,U.historyRequests,U.dropDatabase=nil,nil,nil,nil
     U.offset,U.guildOffset,U.lootOffset,U.historyOffset,U.dropOffset=0,0,0,0,0
     if U.dialog then U.dialog.callback=nil end
-    for _,key in ipairs({'dialog','instancePicker','breakPicker','attendancePicker','bossPicker'}) do
+    for _,key in ipairs({'dialog','recipientPicker','instancePicker','breakPicker','attendancePicker','bossPicker'}) do
         local p=U[key]
         if p then p:Hide();p.database=nil end
     end
