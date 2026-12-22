@@ -99,7 +99,7 @@ return function(make,names,main,ranks,clock,advance,link,previous)
     if opts.fast then assert(r.discoveryMatch) end
     if opts.verify then assert(not r.discoveryMatch and r.selected[key(opts.who)].firstSend) end
     if opts.retry then assert(waiting=='subset' and r.retryPeer and r.tried[key(1)]) end
-    if opts.timeout then assert(elapsed>=110 and r.retryPeer and r.tried[key(1)] and r.peers[key(21)]) end
+    if opts.timeout then assert(elapsed<60 and r.retryPeer and r.tried[key(1)] and r.peers[key(21)]) end
     if opts.hold then assert(elapsed>=opts.hold and r.peers[key(21)] and not r.discoveryMatch) end
  end
  local slow={from=1,to=2,frame=.2}
@@ -116,6 +116,7 @@ return function(make,names,main,ranks,clock,advance,link,previous)
  probe('late offer retained through timeout',{[1]={complete,.1},[21]={complete,8.5}},localDB,{from=1,to=2,timeout=true,who=21,frame=.2})
  probe('subset alone',{[1]={short,.1}},localDB,{from=1,to=2,subset=true})
  probe('stale matching challenge',{[1]={localDB,.1,'stale'}},localDB,{none=true})
+ probe('third donor after two subsets',{[1]={short,.1},[21]={short,2},[23]={complete,7}},localDB,{from=1,to=2,who=23,retry=true})
  probe('solo',{},nil,{none=true})
  print('PASS: early selection, late alternatives, exact confirmation and original no-peer deadline')
 end

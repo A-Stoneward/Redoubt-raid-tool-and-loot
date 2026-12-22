@@ -352,6 +352,8 @@ local function projectAll(entries,extra,step,reason)
 end
 local function digest()if not S.digest then S.digest=X.Hash(B.Encode(S.head)):sub(1,32)end;return S.digest end
 local function clearInbox(id)
+    if S.store.deferredOriginals then S.store.deferredOriginals[id]=nil end
+    if S.originalAsked then S.originalAsked[id]=nil end
     local box=S.store.inbox
     if box then box[id]=nil;if not next(box) then S.store.inbox=nil end end
 end
@@ -619,7 +621,7 @@ local function bind(g,scope,d,step)
         S.notesScanned=nil;S.scanAt=nil;S.lastHello=nil;S.members=nil;S.own=nil;S.busy=nil
         S.noteRefresh=nil;S.firstRoster=nil;S.manualAt=nil
         S.historyRun=nil;S.historyAt=nil;S.historyIdle=nil;S.historyLast=nil;S.historyNext=1;S.historyManual=nil
-        S.indexAt=nil;S.independent={};S.inboxCheck=0;S.gapSent={};S.inboxReplay={}
+        S.indexAt=nil;S.independent={};S.inboxCheck=0;S.firstWriteDepsMs=nil;S.nextOriginal=0;S.originalAsked={};S.gapSent={};S.inboxReplay={}
         for id in pairs(S.store.inbox or {}) do S.inboxReplay[#S.inboxReplay+1]=id end
         S.echo={};S.echoAt=nil;S.echoJob=nil;S.seedRecent=true
         S.liveTail=nil;S.liveEcho=nil;S.liveSeen={};S.liveKeys={}
@@ -828,7 +830,9 @@ end
 local function prepare(op)
     assert(not A.LocalHistory.Recovery(S.d),A.LocalHistory.readOnly)
     local k=writer();local old=S.high[k.pk]
+    local firstWriteTime=not k.tip and H.Enabled() and H.CPU()
     local deps,covered=dependencies(k)
+    if firstWriteTime then S.firstWriteDepsMs=H.CPU()-firstWriteTime end
     local recovery=A.LocalHistory.Recovery(S.d)
     assert(not op.mainNotes,'Main links must use the directory.')
     local tick=math.max(S.maxClock,recovery and recovery.clock or 0)
@@ -1089,6 +1093,36 @@ local function envelope(env,checked)
     assert((b.seq==1 and not b.deps[b.pk]) or (b.seq>1 and b.deps[b.pk]))
     assert(checked==env.id or X.Hash(B.Encode(b))==env.id,'Journal integrity check failed.')
 end
+-- Keep only the missing ID and a previously accepted sender. Recover the
+-- original through the existing exact-ID whisper and verify it normally.
+local function deferOriginal(id,peer)
+    if not peer then return end
+    local g=S.store
+    g.deferredOriginals=g.deferredOriginals or {}
+    if not g.deferredOriginals[id] then
+        g.deferredOriginals[id]=peer
+        A.SyncDebug.RecordEvent('awaiting verification',id,peer)
+    end
+end
+local function retryOriginal(t)
+    local pending=S.store.deferredOriginals
+    if not pending or t<(S.nextOriginal or 0) or #S.verifyQueue>=128 then return end
+    S.nextOriginal=t+1
+    local staged=0
+    for _ in pairs(S.staged) do staged=staged+1 end
+    if staged>=1024 then return end
+    S.originalAsked=S.originalAsked or {}
+    for id,peer in pairs(pending) do
+        if S.store.entries[id] or S.staged[id] or archivedNote(id) then
+            pending[id]=nil;S.originalAsked[id]=nil
+        elseif not S.verifying[id] and A.Versions.Allows(peer) and t>=(S.originalAsked[id] or 0) then
+            raw('P?|'..id,peer);S.originalAsked[id]=t+15
+            A.SyncDebug.RecordEvent('requested again',id,peer)
+            return
+        end
+    end
+    if not next(pending) then S.store.deferredOriginals=nil end
+end
 local function stage(env,peer,verified)
     if not currentEntry(env) then return end
     if type(env.id)~='string' or S.store.entries[env.id] or S.staged[env.id] then return end
@@ -1098,7 +1132,7 @@ local function stage(env,peer,verified)
     local b=env.body
     local run=H.run;local traced=run and run.mode=='login' and run.sources and run.sources[env.id]==peer
     if not verified then
-        if #S.verifyQueue>=256 then return end
+        if #S.verifyQueue>=256 then deferOriginal(env.id,peer);return end
         if traced then A.SyncDebug.Step(run,peer,'verifying record');A.SyncDebug.Wait(run,peer,'local content check') end
         local task={id=env.id,co=coroutine.create(function()
             S.FullCheck(env)
@@ -1132,7 +1166,7 @@ local function stage(env,peer,verified)
         if independent then S.independent[env.id]=true end
         local box=S.store.inbox or {};S.store.inbox=box
         if not box[env.id] then box[env.id]=A.Wire.Encode({t='entry',e=env}) end
-    end
+    else deferOriginal(env.id,peer) end
 end
 local function workOne(stop)
     if not (S.verifyQueue and S.verifyQueue[1]) then A.FullHistory.Work(stop);return end
@@ -1423,7 +1457,9 @@ local function handle(obj,peer,row,ch,first)
         -- from a member. Historical relays use the negotiated FullHistory path.
         if ch=='GUILD' and (not officer(row) or C.RosterNameKey(e.body.by)~=C.RosterNameKey(row.name)) then return end
         if ch=='WHISPER' and S.NoteReply(e,peer) then return end
-        if ch=='WHISPER' and not (H.run and H.run.selected[peer]) and not A.Gossip.Expecting(peer) then
+        local exactRetry=S.store.deferredOriginals and S.store.deferredOriginals[e.id]==peer
+            and S.originalAsked and S.originalAsked[e.id] and A.Versions.Allows(peer)
+        if ch=='WHISPER' and not exactRetry and not (H.run and H.run.selected[peer]) and not A.Gossip.Expecting(peer) then
             local req=S.needBoss84 and S.needBoss84[e.id]
             if not (req and req.peer==peer and req.expires>=now() and officer(row) and C.RosterNameKey(e.body.by)==peer and e.body.op and e.body.op.events and e.body.op.events[1].kind=='boss') then return end
             S.needBoss84[e.id]=nil;ch='GUILD'
@@ -1795,7 +1831,7 @@ function S.Tick()
             S.rebuildAt=nil;if S.store.needsProjection then S.FullRebuild() end
         end
     end
-    resumeInbox(now());mark=lap(mark,'rebuild + inbox')
+    resumeInbox(now());retryOriginal(now());mark=lap(mark,'rebuild + inbox')
     if next(S.noteForks) then S.StepNoteRepair() end
     H.Tick();mark=lap(mark,'history + background')
     A.Versions.Tick(raw,S.firstRoster or H.login)

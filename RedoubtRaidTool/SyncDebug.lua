@@ -234,6 +234,9 @@ function D.Text()
         else a[#a+1]=s end
     end
     if cfg.syncRunSnapshot then a[#a+1]=cfg.syncRunSnapshot end
+    if A.Sync.firstWriteDepsMs then
+        a[#a+1]=('First local write: collecting journal dependencies %.2f ms'):format(A.Sync.firstWriteDepsMs)
+    end
     local inbound={}
     for p,c in pairs(A.FullHistory.watch or {}) do
         if #inbound>=40 then break end

@@ -332,7 +332,11 @@ function G.Tick()
         local have=mine(pk10);local best,candidates=0,{}
         for peer,ad in pairs(w.peers) do
             if t-ad.at>FRESH or ad.n<=have or not A.Versions.Allows(peer) then w.peers[peer]=nil
-            else candidates[#candidates+1]=peer;best=math.max(best,ad.n) end
+            else
+                local endSeq=math.min(ad.n,have+8)
+                if endSeq>best then best=endSeq;candidates={} end
+                if endSeq==best then candidates[#candidates+1]=peer end
+            end
         end
         if #candidates==0 then G.want[pk10]=nil
         else

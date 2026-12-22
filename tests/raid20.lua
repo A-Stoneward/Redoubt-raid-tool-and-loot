@@ -1,6 +1,6 @@
 -- Run from repo root: texlua tests/raid20.lua [faults]. No WoW installation needed.
 -- Actual addon protocols and business code; only game APIs, clocks and chat transport are simulated.
-local multi=arg[1]=='multi' or arg[1]=='parallel' or arg[1]=='release100'
+local multi=arg[1]=='raidclose116' or arg[1]=='multi' or arg[1]=='parallel' or arg[1]=='release100'
 local leaders={1,11};local masters={1,11}
 local switched={}
 local function team(i) return switched[i] or (i<=10 and 1 or i<=20 and 2 or 0) end
@@ -147,6 +147,50 @@ wait('guild setup',function()return all(function(c)
     end
     return true
 end) end)
+if arg[1]=='queue116' then
+ local receiver=chars[22];local sync=receiver.Sync
+ local before=receiver.Data().players[main[2]].ep
+ for attempt=1,2 do
+    local event=a.Model.MainPoints(d,main[2],'ep',5,'queue recovery',names[1],clock())
+    a.Sync.Commit(d)
+    local _,id=job(a,event.id);local e=assert(a.Sync.store.entries[id])
+    local message=a.Wire.Encode({t='entry',e=e,season=a.season})
+    local n=math.ceil(#message/178)
+    if attempt==1 then
+       assert(not sync.verifyQueue[1])
+       for i=1,256 do sync.verifyQueue[i]={} end
+    else
+       assert(not next(sync.staged))
+       for i=1,1024 do sync.staged[i]=true end
+    end
+    for part=1,n do
+       sync.Receive(sync.prefix,('J2|111-222-%d|%d|%d|'):format(attempt,part,n)..message:sub(1+(part-1)*178,part*178),'GUILD',names[1])
+    end
+    if attempt==1 then sync.verifyQueue={}
+    else
+       for i=1,1000 do
+          if not sync.verifying[id] then break end
+          sync.Work(receiver.HistorySync.CPU()+10)
+       end
+       for i=1,1024 do sync.staged[i]=nil end
+    end
+    assert(sync.store.deferredOriginals[id] and not sync.store.entries[id])
+    -- Remove the initial broadcast. The receiver must request the exact original.
+    a.Sync.jobs['E:*:'..id]=nil
+    local saw=false;local send=receiver.env.SendAddonMessage
+    receiver.env.SendAddonMessage=function(pre,msg,...)
+       if msg=='P?|'..id then saw=true end
+       return send(pre,msg,...)
+    end
+    wait('deferred original recovered',function()
+       return saw and sync.store.entries[id] and receiver.Data().players[main[2]].ep==before+attempt*5
+    end,100)
+    receiver.env.SendAddonMessage=send
+    assert(history(receiver,event.id)==1)
+ end
+ print('PASS: both queue limits, exact ID request, both awards applied once')
+ return
+end
 if arg[1]=='release108' or arg[1]=='sync114' then
  assert(loadfile('tests/'..arg[1]..'.lua'))()(a,make,names,main,ranks,clock,function(dt)T=T+dt end)
  return
@@ -162,6 +206,32 @@ if multi then
     for j=11,20 do if not db.players[main[j]] then return false end end
     return db.raids[aid] and db.raids[bid] and db.activeRaid==(i<=10 and aid or i<=20 and bid or nil)
  end) end)
+ if arg[1]=='raidclose116' then
+    local solo=chars[21]
+    assert(not pcall(solo.Group.ManageRun,nil,true),'ambiguous close succeeded')
+    assert(not pcall(chars[2].Group.ManageRun,aid,true),'member closed the raid')
+    assert(not pcall(solo.Group.ManageRun,1,true),'unknown ID accepted')
+    ranks[21]='Officer Alt'
+    solo.Group.ManageRun(aid,true)
+    assert(not pcall(solo.Group.ManageRun,aid,true),'duplicate close')
+    wait('remote officer closed A only',function()return all(function(c)
+        return c.Data().raids[aid].finish and not c.Data().raids[bid].finish
+    end) end)
+    assert(b.Group.BoundRaid(b.Data())==bid)
+    solo.Group.ManageRun(nil,true)
+    wait('lone remaining raid closed',function()return all(function(c)
+        local done={}
+        for _,e in ipairs(c.Data().ledger) do
+            if e.kind=='raidEnd' then
+                if e.actor~=names[21] or done[e.raid] then return false end
+                done[e.raid]=true
+            end
+        end
+        return done[aid] and done[bid]
+    end) end)
+    print('PASS: Officer Alt, explicit/implicit close, two raids, permissions, actor and exactly once')
+    return
+ end
  if arg[1]=='parallel' then
     -- A uses Group Loot, B uses ML, while three guild members are not in either raid.
     local prev,shown={},{}

@@ -363,6 +363,9 @@ function T.Detail(c,x,ok)
         'Records: '..counts(t),
         'Protocol (messages/packets/B): '..traffic(t)
     }
+    if c.initiator and t.write then
+        lines[#lines+1]=('Partner selected to first verified store: %.2fs'):format(t.write-t.since)
+    end
     local last=t.progress or t.lastWrite or t.assembled or t.requestQ or t.since
     lines[#lines+1]=('Time since last range/write milestone: %.2fs; local projection %s'):format(
         math.max(0,clock()-last),A.Sync.projectJob and 'running' or A.Sync.store.needsProjection and 'pending' or 'idle')

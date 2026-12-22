@@ -427,8 +427,8 @@ local function finishPull(r,result)
         -- A one-way pull can account for a subset without matching the peer.
         result='subset';r.failure='partner has a subset of local history'
     end
-    if result~='matched' and c and not r.background and not A.Sync.store.conflict and not r.retryPeer then
-        r.tried=r.tried or {[p]=true}
+    if result~='matched' and c and not r.background and not A.Sync.store.conflict then
+        r.tried=r.tried or {};r.tried[p]=true
         local t=clock()
         local other,waiting=loginPeer(r,t)
         if waiting then
@@ -445,7 +445,7 @@ local function finishPull(r,result)
             D.End(r,p,false,r.failure or 'incomplete')
             A.Sync.CloseHistoryPeer(c);c.retired=true
             r.selected={};r.failure=nil
-            r.priorAdds=r.added or 0;r.added=nil;r.applied=nil
+            r.priorAdds=(r.priorAdds or 0)+(r.added or 0);r.added=nil;r.applied=nil
             selectLogin(r,other,t)
             return
         end

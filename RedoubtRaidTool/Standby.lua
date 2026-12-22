@@ -165,6 +165,12 @@ local endRaid=M.EndRaid
 function M.EndRaid(d,actor,stamp)
     local id=d.activeRaid;local r=endRaid(d,actor,stamp);clearAfterEnd(d,id);return r
 end
+local closeGuildRaid=M.CloseGuildRaid
+function M.CloseGuildRaid(d,id)
+    local event=closeGuildRaid(d,id)
+    clearAfterEnd(d,id)
+    return event
+end
 local endDeparted=M.EndDepartedRaid
 function M.EndDepartedRaid(d,m,stamp)
     local r=endDeparted(d,m,stamp);clearAfterEnd(d,m.id);return r

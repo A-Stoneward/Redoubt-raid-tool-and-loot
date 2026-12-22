@@ -1190,6 +1190,15 @@ local function tickPeer(r,c,t)
         end
         resetPass(c);c.pulled=nil;c.openAt=nil
     end
+    if r.fpLogin and not r.background and c.firstSend and not c.probeQueued
+        and t-math.max(c.firstSend,c.at,c.bulkAt or 0,r.applied or 0)>18
+        and not pending(A.Sync) and P.View() then
+        for peer,root in pairs(r.roots or {}) do
+            if peer~=c.peer and root and not (r.tried and r.tried[peer]) and A.Versions.Allows(peer) then
+                fail(c,'idle');return
+            end
+        end
+    end
     if c.fast and not P.View() then c.at=t end -- first migration is sliced and resumable
     if c.probeQueued and not c.firstSend and t-c.start>45 then fail(c,'localQueue');return end
     if t-c.start>1800 or (not (c.probeQueued and not c.firstSend) and t-c.at>110) or not A.Versions.Allows(c.peer) then

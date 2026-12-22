@@ -262,7 +262,7 @@ function G.OnRecord(d,e)
     elseif e.kind=='raidEnd' then
         local raid=d.raids[e.raid];local host=raid.owner or A.Drops.Owner(d,e.raid)
         closeScope(scope(e.raid,raid.start,host))
-        enqueue({t='R',rid=e.raid,start=raid.start,host=host,open=false})
+        if not e.departed then enqueue({t='R',rid=e.raid,start=raid.start,host=host,open=false}) end
         refresh()
     end
     if e.kind=='raidStart' or (e.kind=='raidEnd' and not e.departed) then
@@ -913,13 +913,23 @@ function G.ListRuns()
     end
 end
 function G.ManageRun(id,closing)
-    local d=A.Data();A.Access.Require(d);local r=id and d.raids[id]
+    local d=A.Data();A.Access.Require(d)
+    if closing and not id then
+        id=G.BoundRaid(d)
+        if not id then
+            for candidate,raid in pairs(d.raids) do
+                if not raid.finish and not raid.pendingStart then
+                    if id then G.ListRuns();error('Choose an open raid with /rr raidclose ID.') end
+                    id=candidate
+                end
+            end
+        end
+    end
+    local r=id and d.raids[id]
     assert(r and not r.finish and not r.pendingStart,'Use /rr raids to list valid open raid IDs.')
     local m=lastRun();local own=key(r.owner)==key(C.Actor());local k=raidScope(d,id)
     if closing then
-        if G.BoundRaid(d)==id then return A.Model.EndRaid(d,C.Actor(),now()) end
-        assert(own and not G.Channel() and m and m.id==id and m.left,'Only its former controller can close an abandoned raid while ungrouped.')
-        return A.Model.CloseOrphan(d,id,C.Actor(),now())
+        return A.Model.CloseGuildRaid(d,id)
     end
     assert(G.Channel() and leaderIs(C.Actor()) and (own or (m and m.scope==k and G.Continuity(d,id))),'Only the current group leader with a link to this raid can resume it.')
     assert(not G.CurrentScope() or G.binding==id,'Already bound to a different raid.')

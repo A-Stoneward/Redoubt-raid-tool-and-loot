@@ -521,6 +521,13 @@ function M.CloseOrphan(d,id,actor,stamp)
     A.Access.Require(d);assert(not A.Group.Channel() and d.raids[id] and A.Compat.FullNameKey(d.raids[id].owner)==A.Compat.FullNameKey(A.Compat.Actor()),'Not the former controller.')
     return finishRaid(d,actor,stamp,id,true)
 end
+function M.CloseGuildRaid(d,id)
+    A.Access.Require(d)
+    local raid=d.raids[id]
+    assert(raid and not raid.pendingStart and not raid.finish,'Raid is not open.')
+    local outside=A.Group.BoundRaid(d)~=id
+    return finishRaid(d,A.Compat.Actor(),A.Compat.Now(),id,outside or nil)
+end
 function M.EndRaid(d,actor,stamp)
     if A.Access then A.Access.RequireRaidControl(d) end
     finishRaid(d,actor,stamp)

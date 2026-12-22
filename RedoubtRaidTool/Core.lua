@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.15'
+A.version='1.0.16'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -14,7 +14,7 @@ A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD
 /rr                 open / close
 /rr rm              toggle the independent Raid Monitor
 /rr mains           compare Mains with one online guild member
-/rr raids            list open guild raids; /rr raidresume ID or /rr raidclose ID
+/rr raids            list open guild raids; /rr raidresume ID or /rr raidclose [ID]
 /rr lootclaim ID     take over an open auction as the current ML
 /rr historysync     full history sync with online addon users
 /rr historysync status / cancel     show progress / stop your full sync
@@ -193,7 +193,10 @@ function A.Command(raw)
         return A.Safe(function()
             if cmd=='raids' then A.Group.ListRuns()
             elseif cmd=='lootclaim' then A.Loot.Claim(tonumber(rest))
-            else A.Group.ManageRun(tonumber(rest),cmd=='raidclose') end
+            else
+                assert(rest=='' or rest:match('^%d+$'),'Use a numeric raid ID from /rr raids.')
+                A.Group.ManageRun(tonumber(rest),cmd=='raidclose')
+            end
         end)
     elseif cmd=='historysync' and rest=='status' then
         A.Print(A.HistorySync.run and A.SyncDebug.Brief(A.HistorySync.run) or A.HistorySync.last or 'No history sync running.');return true,true
