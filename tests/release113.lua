@@ -121,6 +121,23 @@ return function(make,names,ranks,clock,advance,previous)
  assert(c.Model.AuthorMain(c.Data(),c.Compat.Actor())=='TestMain')
  assert(c.Journal.Equal(c.db.profiles.Redoubt.guildSync.entries,original.guildSync.entries))
  assert(c.Access.CanEdit(c.Data()) and not officer.Data().players.OldMain)
+ -- Zoning can temporarily hide both guild name and membership on Forever.
+ local h=c.HistorySync
+ local starts={}
+ local start=h.Start
+ h.Start=function(mode,...)
+    local result=start(mode,...)
+    if mode=='login' and h.run then starts[#starts+1]=h.run.trigger end
+    return result
+ end
+ h.World(false,false)
+ change(c,bank,nil,'')
+ assert(not c.Sync.bound and not c.Access.CanEdit(c.Data()))
+ for _=1,40 do step() end
+ change(c,bank,ai,'','Officer Alt')
+ for _=1,160 do step() end
+ assert(#starts==0 and h.reviewed and h.loginConsumed and synced(),'zoning restarted login comparison')
+ print('PASS: missing guild during zoning, same guild recovered without login sync')
  local aiProfile=c.db.profile
  c.Sync.RefreshHistory()
  local run=assert(c.HistorySync.run)
@@ -157,6 +174,7 @@ return function(make,names,ranks,clock,advance,previous)
  assert(c.db.profile==aiProfile and c.Access.CanEdit(c.Data()))
  assert(not pcall(c.Model.MainPoints,d,'OldMain','ep',1,'stale form',names[bank],clock()))
  untilTrue('return to new guild',synced)
+ assert(starts[#starts]=='guild or guild profile changed','missing guild-switch trigger')
  print('PASS: return during transfer, delayed reply, original journal, raids, settings and live rank')
 
  -- Reload with an empty realm throughout. No second profile or partner

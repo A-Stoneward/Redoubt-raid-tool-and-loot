@@ -167,6 +167,7 @@ function D.Live(r)
         ('Queues: outbound %d raw / %d jobs; incoming assemblies %d; content checks %d; unknown roster senders %d; throttled %d times this run; last send failure %s'):format(#(s.queue or {}),count(s.jobs),count(s.rx),#(s.verifyQueue or {}),(diag.unknown or 0)-(r.unknownAtStart or 0),r.throttles or 0,r.sendFailure or 'none'),
         ('Transfer: %d received / %d sent records; %d bytes / %d packets with selected peers; last progress %s'):format(A.SyncTrace.Received(r),r.tx,r.bytes,r.parts,ago(r.usefulAt))
     }
+    if r.trigger then lines[#lines+1]='Login sync trigger: '..r.trigger end
     if r.debug and not r.finalResult then
         local p=r.active or (r.mode=='login' and next(r.selected))
         if p then lines[#lines+1]=A.SyncTrace.Detail(r.selected[p],r.observed[p]) end
@@ -192,6 +193,7 @@ function D.End(r,p,ok,reason)
     local x=p and D.Peer(r,p) or {};local at=clock()
     local lines={('%s %s | %s %s -> %s %s | %s at %s'):format(r.mode,r.id,A.Compat.CharacterLabel(A.Compat.Actor()),A.version,
         p and label(p) or '(discovery)',x.remote or '?',reason or (ok and 'complete' or 'partial'),delta(r,at))}
+    if r.trigger then lines[#lines+1]='Login sync trigger: '..r.trigger end
     local c=p and r.selected[p]
     if r.debug then
         lines[#lines+1]=A.SyncTrace.Detail(c,x,ok)

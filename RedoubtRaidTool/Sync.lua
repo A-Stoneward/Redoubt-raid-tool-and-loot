@@ -479,7 +479,7 @@ local function detach()
     S.displayChanged=nil;S.rebuildAt=nil;S.rebuildReason=nil;S.applyAt=nil
     S.startupMode=nil;S.startupMs=nil;S.dirty=false;S.created={};S.routes={}
     S.d=nil;S.store=nil;S.guild=nil;S.scope=nil;S.noteForks=nil
-    S.selectedDB=nil;S.selectedScope=nil
+    S.selectedDB=nil;S.selectedScope=nil;S.resumeReview=nil
     S.nonce=tostring(C.Now())..'-'..tostring(math.random(1,99999999))
     S.projections={};S.replayCount=0;S.incrementalCount=0
     A.currentRaidMembers=nil;A.currentGuildMembers=nil;A.guildComplete=false
@@ -492,9 +492,13 @@ function S.SelectGuild()
     local g,scope,wait=GP.Current(now())
     if not g then
         S.bindStatus=wait
-        if IsInGuild and not IsInGuild() then S.rejoin=true end
         if not S.suspended then
-            if S.selectedDB then detach();S.rejoin=true end
+            if S.selectedDB then
+                S.suspendedLogin=S.resumeReview or {scope=S.selectedScope,db=S.selectedDB,wanted=H.loginWanted,
+                    consumed=H.loginConsumed,reviewed=H.reviewed,retry=H.retryReview,
+                    interrupted=H.run and H.run.mode=='login'}
+                detach()
+            end
             S.suspended=true;S.guest=M.New();S.refreshProfile=true
         end
         return
@@ -507,20 +511,28 @@ function S.SelectGuild()
     S.conflict=nil
     if S.selectedScope==scope and S.selectedDB==current then return g,scope end
     local name=GP.Choose(db,g,scope)
-    local switched=name~=db.profile or S.rejoin or (S.selectedScope and S.selectedScope~=scope)
+    local prior=S.suspendedLogin
+    local sameBinding=prior and prior.scope==scope and prior.db==db.profiles[name]
+    local switched=name~=db.profile or (prior and not sameBinding) or (S.selectedScope and S.selectedScope~=scope)
     local changed=S.selectedDB or S.suspended
     if changed then
         local wanted=H.loginWanted
         detach()
         H.loginWanted=wanted
     end
-    S.suspended=nil;S.guest=nil;S.rejoin=nil
+    if sameBinding then
+        S.resumeReview=prior
+        H.loginWanted=prior.wanted or H.loginWanted
+        if prior.interrupted then H.loginWanted='resume interrupted login sync' end
+        if not H.loginWanted then H.loginConsumed=prior.consumed;H.login=prior.consumed end
+    end
+    S.suspended=nil;S.guest=nil;S.suspendedLogin=nil
     db.profile=name
     local d=db.profiles[name]
     S.selectedDB=d;S.selectedScope=scope
     if not d.guildSync then d.guildSync={v=3,season=A.season,guild=g,scope=scope,entries={}} end
     if switched then
-        H.loginConsumed=nil;H.loginWanted=true
+        H.loginConsumed=nil;H.loginWanted='guild or guild profile changed'
         local was=current.guildSync and current.guildSync.guild
         S.profileNotice=was and was~=g and ('switched from '..was..' to '..g) or ('selected profile for '..g)
     end
@@ -654,6 +666,9 @@ local function bind(g,scope,d,step)
         S.liveTail=nil;S.liveEcho=nil;S.liveSeen={};S.liveKeys={}
         S.awardRepeat={};if A.AwardDisplay then A.AwardDisplay.Prune(d) end
         S.projectJob=nil;S.projectError=nil;S.verifying={};S.verifyQueue={};S.noteForks={};H.Reset(io);A.Versions.Reset(scope)
+        if S.resumeReview then
+            H.reviewed=S.resumeReview.reviewed;H.retryReview=S.resumeReview.retry;S.resumeReview=nil
+        end
         S.startupMode=fast and 'cached' or 'replay';S.startupMs=math.max(H.CPU()-S.loadingCPU,1000*(now()-S.loadingAt))
         S.loadingStore=nil;S.tail=nil;S.transfer=nil;S.retries={};S.blocked={};S.pendingLive=nil
         S.verifyPeak=nil;S.verifyCPU=nil;S.diag={tx=0,rx=0,unknown=0,parts=0};S.bound=true;S.bindStatus=nil;N.Bind(directoryIO);if A.Group then A.Group.RefreshBinding(d) end
@@ -951,7 +966,7 @@ local function notesReady()
         or H.run or H.loginWanted then return false end
     if H.entered then
         if not H.reviewed then
-            if S.firstRoster and now()>=(H.retryReview or 0) then H.Start('login') end
+            if S.firstRoster and now()>=(H.retryReview or 0) then H.Start('login',nil,'officer notes require history comparison') end
             return false
         end
         if not A.FullHistory.ReadyRoot() then return false end

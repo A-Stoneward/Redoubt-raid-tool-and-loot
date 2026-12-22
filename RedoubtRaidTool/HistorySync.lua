@@ -26,7 +26,7 @@ end
 function H.World(initial,reload)
     D.World(initial,reload)
     if initial or reload then H.entered=true end
-    if initial==true and reload~=true and not H.loginConsumed then H.loginWanted=true end
+    if initial==true and reload~=true and not H.loginConsumed then H.loginWanted=H.loginWanted or 'initial character login' end
 end
 function H.Reset(io)
     H.reviewed=nil;H.retryReview=nil
@@ -39,11 +39,12 @@ function H.Reset(io)
     A.Gossip.Reset()
     H.io=io;H.waitHello={};H.run=nil;H.login=nil;H.watch={};H.enabledPeers={};H.trace={};H.tracePeer={};H.metrics={};H.liveStates={};H.nextTick=0;H.cleanup=0;H.last=nil
 end
-function H.Start(mode,peer)
+function H.Start(mode,peer,reason)
     if H.run then return 'History sync already running: '..D.Brief(H.run)..'. Settings > Copy debug report for details.' end
+    if mode=='login' then reason=reason or (peer and 'background peer comparison') or H.loginWanted or 'history comparison requested' end
     H.login=true;H.loginConsumed=true;H.loginWanted=nil
     local s=A.Sync;s.serial=s.serial+1
-    local r={mode=mode,id=s.nonce..'-'..s.serial,start=clock(),progress=clock(),peers={},selected={},asked={},sending={},last=clock(),peak=0,rx=0,tx=0,bytes=0,parts=0}
+    local r={mode=mode,trigger=reason,id=s.nonce..'-'..s.serial,start=clock(),progress=clock(),peers={},selected={},asked={},sending={},last=clock(),peak=0,rx=0,tx=0,bytes=0,parts=0}
     H.run=r;r.unknownAtStart=s.diag and s.diag.unknown or 0;D.Start(r)
     if mode=='login' then
         A.Versions.announced=true;A.Versions.seen[C.RosterNameKey(C.Actor())]=A.version
