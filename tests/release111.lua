@@ -143,8 +143,10 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link)
         local from,to,anchor,x,y=f:GetPoint()
         assert(from=='CENTER' and (to or f.parent)==parent and (anchor or from)=='CENTER' and (x or 0)==0 and (y or 0)==0)
     end
-    centered(slot,ml.left);centered(tip,slot)
-    assert(slot.w<=ml.left.w and (ml.left.h-slot.h)/2>=93,'tooltip slot overlaps item header')
+    local from,parent,anchor,x,y=slot:GetPoint()
+    assert(from=='TOPLEFT' and parent==ml.left and anchor=='TOPLEFT' and x==21 and y==-105)
+    assert(slot.w==410 and slot.h==586)
+    centered(tip,slot)
     assert(tip.w*tip:GetEffectiveScale()<=slot.w*slot:GetEffectiveScale()+.01)
     assert(tip.h*tip:GetEffectiveScale()<=slot.h*slot:GetEffectiveScale()+.01)
  end

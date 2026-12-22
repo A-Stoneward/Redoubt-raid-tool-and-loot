@@ -2,7 +2,7 @@ local _,A=...
 local S={}; A.Skin=S
 -- Atlas coordinates are source pixels on a padded 1024 x 512 TGA.
 S.theme={borderSize=12,cornerSize=32,sectionGap=10,sidebarIconSize=56,sidebarFontSize=22}
-S.layout={width=1664,height=1000,sidebarWidth=244,contentX=264,contentY=132,contentWidth=944,utilityX=1226,utilityWidth=416,contentHeight=804,commandBar={inset=18,bottom=20,height=36},
+S.layout={width=1664,height=1000,sidebarWidth=244,contentX=264,contentY=132,contentWidth=944,utilityX=1226,utilityWidth=416,contentHeight=804,
     navigation={{id='Raid',title='Raid management',caption='Raid'},{id='Guild',title='Guild overview',caption='Guild'},{id='Loot',title='Award history',caption='Loot'},{id='History',title='History'},{id='Consumables',title='Consumables',caption='Consumes'},{id='Export',title='Export'},{id='Import',title='Import'},{id='Settings',title='Settings'}},
     sections={{id='control',height=288},{id='bosses',height=370},{id='attendance',height=120}}}
 local atlas='Interface\\AddOns\\RedoubtRaidTool\\Media\\UIAtlas.tga'

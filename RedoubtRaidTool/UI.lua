@@ -12,9 +12,6 @@ local BOSS_MATRIX_ROW_HEIGHT=28
 local BOSS_MATRIX_VISIBLE_ROWS=20
 local BOSS_MATRIX_VIEW_HEIGHT=BOSS_MATRIX_ROW_HEIGHT*BOSS_MATRIX_VISIBLE_ROWS
 local PAGE_WIDTH=WINDOW_WIDTH-L.contentX-22
-local commandLayout=L.commandBar or {inset=18,bottom=20,height=36}
-local COMMAND_X,COMMAND_WIDTH=commandLayout.inset,WINDOW_WIDTH-commandLayout.inset*2
-local COMMAND_Y=WINDOW_HEIGHT-commandLayout.bottom-commandLayout.height
 local C={bg={.035,.039,.049,1},panel={.065,.071,.086,1},row={.08,.087,.102,1},line={.16,.17,.19,1},red={.60,.15,.17,1},gold={216/255,189/255,131/255,1},text={231/255,225/255,215/255,1},muted={206/255,198/255,186/255,1}}
 local FONT='Fonts\\FRIZQT__.TTF'
 local FONT_TITLE='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-SemiBold.ttf'
@@ -517,73 +514,6 @@ function U.CreateResizeGrip()
     end)
     b:SetScript('OnLeave',function() GameTooltip:Hide() end)
 end
-function U.RunCommand()
-    local raw=U.commandEdit:GetText():match('^%s*(.-)%s*$')
-    local command=raw
-    if command:sub(1,1)=='/' then
-        local prefix,rest=command:match('^(%S+)%s*(.-)$')
-        prefix=prefix:lower()
-        if prefix~='/rr' and prefix~='/redoubtraid' and prefix~='/redoubt' then
-            U.Status('Pouzij /rr, /redoubt nebo samotny prikaz. Napoveda je v Settings.',true); return
-        end
-        command=rest
-    end
-    if command=='' then U.Status('Zadej prikaz. Napoveda je v Settings.'); return end
-    if U.commandPopup then U.commandPopup:Hide() end
-    local done,handlesOwnConfirmation=A.Command(command)
-    if done then
-        U.commandHistory=U.commandHistory or {}
-        for i=#U.commandHistory,1,-1 do if U.commandHistory[i]==raw then table.remove(U.commandHistory,i) end end
-        table.insert(U.commandHistory,1,raw)
-        if #U.commandHistory>10 then table.remove(U.commandHistory) end
-        U.commandEdit:SetText(''); U.commandEdit:ClearFocus()
-        if not handlesOwnConfirmation then U.Status('Provedeno: '..raw) end
-    end
-end
-function U.ToggleCommandHistory()
-    if U.commandPopup and U.commandPopup:IsShown() then U.commandPopup:Hide(); return end
-    if not U.commandPopup then
-        local overlay=CreateFrame('Button',nil,U.frame); U.commandPopup=overlay
-        overlay:SetAllPoints(); overlay:SetFrameLevel(U.frame:GetFrameLevel()+45)
-        overlay:SetScript('OnClick',function() overlay:Hide() end)
-        local p=box(overlay,COMMAND_X,COMMAND_Y-34,COMMAND_WIDTH,30,C.panel); overlay.panel=p; p:EnableMouse(true)
-        overlay.rows={}
-        overlay.empty=label(p,'No recent commands.',12,7,COMMAND_WIDTH-24,12,C.muted)
-        for i=1,10 do
-            local b=button(p,'',6,6+(i-1)*28,COMMAND_WIDTH-12,26,function(self)
-                U.commandEdit:SetText(self.command); overlay:Hide(); U.commandEdit:SetFocus()
-            end,false,12)
-            b.caption:SetJustifyH('LEFT'); overlay.rows[i]=b
-        end
-    end
-    local p=U.commandPopup; local history=U.commandHistory or {}; local h=math.max(1,#history)*28+12
-    p.panel:ClearAllPoints(); p.panel:SetPoint('TOPLEFT',COMMAND_X,-(COMMAND_Y-4-h)); p.panel:SetHeight(h)
-    p.empty:SetShown(#history==0)
-    for i,b in ipairs(p.rows) do b.command=history[i]; b.caption:SetText(history[i] or ''); b:SetShown(history[i]~=nil) end
-    p:Show()
-end
-function U.BuildCommandBar(parent)
-    local p=box(parent,COMMAND_X,COMMAND_Y,COMMAND_WIDTH,commandLayout.height,C.panel); U.bottom=p
-    local edit,inset=input(p,6,5,COMMAND_WIDTH-132,26,'')
-    U.commandEdit=edit; edit:SetMaxLetters(500)
-    edit:ClearAllPoints(); edit:SetPoint('TOPLEFT',24,-4); edit:SetPoint('BOTTOMRIGHT',-8,4)
-    label(inset,'>',8,4,14,14,C.gold)
-    U.commandPlaceholder=label(inset,'/rr Main +10 ep reason  /  /rr Main -5 gp reason',24,5,COMMAND_WIDTH-176,12,C.muted)
-    local run=CreateFrame('Button',nil,p); U.commandRun=run
-    run:SetSize(82,26); run:SetPoint('TOPLEFT',COMMAND_WIDTH-120,-5); run.bg=fill(run,C.red)
-    S.CreateActionButton(run,'red'); run.caption=label(run,'Run',8,2,66,14,C.text); run.caption:SetJustifyH('CENTER')
-    run:SetScript('OnClick',U.RunCommand)
-    run:SetScript('OnEnter',function(self) S.SetButtonState(self,false,true) end)
-    run:SetScript('OnLeave',function(self) S.SetButtonState(self,false,false) end)
-    U.commandHistoryButton=button(p,'v',COMMAND_WIDTH-32,5,26,26,U.ToggleCommandHistory,false,12)
-    edit:SetScript('OnEnterPressed',U.RunCommand)
-    edit:SetScript('OnEscapePressed',function(self) self:ClearFocus(); if U.commandPopup then U.commandPopup:Hide() end end)
-    edit:SetScript('OnTextChanged',function(self)
-        local hasText=self:GetText():match('%S')~=nil
-        U.commandPlaceholder:SetShown(not hasText); enabled(run,hasText)
-    end)
-    enabled(run,false)
-end
 function U.Dialog(title,fields,callback,note,noteLines,actionLabel)
     if U.attendancePicker then U.attendancePicker:Hide() end
     if U.bossPicker then U.bossPicker:Hide() end
@@ -991,7 +921,6 @@ function U.Attendance()
     if U.dialog then U.dialog:Hide() end
     if U.breakPicker then U.breakPicker:Hide() end
     if U.bossPicker then U.bossPicker:Hide() end
-    if U.commandPopup then U.commandPopup:Hide() end
     if not U.attendancePicker then
         local p=CreateFrame('Button','RedoubtRaidToolAttendancePicker',U.frame);U.attendancePicker=p
         p:SetAllPoints();p:SetFrameLevel(U.frame:GetFrameLevel()+40);fill(p,{0,0,0,.75})
@@ -1187,7 +1116,7 @@ local green={.52,.90,.58,1}
 local function gpText(n) return n~=nil and (n..' GP') or '—' end
 local function right(f) f:SetJustifyH('RIGHT');return f end
 local function fitTooltip(tip,slot)
-    local scale=math.min(1.35,slot:GetWidth()/math.max(1,tip:GetWidth()),slot:GetHeight()/math.max(1,tip:GetHeight()))
+    local scale=math.min(slot.fillAvailable and math.huge or 1.35,slot:GetWidth()/math.max(1,tip:GetWidth()),slot:GetHeight()/math.max(1,tip:GetHeight()))
     if scale>0 and math.abs(tip:GetScale()-scale)>.0001 then tip:SetScale(scale) end
 end
 local function line(parent,x,y,w)
@@ -1206,9 +1135,10 @@ local function buildItem(p,w,h)
     if p.archive then
         slot:SetPoint('TOPLEFT',16,-header);slot:SetSize(w-32,priceY-header-10)
     else
-        -- Symmetric clearance keeps long tips below the title while centering
-        -- the item on the whole panel, including its header.
-        slot:SetPoint('CENTER',left,'CENTER',0,0);slot:SetSize(w-32,h-2*header)
+        -- Active session layout uses the exported margins inside the item panel.
+        slot:SetPoint('TOPLEFT',left,'TOPLEFT',21,-105)
+        slot:SetSize(w-44,h-126)
+        slot.fillAvailable=true
     end
     p.loading=label(slot,'Loading item…',0,20,w-32,15,C.muted);p.loading:SetJustifyH('CENTER')
     -- The client's ordinary GameTooltip belongs to whatever is under the
@@ -2472,7 +2402,6 @@ function U.Create()
         return ap
       end,
     })
-    U.BuildCommandBar(f)
     U.BuildGuild(f)
     U.BuildLoot(f)
     -- History page: the same dark frame and alternating rows as Standings.
@@ -2590,7 +2519,7 @@ function U.Create()
     -- Additional pages can be supplied by navigation entries without editing the shell.
     for _,item in ipairs(L.navigation) do if item.build and not U.pages[item.id] then U.pages[item.id]=item.build(f,L,U) end end
     U.CreateResizeGrip()
-    f:SetScript('OnHide',function() U.StopResize(); if U.instancePicker then U.instancePicker:Hide() end; if U.dialog then U.dialog:Hide() end; if U.breakPicker then U.breakPicker:Hide() end; if U.bossPicker then U.bossPicker:Hide() end; if U.attendancePicker then U.attendancePicker:Hide() end; if U.commandPopup then U.commandPopup:Hide() end; GameTooltip:Hide() end)
+    f:SetScript('OnHide',function() U.StopResize(); if U.instancePicker then U.instancePicker:Hide() end; if U.dialog then U.dialog:Hide() end; if U.breakPicker then U.breakPicker:Hide() end; if U.bossPicker then U.bossPicker:Hide() end; if U.attendancePicker then U.attendancePicker:Hide() end; GameTooltip:Hide() end)
     tinsert(UISpecialFrames,'RedoubtRaidToolFrame'); U.ApplyPosition(); f:Hide()
 end
 function U.ApplyPosition()
@@ -2606,11 +2535,11 @@ function U.Reset() U.Create(); U.ApplyPosition(); U.frame:Show(); U.Refresh() en
 -- same player or raid IDs. The caller redraws after binding the new database.
 function U.ProfileChanged()
     U.LootWarning(nil);U.MainWarning(nil)
-    U.discord,U.reviewCopyIndex,U.commandHistory,U.selected,U.browseLoot=nil,nil,nil,nil,nil
+    U.discord,U.reviewCopyIndex,U.selected,U.browseLoot=nil,nil,nil,nil
     U.historyDatabase,U.historySearchCollapsed,U.historyRequests,U.dropDatabase=nil,nil,nil,nil
     U.offset,U.guildOffset,U.lootOffset,U.historyOffset,U.dropOffset=0,0,0,0,0
     if U.dialog then U.dialog.callback=nil end
-    for _,key in ipairs({'dialog','instancePicker','breakPicker','attendancePicker','bossPicker','commandPopup'}) do
+    for _,key in ipairs({'dialog','instancePicker','breakPicker','attendancePicker','bossPicker'}) do
         local p=U[key]
         if p then p:Hide();p.database=nil end
     end
@@ -2624,7 +2553,7 @@ function U.ProfileChanged()
     p.card:Hide()
     U.pointSettings.database=nil;U.pointSettings.dirty=false
     for _,edit in ipairs(U.pointSettings.fields) do edit:ClearFocus() end
-    for _,edit in ipairs({U.commandEdit,U.exportEdit,U.importEdit,U.helpEdit}) do edit:ClearFocus();edit:SetText('') end
+    for _,edit in ipairs({U.exportEdit,U.importEdit,U.helpEdit}) do edit:ClearFocus();edit:SetText('') end
     U.helpEdit:SetText(A.Help);U.exportSummary:SetText('Generate a snapshot of the current profile.')
     for _,edit in ipairs({U.search,U.guildSearch,U.lootSearch,U.historySearch}) do
         -- Search handlers rebuild views, so suppress them during detachment.
@@ -2654,7 +2583,7 @@ function U.DiscordDone()
     if U.exportSummary then U.exportSummary:SetText('Discord: '..n..' history events marked as posted. The next report starts after them.') end
 end
 function U.Show(view)
-    U.Create(); if U.commandPopup and view~=U.view then U.commandPopup:Hide() end; U.view=view or 'Raid'; U.offset=0; U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.frame:Show(); U.Refresh()
+    U.Create(); U.view=view or 'Raid'; U.offset=0; U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.frame:Show(); U.Refresh()
     if U.view=='Export' then U.exportEdit:SetFocus(); U.exportEdit:HighlightText() end
 end
 function U.Toggle()
@@ -2869,7 +2798,7 @@ function U.Refresh()
     for name,p in pairs(U.pages) do p:SetShown(name==U.view and not (name=='Raid' and U.lootTabShown)) end
     for name,b in pairs(U.nav) do b.active=name==U.view; S.SetButtonState(b,b.active,false) end
     local hasTable=U.view=='Raid'
-    U.shared:SetShown(hasTable);U.bottom:Show()
+    U.shared:SetShown(hasTable)
     if hasTable then U.LayoutTable() end
     U.title:SetText(viewNames[U.view] or U.view)
     U.subtitle:SetText(U.view=='Raid' and (raid and (raid.name..(d.activeRaid and '  /  raid active' or '  /  completed')) or 'Join a raid: members and officer-confirmed player accounts load automatically.') or ({Guild='Guild players and their shared balances.',Loot='Drops, recipients and GP / newest first.',Consumables='Approved raid consumables by class and specialization.',History='EP / GP history grouped by raid / local time.',Export='Back up the whole guild and its complete history.',Import='Restore guild state and complete history from a backup.',Settings='Display settings, commands and client diagnostics.',Tools='Standby EP, readiness, trade timers, deaths, season stats, audit and invites.'})[U.view] or '')
