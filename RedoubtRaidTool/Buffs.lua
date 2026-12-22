@@ -473,35 +473,40 @@ function B.Presence(unit)
 end
 function B.Snapshot()
     local rows={};if not B.InInstance() then return rows end;B.ResolveNames()
-    local counts=providers();local current={};local own=N.Key(C.Identity('player'))
+    local counts,units={},{};local current={};local own=N.Key(C.Identity('player'))
     for _,unit in ipairs(N.Units()) do
         local name=C.Identity(unit)
         if name then
             local key=N.Key(name);current[key]=true
             local _,token;local ok,localized,class,id=pcall(UnitClass,unit);if ok then token=C.ClassToken(class,localized,id) end
             local present,reason=B.Presence(unit)
-            local peer=reports[key];local cached=present and key==own and B.own
-            local row={name=name,class=token,states=cached and cached.auras or (present and not peer and B.Auras(unit)) or unknown(),excluded=not present,absence=reason}
-            if present then
-                local values=cached and cached.values
-                if peer then for j=1,7 do row.states[B.columns[j].key]=state(peer.raid:sub(j,j)) end
-                elseif not cached then local profile=B.Profile(unit,token);B.ApplyProfile(row.states,token,profile)
-                    if key==own then values=localCheck(token,profile,row.states) end
-                end
-                row.states=B.ForSetup(row.states,counts)
-                row.missing=values and values.missing
-                row.weaponHands=values and values.weaponHands or (not values and peer and peer.weaponHands)
-                if not values and peer and peer.mask then
-                    row.missing={};for i,k in ipairs(detailKeys) do if peer.mask:sub(i,i)=='1' then row.missing[k]=true end end
-                end
-                for i,k in ipairs(A.Consumables.keys) do
-                    local code=values and values[k] or peer and peer.codes:sub(i,i) or 'U'
-                    if k=='special' and token=='MAGE' and code=='A' then code='U' end -- older peers did not check scrolls
-                    row.states[k]=state(code)
-                end
-            end
-            rows[#rows+1]=row
+            units[#units+1]={unit=unit,name=name,key=key,token=token,present=present,reason=reason}
+            if present and token then counts[token]=(counts[token] or 0)+1 end
         end
+    end
+    for _,u in ipairs(units) do
+        local unit,name,key,token,present,reason=u.unit,u.name,u.key,u.token,u.present,u.reason
+        local peer=reports[key];local cached=present and key==own and B.own
+        local row={name=name,class=token,states=cached and cached.auras or (present and not peer and B.Auras(unit)) or unknown(),excluded=not present,absence=reason}
+        if present then
+            local values=cached and cached.values
+            if peer then for j=1,7 do row.states[B.columns[j].key]=state(peer.raid:sub(j,j)) end
+            elseif not cached then local profile=B.Profile(unit,token);B.ApplyProfile(row.states,token,profile)
+                if key==own then values=localCheck(token,profile,row.states) end
+            end
+            row.states=B.ForSetup(row.states,counts)
+            row.missing=values and values.missing
+            row.weaponHands=values and values.weaponHands or (not values and peer and peer.weaponHands)
+            if not values and peer and peer.mask then
+                row.missing={};for i,k in ipairs(detailKeys) do if peer.mask:sub(i,i)=='1' then row.missing[k]=true end end
+            end
+            for i,k in ipairs(A.Consumables.keys) do
+                local code=values and values[k] or peer and peer.codes:sub(i,i) or 'U'
+                if k=='special' and token=='MAGE' and code=='A' then code='U' end -- older peers did not check scrolls
+                row.states[k]=state(code)
+            end
+        end
+        rows[#rows+1]=row
     end
     for key in pairs(B.profiles) do if not current[key] then B.profiles[key]=nil end end
     table.sort(rows,function(a,b) return a.name:lower()<b.name:lower() end);return rows

@@ -178,5 +178,15 @@ return function(A,rid,initOnly)
  assert(not card.offspec:IsShown() and card.rows[2].winnerBadge:IsShown() and card.cost.txt=='19 GP' and card.bidType.txt=='Offspec')
  assert(cells[4].txt=='5' and x(cells[4])+cells[4].w<=x(card.rows[2].winnerBadge),'Winner overlaps Priority')
  assert(A.ToolsUI.panels.audit and A.ToolsUI.panels.invite and U.lootSlider)
+ U.Show('Guild')
+ local count=A.Model.AccountRows
+ A.Model.AccountRows=function()error('scroll rebuilt guild accounts')end
+ U.ScrollGuild(1)
+ A.Model.AccountRows=count
+ U.Show('Loot')
+ local awards=A.Drops.AwardHistory
+ A.Drops.AwardHistory=function()error('scroll rebuilt loot archive')end
+ U.lootSlider.scripts.OnValueChanged(U.lootSlider,1)
+ A.Drops.AwardHistory=awards
  print('PASS: original shell, 9 pages including Tools; earned attendance EP visible, no summary')
 end

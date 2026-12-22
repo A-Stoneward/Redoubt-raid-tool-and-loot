@@ -473,13 +473,14 @@ function D.AwardHistory(db)
             displayName=award and award.reason and award.reason:match('^Loot award: (.+)$'),
             bagGUID=(s and s.guid) or (e and e.itemGUIDs and e.itemGUIDs[unit or 1]),key=k,unit=unit or 1}
     end
+    local groups=A.DropDisplay and A.DropDisplay.ByRaid(db)
     local archives={};for id,r in pairs(db.raids) do archives[id]=r end
-    for _,v in pairs(db.guildSync and db.guildSync.dropDisplay or {}) do
-        if not archives[v.raid] then archives[v.raid]={name=v.raidName} end
+    for id,group in pairs(groups or {}) do
+        if not archives[id] then archives[id]={name=group[1].raidName} end
     end
     for id,r in pairs(archives) do
         local ix=byRaid[id]
-        for i,e in ipairs(A.DropDisplay and A.DropDisplay.Rows(db,id,r.drops or {}) or r.drops or {}) do
+        for i,e in ipairs(A.DropDisplay and A.DropDisplay.Rows(db,id,r.drops or {},groups) or r.drops or {}) do
             local k=D.RowKey(e,i)
             for unit=1,e.quantity do
                 local bag=e.itemGUIDs and e.itemGUIDs[unit]

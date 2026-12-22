@@ -1571,10 +1571,10 @@ function U.BuildLoot(parent)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
         if U.updatingLootSlider then return end
-        U.lootOffset=math.floor(value+.5);U.RefreshLoot()
+        U.lootOffset=math.floor(value+.5);U.PaintLoot()
     end)
     slider:EnableMouseWheel(true);slider:SetScript('OnMouseWheel',function(_,delta) slider:SetValue(U.lootOffset-delta*3) end)
-    p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta) if p.detail and p.detail:IsShown() then return end;U.lootOffset=math.max(0,math.min(math.max(0,(U.lootTotal or 0)-15),U.lootOffset-delta*3));U.RefreshLoot() end)
+    p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta) if p.detail and p.detail:IsShown() then return end;U.lootOffset=math.max(0,math.min(math.max(0,(U.lootTotal or 0)-15),U.lootOffset-delta*3));U.PaintLoot() end)
 end
 end
 function U.RefreshLoot()
@@ -1595,6 +1595,12 @@ function U.RefreshLoot()
         local haystack=table.concat({charLabel(entry.character) or '',entry.character or '',entry.main or '',entry.item or '',name,when,entry.raidName or '',entry.source or '',entry.state or ''},' '):lower()
         if query=='' or haystack:find(query,1,true) then list[#list+1]={entry=entry,name=name,link=link,quality=quality,icon=icon,when=when} end
     end
+    U.lootList=list
+    U.PaintLoot()
+end
+function U.PaintLoot()
+    local list=U.lootList;if not list then return end
+    local db=A.Data();local query=U.lootSearch:GetText():lower()
     U.lootTotal=#list;U.lootOffset=math.max(0,math.min(U.lootOffset or 0,math.max(0,#list-15)))
     U.updatingLootSlider=true
     U.lootSlider:SetMinMaxValues(0,math.max(0,#list-15));U.lootSlider:SetValue(U.lootOffset)
@@ -2130,7 +2136,7 @@ local function guildSortValue(row,key)
     else return row[key] or 0 end
 end
 function U.ScrollGuild(delta)
-    U.guildOffset=math.max(0,math.min(math.max(0,(U.guildTotal or 0)-GUILD_PAGE_SIZE),(U.guildOffset or 0)+delta));U.RefreshGuild()
+    U.guildOffset=math.max(0,math.min(math.max(0,(U.guildTotal or 0)-GUILD_PAGE_SIZE),(U.guildOffset or 0)+delta));U.PaintGuild()
 end
 local function guildCharacterTooltip(self)
     local entry=self.character;if not entry then return end
@@ -2227,7 +2233,7 @@ function U.BuildGuild(parent)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
         if U.updatingGuildSlider then return end
-        U.guildOffset=math.floor(value+.5);U.RefreshGuild()
+        U.guildOffset=math.floor(value+.5);U.PaintGuild()
     end)
     slider:EnableMouseWheel(true);slider:SetScript('OnMouseWheel',function(_,delta) U.ScrollGuild(-delta*3) end)
     p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta) U.ScrollGuild(-delta*3) end)
@@ -2250,6 +2256,13 @@ function U.RefreshGuild()
         return a.primary.character<b.primary.character
     end)
     for i,b in ipairs(U.guildHeaders) do b.caption:SetTextColor(unpack(U.guildSort==guildSortKeys[i] and C.gold or C.text)) end
+    if U.view=='Guild' and U.frame and U.frame:IsVisible() then A.MainDirectory.Visible(rows) end
+    U.guildList=rows;U.guildCanManage=manage
+    U.PaintGuild()
+end
+function U.PaintGuild()
+    local rows=U.guildList;if not rows then return end
+    local manage=U.guildCanManage
     U.guildTotal=#rows;U.guildOffset=math.max(0,math.min(U.guildOffset or 0,math.max(0,#rows-GUILD_PAGE_SIZE)))
     for i,row in ipairs(U.guildRows) do
         local data=rows[U.guildOffset+i];row.data=data
@@ -2283,7 +2296,6 @@ function U.RefreshGuild()
     U.guildSlider:EnableMouse(#rows>GUILD_PAGE_SIZE);U.guildSlider:SetAlpha(#rows>GUILD_PAGE_SIZE and 1 or .35)
     U.updatingGuildSlider=false
     local sortLabel=U.guildSort=='pr' and 'Prio' or U.guildSort:sub(1,1):upper()..U.guildSort:sub(2)
-    if U.view=='Guild' and U.frame and U.frame:IsVisible() then A.MainDirectory.Visible(rows) end
     U.guildCount:SetText(string.format('%d-%d / %d  /  %s: %s',#rows>0 and U.guildOffset+1 or 0,math.min(U.guildOffset+GUILD_PAGE_SIZE,#rows),#rows,sortLabel,U.guildDescending and 'descending' or 'ascending'))
 end
 function U.Create()
@@ -2536,7 +2548,7 @@ function U.Reset() U.Create(); U.ApplyPosition(); U.frame:Show(); U.Refresh() en
 function U.ProfileChanged()
     U.LootWarning(nil);U.MainWarning(nil)
     U.discord,U.reviewCopyIndex,U.selected,U.browseLoot=nil,nil,nil,nil
-    U.historyList=nil
+    U.guildList,U.lootList,U.historyList=nil,nil,nil
     U.historyDatabase,U.historySearchCollapsed,U.historyRequests,U.dropDatabase=nil,nil,nil,nil
     U.offset,U.guildOffset,U.lootOffset,U.historyOffset,U.dropOffset=0,0,0,0,0
     if U.dialog then U.dialog.callback=nil end

@@ -147,7 +147,7 @@ function W.Tick(k)
         if h.dirty or h.ref~=raid or h.rev~=raid.dropRevision or h.loot~=db.lootSessions then
             h.dirty=nil;h.loot=db.lootSessions;pack(h,db,id,raid)
         end
-        if h.sent and G.clock-h.sent>=20 then heartbeat(h) end
+        if h.sent and G.clock-h.sent>=60 then heartbeat(h) end
     else
         W.Archive(db,k)
         W.host=nil

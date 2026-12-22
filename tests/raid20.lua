@@ -147,6 +147,43 @@ wait('guild setup',function()return all(function(c)
     end
     return true
 end) end)
+if arg[1]=='directory118' then
+ local n=a.MainDirectory
+ local raw=n.io.raw
+ local broadcasts=0
+ n.io.raw=function(msg,...)
+    if msg:sub(1,4)=='M9~|' then broadcasts=broadcasts+1 end
+    return raw(msg,...)
+ end
+ n.rosterStamp=T;n.beacon=0;n.Tick(true)
+ while n.work[1] do n.Work() end
+ local root=assert(n.cached).hash
+ local msg='M9~|'..a.season..'|'..root
+ n.beacon=T+1;n.Raw(msg,names[21],true,'GUILD')
+ assert(n.beacon>=T+90 and n.beacon<=T+108)
+ local due=n.beacon
+ n.Raw(msg,names[23],false,'GUILD')
+ n.Raw('M9~|'..a.season..'|'..string.rep('0',32),names[21],true,'GUILD')
+ assert(n.beacon==due)
+ n.announce=true;n.beacon=T
+ n.Raw(msg,names[21],true,'GUILD');assert(n.beacon==T)
+ local prior=broadcasts;n.Tick(true)
+ while n.work[1] do n.Work() end
+ assert(broadcasts==prior+1)
+ -- Exercise the real event handler with both events in one coalescing window.
+ local env=a.env;local timer
+ env.C_Timer={After=function(_,fn)assert(not timer);timer=fn end}
+ assert(loadfile('RedoubtRaidTool/Core.lua','t',env))('RRT',a)
+ local scans,localReads=0,0
+ a.RefreshClasses=function()scans=scans+1 end
+ a.Model.SyncRaid=function()localReads=localReads+1;return {} end
+ a.eventFrame:OnEvent('GROUP_ROSTER_UPDATE');timer();timer=nil
+ assert(scans==0 and localReads==1)
+ a.eventFrame:OnEvent('GUILD_ROSTER_UPDATE');a.eventFrame:OnEvent('GROUP_ROSTER_UPDATE')
+ timer();assert(scans==1 and localReads==1)
+ print('PASS: M9 matching officer, changed directory, coalesced guild and group events')
+ return
+end
 if arg[1]=='discovery117' then
  local id=a.Model.StartRaid(d,'UBRS',names[1],clock());a.Sync.Commit(d)
  wait('initial announcement',function()return chars[2].Data().activeRaid==id end)

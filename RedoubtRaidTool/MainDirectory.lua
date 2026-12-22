@@ -331,6 +331,11 @@ local function complete(r)
     finish(r,'complete')
     if A.Access.CanEdit(A.Sync.d) then A.Sync.notesScanned=nil;A.Sync.scanAt=clock()+1 end
 end
+local function postpone(root)
+    if not N.announce and N.cached and N.cached.hash==root and A.Access.CanEdit(A.Sync.d) then
+        N.beacon=clock()+90+math.random()*18
+    end
+end
 function N.Raw(m,peer,rank,ch)
     if m:sub(1,2)~='M9' or m:sub(1,4)=='M9D|' or m:sub(1,4)=='M9L|' then return false end
     countio('rx',#m);local t=clock()
@@ -338,6 +343,7 @@ function N.Raw(m,peer,rank,ch)
     if root then
         if ch=='GUILD' and rank and tonumber(season)==A.season and valid(root,32) then
             N.heard[peer]=N.checked[peer]~=root and root or nil
+            postpone(root)
         end
         return true
     end
@@ -374,9 +380,10 @@ function N.Tick(ready)
     -- Only officers advertise, and a matching digest needs no response.
     if ready and (N.rosterStamp or N.announce) and t>=(N.beacon or 0) and A.Access.CanEdit(A.Sync.d) then
         N.beacon=t+90
+        local due=N.beacon
         schedule(function()
             local pin=snapshot()
-            if (N.rosterStamp or N.announce) and pin.n>0 and A.Access.CanEdit(A.Sync.d) then
+            if (N.beacon==due or N.announce) and (N.rosterStamp or N.announce) and pin.n>0 and A.Access.CanEdit(A.Sync.d) then
                 N.announce=nil
                 N.io.raw('M9~|'..A.season..'|'..pin.hash)
             end
@@ -385,7 +392,7 @@ function N.Tick(ready)
     if ready and N.asked and not N.rx and next(N.heard) and t>=(N.hintAt or 0) then
         local peer,root=next(N.heard);N.heard[peer]=nil;N.hintAt=t+1
         schedule(function()
-            if snapshot().hash==root then N.checked[peer]=root
+            if snapshot().hash==root then N.checked[peer]=root;postpone(root)
             elseif not N.rx and N.checked[peer]~=root then
                 N.hintAt=clock()+8;N.Query('directory changed',root)
             end

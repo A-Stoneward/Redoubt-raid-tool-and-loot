@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.0.17'
+A.version='1.0.18'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -257,12 +257,23 @@ function A.Command(raw)
     return ok,handlesOwnConfirmation
 end
 local frame=CreateFrame('Frame'); A.eventFrame=frame
-local rosterQueued,wantGuild=false,false
+local rosterQueued,wantGuild,observeGuild=false,false,false
 local function refreshRoster()
-    local request=wantGuild;rosterQueued=false;wantGuild=false
-    A.Safe(function() A.RefreshClasses(request) end)
+    local request,observe=wantGuild,observeGuild
+    rosterQueued,wantGuild,observeGuild=false,false,false
+    A.Safe(function()
+        if observe then
+            A.RefreshClasses(request)
+        else
+            local d=A.Data()
+            A.currentRaidMembers=A.Model.SyncRaid(d,A.RaidRoster(),A.GuildMembers(),A.Compat.Actor(),A.Compat.Now(),A.guildComplete,true)
+        end
+        local ui=A.UI
+        if ui and ui.frame and ui.frame:IsVisible() and (ui.view=='Raid' or observe and ui.view=='Guild') then ui.Refresh() end
+    end)
 end
-local function scheduleRoster(request)
+local function scheduleRoster(request,observe)
+    observeGuild=observeGuild or observe
     wantGuild=wantGuild or request
     if rosterQueued then return end
     rosterQueued=true
@@ -354,6 +365,6 @@ frame:SetScript('OnEvent',function(_,event,name,success)
         -- Coalesce roster events and refresh live identities for the UI.
         local world=event=='PLAYER_ENTERING_WORLD' or event=='PLAYER_GUILD_UPDATE'
         if world and A.UI and A.UI.CreateMinimapButton then A.UI.CreateMinimapButton() end
-        scheduleRoster(world or event=='GROUP_ROSTER_UPDATE')
+        scheduleRoster(world,world or event=='GUILD_ROSTER_UPDATE')
     end
 end)
