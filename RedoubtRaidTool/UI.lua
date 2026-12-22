@@ -2780,11 +2780,11 @@ function U.ScrollHistory(delta)
     U.historyOffset=math.max(0,math.min(math.max(0,(U.historyTotal or 0)-HISTORY_ROWS),U.historyOffset+delta));U.PaintHistory()
 end
 local function historyFolderTitle(folder)
+    if folder.outside then return folder.name end
     local prefix=date('%d.%m.%Y',folder.time)..'  '..folder.name..(folder.owner and (' · '..charLabel(folder.owner)) or '')..'  /  '
     local a=date('%H:%M',folder.time)
     local b=folder.finish and date(date('%Y%m%d',folder.time)==date('%Y%m%d',folder.finish) and '%H:%M' or '%d.%m.%Y %H:%M',folder.finish)
     if folder.pendingStart then return prefix..'Raid start pending' end
-    if folder.outside then return prefix..a..(b and folder.finish~=folder.time and ' - '..b or '') end
     return prefix..'Start '..a..'  /  End '..(b or (folder.ongoing~=false and 'in progress' or 'not recorded'))
 end
 function U.ToggleHistoryGroup(id)

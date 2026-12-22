@@ -565,21 +565,16 @@ function M.Standings(d,names,live)
 end
 -- Public history is a read-only projection; full raid state remains restorable.
 function M.ActivityHistory(d)
-    local rows,raidFor,gapFor,active,lastRaid={},{},{},nil,0
+    local rows,raidFor,active={},{},nil
     local position={}
     local changedRaids={}
     -- Old manual EP/GP entries did not store a raid ID. Reconstruct association
     -- from ledger order (not timestamps, which can overlap), without rewriting it.
     for i,e in ipairs(d.ledger) do
         position[e.id]=i
-        if e.kind=='raidStart' then active=e.id;lastRaid=e.id end
-        raidFor[e.id]=e.raid or (not e.syncExplicitScope and active);gapFor[e.id]='outside:'..lastRaid
-        -- A decay is its own milestone, never part of either outside time range.
-        if e.kind=='decay' then
-            raidFor[e.id]=nil
-            lastRaid='decay:'..e.id
-            gapFor[e.id]='milestone:'..e.id
-        end
+        if e.kind=='raidStart' then active=e.id end
+        raidFor[e.id]=e.raid or (not e.syncExplicitScope and active)
+        if e.kind=='decay' then raidFor[e.id]=nil end
         if raidFor[e.id] and (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) then changedRaids[raidFor[e.id]]=true end
         if e.kind=='raidEnd' then active=nil end
     end
@@ -588,8 +583,8 @@ function M.ActivityHistory(d)
     local epAfter,recorded={},{}
     for i=#d.ledger,1,-1 do
         local e=d.ledger[i]
-        if (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) and not e.decay then rows[#rows+1]={kind='points',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]}
-        elseif e.kind=='decay' then rows[#rows+1]={kind='decay',event=e,raidID=raidFor[e.id],gapID=gapFor[e.id]} end
+        if (e.kind=='loot' or (e.kind=='points' and (e.delta~=0 or e.manual==1 or e.boss))) and not e.decay then rows[#rows+1]={kind='points',event=e,raidID=raidFor[e.id]}
+        elseif e.kind=='decay' then rows[#rows+1]={kind='decay',event=e,raidID=raidFor[e.id]} end
         if e.kind=='points' and e.currency=='ep' and d.players[e.main] then
             epAfter[e.main]=e.before or ((epAfter[e.main] or d.players[e.main].ep)-e.delta)
             if e.boss then
@@ -609,14 +604,27 @@ function M.ActivityHistory(d)
                         local ep=epAfter[main] or d.players[main].ep
                         local row={kind='points',scope='main',boss=e.id,raid=e.raid,time=e.time,actor=e.actor,actorMain=e.actorMain,
                             main=main,currency='ep',delta=0,before=ep,after=ep,reason=bossReason(e.name,reasons)}
-                        rows[#rows+1]={kind='points',event=row,raidID=e.raid,gapID=gapFor[e.id]};changedRaids[e.raid]=true
+                        rows[#rows+1]={kind='points',event=row,raidID=e.raid};changedRaids[e.raid]=true
                     end
                 end
             end
             recorded[e.id]=nil
         end
     end
-    for _,row in ipairs(rows) do row.order=position[row.event.id or row.event.boss] end
+    -- Only a raid displayed in History separates outside activity. Closed
+    -- raids without point activity and standalone decays are not boundaries.
+    local gap='outside:0'
+    local cursor=1
+    for i=#rows,1,-1 do
+        local row=rows[i]
+        row.order=position[row.event.id or row.event.boss]
+        while cursor<=row.order do
+            local event=d.ledger[cursor];local raid=d.raids[event.id]
+            if raid and (changedRaids[event.id] or not raid.finish) then gap='outside:'..event.id end
+            cursor=cursor+1
+        end
+        row.gapID=gap
+    end
     return rows,changedRaids,position
 end
 -- Rebuild legacy materialized end times only from actual recorded raidEnd events.
