@@ -950,7 +950,7 @@ function U.Attendance()
     GameTooltip:Hide();p:Show();U.RefreshAttendance()
 end
 local rosterWidth=L.contentWidth-24
-local columns={{'Character Name',0,326},{'Player',326,214},{'EP',540,110},{'GP',650,110},{'Prio',760,rosterWidth-760}}
+local columns={{'Character Name',0,310},{'Player',310,202},{'EP',512,110},{'GP',622,110},{'Prio',732,rosterWidth-732}}
 local prioBarWidth=columns[5][3]-72
 local sortKeys={'character','player','ep','gp','prio'}
 function U.BuildTable(parent)
