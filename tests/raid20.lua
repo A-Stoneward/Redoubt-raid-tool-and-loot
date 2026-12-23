@@ -118,6 +118,59 @@ if arg[1]=='directory114' or arg[1]=='writer114' or arg[1]=='fresh114' or arg[1]
  assert(loadfile('tests/'..arg[1]..'.lua'))()(make,names,main,ranks,clock,function(dt)T=T+dt end,link,previous)
  return
 end
+if arg[1]=='busyFull' then
+ local a=make(1)
+ local h,f=a.HistorySync,a.FullHistory
+ h.io.raw=function(_,_,sent) if sent then sent(true) end end
+ local fedor,other=a.Compat.RosterNameKey(names[2]),a.Compat.RosterNameKey(names[3])
+ local root=string.rep('a',64)
+ a.HistoryFingerprint.View=function() return {root=root,bad={}} end
+ a.Versions.Allows=function() return true end
+ a.Sync.dirty=false
+ local function start()
+    h.run=nil;h.Start('full')
+    local r=h.run;r.discoveryDone=true
+    f.Enqueue(r,fedor);return r
+ end
+ local result
+ local function tick(r) f.Run(r,function(_,v) result=v end) end
+ local function reply(c,k,id)
+    f.Handle({side='r',run=c.run,k=k,fmt=2,a=0,b=0,root=id},c.peer)
+ end
+ local function busy(c)
+    reply(c,'busy');T=T+8;reply(c,'busy')
+ end
+ local r=start();f.Enqueue(r,other);tick(r)
+ local first=r.selected[fedor]
+ reply(first,'busy');reply(first,'busy');tick(r)
+ assert(r.active==fedor,'duplicate busy deferred the peer')
+ T=T+8;first.progress=T;reply(first,'busy');tick(r)
+ assert(r.active==fedor,'progress did not restart busy observation')
+ T=T+8;reply(first,'busy');tick(r)
+ assert(not r.active and first.retired and not r.selected[fedor].confirmedRoot)
+ tick(r);assert(r.active==other)
+ reply(r.selected[other],'equal',root);tick(r)
+ assert(r.selected[other].confirmedRoot==root)
+ tick(r);assert(not r.active and not result)
+ T=T+16;tick(r);local retry=r.selected[fedor]
+ assert(r.active==fedor and retry.run~=first.run)
+ reply(first,'equal',root);assert(not retry.same,'late confirmation accepted')
+ local stale=root;root=string.rep('b',64);f.epoch=f.epoch+1
+ reply(retry,'equal',stale);assert(not retry.same,'stale fingerprint accepted')
+ tick(r);reply(retry,'equal',root);tick(r)
+ assert(retry.confirmedRoot==root)
+ tick(r);assert(r.active==other,'earlier peer requires updated root')
+ reply(r.selected[other],'equal',root);tick(r);tick(r)
+ assert(result=='complete' and r.completed==2)
+ result=nil;r=start();tick(r)
+ for i=1,3 do
+    busy(r.selected[fedor]);tick(r)
+    T=T+31;tick(r)
+ end
+ assert(result=='partial' and r.completed==0)
+ print('PASS: busy peer rotated, retried with fresh fingerprint, stale replies rejected; permanent busy remains partial')
+ return
+end
 if arg[1]=='auto114' or arg[1]=='linkedNote' then
  assert(loadfile('tests/auto114.lua'))()(make,names,main,ranks,clock,function(dt)T=T+dt end,link)
  return
