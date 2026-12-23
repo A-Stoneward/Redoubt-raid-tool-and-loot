@@ -50,7 +50,6 @@ Discord.lua
 OfficerTools.lua
 Standby.lua
 TradeWindow.lua
-Deaths.lua
 Readiness.lua
 Reports.lua
 Invites.lua

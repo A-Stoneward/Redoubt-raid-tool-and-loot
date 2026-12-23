@@ -53,6 +53,11 @@ function M.OpenSeason(db)
             renew[name]=portableSetup(p,db.localHistoryRecovery and db.localHistoryRecovery[name]);changed=true
         end
     end
+    local tools=db.officerTools
+    if tools then
+        tools.deaths=nil
+        for _,profile in pairs(tools.profiles or {}) do profile.deaths=nil end
+    end
     if changed then
         for name,p in pairs(renew) do
             db.profiles[name]=p
@@ -61,11 +66,8 @@ function M.OpenSeason(db)
         if db.season~=A.season then
             db.groupRuns=nil;db.localBreaks=nil;db.lootCountdown=nil;db.preImportBackup=nil
             db.historyWriterStreams=nil;db.discordPosted=nil;db.pendingLocalHistoryClear=nil
-            local tools=db.officerTools
             if tools then
-                tools.deaths=nil
                 for _,p in pairs(tools.profiles or {}) do
-                    p.deaths=nil
                     p.tradeIgnored=nil
                     local s=p.standby
                     if s then s.list=nil;s.byRaid=nil;s.awarded=nil end

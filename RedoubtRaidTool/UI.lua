@@ -670,14 +670,10 @@ function U.RefreshBossMatrix()
     if p.selectedBoss then
         p.drafts[p.selectedBoss]=p.drafts[p.selectedBoss] or {};draft=p.drafts[p.selectedBoss]
     end
-    -- Deaths seen during the kill pre-check "Death"; the leader still reviews them.
-    local bossList,deaths=availableBosses(A.Data()),0
     for i,member in ipairs(members) do
         if p.selectedBoss and not draft[member.character] then
-            local died=A.Deaths and A.Deaths.Died(p.selectedBoss,member,bossList) or nil
-            draft[member.character]={bossKill=true,death=died}
+            draft[member.character]={bossKill=true}
         end
-        if p.selectedBoss and draft[member.character] and draft[member.character].death then deaths=deaths+1 end
         local row=p.matrixRows[i]
         if not row then
             row=box(p.matrixBody,0,(i-1)*BOSS_MATRIX_ROW_HEIGHT,1076,BOSS_MATRIX_ROW_HEIGHT,i%2==0 and {.043,.044,.048,1} or {.065,.067,.072,1})
@@ -721,7 +717,7 @@ function U.RefreshBossMatrix()
     end
     for i=#members+1,#p.matrixRows do p.matrixRows[i]:Hide();p.matrixRows[i].character=nil end
     p.matrixBody:SetHeight(math.max(p.matrixViewHeight,#members*rh));moveBossMatrix(p,0)
-    p.matrixCount:SetText(#members..' raid characters'..(deaths>0 and ('  /  Death checked: '..deaths..' (from the kill, please review)') or ''))
+    p.matrixCount:SetText(#members..' raid characters')
     p.matrixEmpty:SetShown(#members==0)
 end
 local function buildBossMatrix(p)
@@ -2135,6 +2131,9 @@ function U.RefreshBuffs()
     local list=A.Buffs.Snapshot();U.buffTotal=#list
     U.buffOffset=math.max(0,math.min(U.buffOffset or 0,math.max(0,#list-BUFF_ROWS)))
     U.buffCount:SetText((#list>0 and U.buffOffset+1 or 0)..'-'..math.min(#list,U.buffOffset+BUFF_ROWS)..' / '..#list..' raiders')
+    if not A.Buffs.InInstance() then
+        U.buffCount:SetText(A.Buffs.inCombat and 'Paused during combat' or 'Available in raid instances')
+    end
     -- Count the entire raid, including rows below the current scroll position.
     for j,col in ipairs(A.Buffs.columns) do
         local counts={Y=0,N=0,U=0,A=0,excluded=0}
@@ -2919,7 +2918,7 @@ function U.Refresh()
     U.shared:SetShown(hasTable)
     if hasTable then U.LayoutTable() end
     U.title:SetText(viewNames[U.view] or U.view)
-    U.subtitle:SetText(U.view=='Raid' and (raid and (raid.name..(d.activeRaid and '  /  raid active' or '  /  completed')) or 'Join a raid: members and officer-confirmed player accounts load automatically.') or ({Guild='Guild players and their shared balances.',Loot='Drops, recipients and GP / newest first.',Consumables='Approved raid consumables by class and specialization.',History='EP / GP history grouped by raid / local time.',Export='Back up the whole guild and its complete history.',Import='Restore guild state and complete history from a backup.',Settings='Display settings, commands and client diagnostics.',Tools='Standby EP, readiness, trade timers, deaths, season stats, audit and invites.'})[U.view] or '')
+    U.subtitle:SetText(U.view=='Raid' and (raid and (raid.name..(d.activeRaid and '  /  raid active' or '  /  completed')) or 'Join a raid: members and officer-confirmed player accounts load automatically.') or ({Guild='Guild players and their shared balances.',Loot='Drops, recipients and GP / newest first.',Consumables='Approved raid consumables by class and specialization.',History='EP / GP history grouped by raid / local time.',Export='Back up the whole guild and its complete history.',Import='Restore guild state and complete history from a backup.',Settings='Display settings, commands and client diagnostics.',Tools='Standby EP, readiness, trade timers, season stats, audit and invites.'})[U.view] or '')
     U.headerSubtitle:SetText(viewNames[U.view] or U.view)
     local _,_,localRaid,remote=A.Drops.View(d)
     local activeRaid=localRaid or remote

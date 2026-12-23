@@ -1,5 +1,5 @@
 local _,A=...
--- Officer tools (0.9.4): standby EP, trade timers, boss deaths, readiness,
+-- Officer tools (0.9.4): standby EP, trade timers, readiness,
 -- season stats, audit and invites. Settings here are local to this client and
 -- never enter the guild journal. Only Standby writes EP, and it does so with
 -- the same manual entries as "/rr Main +5 ep reason".
@@ -15,7 +15,6 @@ function O.ProfileChanged()
         trade.items,trade.warned,trade.job,trade.wasML={},{},nil,nil
         trade.database,trade.raid=nil,nil
     end
-    if A.Deaths then A.Deaths.attempt=nil end
     if A.ToolsUI and A.ToolsUI.ProfileChanged then A.ToolsUI.ProfileChanged() end
 end
 function O.Store()
@@ -128,7 +127,6 @@ function O.Command(cmd,rest)
         for _,l in ipairs(A.TradeWindow.Lines(list)) do A.Print(l) end
         return true
     end
-    if cmd=='deaths' then for _,l in ipairs(A.Deaths.Lines()) do A.Print(l) end;return true end
     if cmd=='stats' then
         local days=tonumber(rest);A.UI.Show('Tools');A.ToolsUI.ShowStats(days);return true
     end
@@ -139,4 +137,4 @@ function O.Command(cmd,rest)
         A.Print(A.Invites.Command(rest));if A.UI then A.UI.Refresh() end;return true
     end
 end
-O.commands={tools=true,standby=true,ready=true,trade=true,deaths=true,stats=true,audit=true,inv=true,invite=true}
+O.commands={tools=true,standby=true,ready=true,trade=true,stats=true,audit=true,inv=true,invite=true}

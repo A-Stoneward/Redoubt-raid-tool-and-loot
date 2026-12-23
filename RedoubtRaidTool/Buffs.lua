@@ -357,9 +357,9 @@ local function localCheck(class,profile,auras,alerts)
     return A.Consumables.Check(class,profile.role,profile.spec,auras.seen or {},auras.complete,zone,hands,alerts)
 end
 function B.InInstance()
-    if not IsInInstance then return false end
+    if B.inCombat or call(InCombatLockdown) or not IsInInstance then return false end
     local ok,inside,kind=pcall(IsInInstance)
-    return ok and public(inside)==true and (public(kind)=='raid' or public(kind)=='party')
+    return ok and public(inside)==true and public(kind)=='raid'
 end
 local function sendBuff(payload,channel)
     local f=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
@@ -369,8 +369,8 @@ end
 function B.Receive(prefix,message,channel,sender)
     if C.Text(prefix)~=B.prefix then return end
     message,channel,sender=C.Text(message),C.Text(channel),C.Text(sender)
-    if not channel or channel~=N.Channel() or not message or not sender then return end
-    if not B.InInstance() or not A.Sync.GuildPeer(sender) then return end
+    if not B.InInstance() or not channel or channel~=N.Channel() or not message or not sender then return end
+    if not A.Sync.GuildPeer(sender) then return end
     if message:sub(1,2)=='S;' then
         if channel=='RAID' and A.BuffAlert then A.BuffAlert.Receive(message,sender) end
         return
@@ -513,7 +513,7 @@ function B.Snapshot()
     table.sort(rows,function(a,b) return a.name:lower()<b.name:lower() end);return rows
 end
 function B.CanReport()
-    return call(IsInRaid) and (call(UnitIsGroupLeader,'player') or call(UnitIsGroupAssistant,'player'))
+    return B.InInstance() and call(IsInRaid) and (call(UnitIsGroupLeader,'player') or call(UnitIsGroupAssistant,'player'))
 end
 function B.ReportLines(rows,scope)
     local byLabel,order,affected={},{},{}
@@ -574,22 +574,33 @@ function B.Init()
     if register then local ok,r=pcall(register,B.prefix);r=public(r);B.registered=ok and (r==nil or r==true or r==0) end
     local f=CreateFrame('Frame');B.frame=f
     f:RegisterEvent('CHAT_MSG_ADDON');f:RegisterEvent('GROUP_ROSTER_UPDATE');f:RegisterEvent('PLAYER_ENTERING_WORLD');f:RegisterEvent('ZONE_CHANGED_NEW_AREA')
+    local elapsed=0
+    local function tick(_,dt)
+        elapsed=elapsed+dt;if elapsed<1 or not A.db then return end;elapsed=0;local was=B.awake;local h=A.HistorySync;local start=h and h.Enabled() and h.CPU();B.Share()
+        if start and B.awake then local cost=h.CPU()-start;h.buffSamples=(h.buffSamples or 0)+1;h.buffCPU=(h.buffCPU or 0)+cost;h.buffPeak=math.max(h.buffPeak or 0,cost) end
+        if not B.awake and not was then return end
+        if A.UI and A.UI.buffPanel and A.UI.buffPanel:IsVisible() then A.UI.RefreshBuffs() end
+    end
+    local function activity()
+        B.ProfileChanged()
+        elapsed=0
+        f:SetScript('OnUpdate',B.InInstance() and tick or nil)
+        if A.UI and A.UI.buffPanel and A.UI.buffPanel:IsVisible() then A.UI.RefreshBuffs() end
+    end
+    f:RegisterEvent('PLAYER_REGEN_DISABLED');f:RegisterEvent('PLAYER_REGEN_ENABLED')
     f:SetScript('OnEvent',function(_,event,...)
-        if event=='CHAT_MSG_ADDON' then B.Receive(...)
+        if event=='PLAYER_REGEN_DISABLED' then B.inCombat=true;activity()
+        elseif event=='PLAYER_REGEN_ENABLED' then B.inCombat=false;activity()
+        elseif event=='CHAT_MSG_ADDON' then B.Receive(...)
         elseif event=='GROUP_ROSTER_UPDATE' and B.awake then
             local current={};for _,u in ipairs(N.Units()) do if call(UnitIsConnected,u)~=false then
                 local k=N.Key(C.Identity(u));if k then current[k]=true end
             end end
             for k in pairs(reports) do if not current[k] then reports[k]=nil;B.profiles[k]=nil end end
         elseif event~='GROUP_ROSTER_UPDATE' then
-            reports={};B.profiles={};B.lastState=nil;B.own=nil;B.ask=B.InInstance() and N.Channel()~=nil
+            activity()
         end
     end)
-    local elapsed=0
-    f:SetScript('OnUpdate',function(_,dt)
-        elapsed=elapsed+dt;if elapsed<1 or not A.db then return end;elapsed=0;local was=B.awake;local h=A.HistorySync;local start=h and h.Enabled() and h.CPU();B.Share()
-        if start and B.awake then local cost=h.CPU()-start;h.buffSamples=(h.buffSamples or 0)+1;h.buffCPU=(h.buffCPU or 0)+cost;h.buffPeak=math.max(h.buffPeak or 0,cost) end
-        if not B.awake and not was then return end
-        if A.UI and A.UI.buffPanel and A.UI.buffPanel:IsVisible() then A.UI.RefreshBuffs() end
-    end)
+    B.inCombat=call(InCombatLockdown)
+    activity()
 end

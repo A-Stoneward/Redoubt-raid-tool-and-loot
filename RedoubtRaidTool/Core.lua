@@ -32,7 +32,6 @@ OFFICER TOOLS (Tools page, /rr tools)
 /rr ready           readiness check (durability, bag space, consumables; needs 0.9.4+)
 /rr ready announce  post the problems to raid chat
 /rr trade           loot in your bags with its remaining trade time (warnings at 30/15/5 min)
-/rr deaths          deaths during recent boss kills (pre-checked in Boss Kill)
 /rr stats [days]    season statistics; /rr audit [days] manual EP/GP changes
 /rr inv on|off      whisper "inv" for an invite; /rr inv keyword X; /rr inv guild on|off
 /rr inv raiders     invite online guild members with a main rank; /rr inv Name, Name
@@ -306,12 +305,6 @@ frame:SetScript('OnEvent',function(_,event,name,success)
             A.db.ui.demoSize=nil;A.db.ui.demoGuildSetup=nil -- discard obsolete local preferences
             A.db.ui.customClassIcons=nil; A.db.ui.bundledClassIcons=nil
             assert(A.db.profiles and A.db.profiles[A.db.profile],'Chybi aktivni databaze.')
-            local tools=A.db.officerTools
-            if tools and tools.deaths then
-                tools.profiles=tools.profiles or {}
-                local p=tools.profiles[A.db.profile] or {};tools.profiles[A.db.profile]=p
-                p.deaths=p.deaths or tools.deaths;tools.deaths=nil
-            end
             if A.LocalHistory.ApplyRequested(A.db) then
                 A.Print('Local history cleared. Guild copies are unchanged. Use Full history sync to recover records, or sync at your next login.')
             end
@@ -330,7 +323,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
         if A.Sync then A.HistorySync.entered=true;A.Sync.Init() end
         if A.Drops then A.Drops.Init() end
         if A.Group then A.Group.Init() end
-        for _,m in ipairs({A.TradeWindow,A.Deaths,A.Readiness,A.Invites}) do
+        for _,m in ipairs({A.TradeWindow,A.Readiness,A.Invites}) do
             local ok,e=pcall(m.Init);if not ok then A.Print(e) end
         end
         frame:RegisterEvent('GROUP_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_ENTERING_WORLD');pcall(frame.RegisterEvent,frame,'PARTY_LEADER_CHANGED')

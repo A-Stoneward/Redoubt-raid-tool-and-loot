@@ -18,7 +18,7 @@ if A.Skin then -- absent in the headless simulator
     A.Skin.sidebarIconPaths=A.Skin.sidebarIconPaths or {};A.Skin.sidebarIconPaths.Tools='Interface\\Icons\\INV_Misc_Note_01'
     table.insert(nav,at,{id='Tools',title='Officer tools',caption='Tools',build=function(f,L,U) return T.Build(f,L,U) end})
 end
-local TABS={{'standby','Standby'},{'ready','Readiness'},{'trade','Trade timer'},{'deaths','Deaths'},{'stats','Season stats'},{'audit','Audit'},{'invite','Invites'}}
+local TABS={{'standby','Standby'},{'ready','Readiness'},{'trade','Trade timer'},{'stats','Season stats'},{'audit','Audit'},{'invite','Invites'}}
 local function setText(lines)
     if not T.output then return end
     T.output:SetText(type(lines)=='table' and table.concat(lines,'\n') or tostring(lines or ''))
@@ -44,7 +44,6 @@ function T.Refresh()
             setText(A.Standby.Lines())
         elseif id=='ready' then setText(A.Readiness.Lines())
         elseif id=='trade' then setText(A.TradeWindow.Lines())
-        elseif id=='deaths' then setText(A.Deaths.Lines())
         elseif id=='stats' then
             if T.discord then
                 setText(T.discord[T.discordIndex])
@@ -117,10 +116,6 @@ function T.Build(f,L,U)
     btn(p,'Scan bags',6,20,110,function() A.TradeWindow.Scan(true) end,true)
     btn(p,'Ignore listed items',122,20,150,function() A.Print('Trade timer: '..A.TradeWindow.IgnoreListed()..' items will not warn.') end)
     btn(p,'Reset ignored',278,20,120,function() A.TradeWindow.ResetIgnored() end)
-    -- Deaths
-    p=T.panels.deaths
-    W.label(p,'Deaths from the pull to the kill pre-check "Death" in the Boss Kill assessment. Review before Confirm.',8,0,width-16,10,W.C.muted)
-    btn(p,'Refresh',6,20,110,function() end)
     -- Season stats
     p=T.panels.stats
     W.label(p,'Attendance, kills, items and EP per Main from the local history.',8,0,width-16,10,W.C.muted)
