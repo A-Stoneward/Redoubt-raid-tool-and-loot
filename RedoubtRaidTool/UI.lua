@@ -950,7 +950,7 @@ function U.Attendance()
     GameTooltip:Hide();p:Show();U.RefreshAttendance()
 end
 local rosterWidth=L.contentWidth-24
-local columns={{'Character Name',0,326},{'Main',326,214},{'EP',540,110},{'GP',650,110},{'Prio',760,rosterWidth-760}}
+local columns={{'Character Name',0,326},{'Player',326,214},{'EP',540,110},{'GP',650,110},{'Prio',760,rosterWidth-760}}
 local prioBarWidth=columns[5][3]-72
 local sortKeys={'character','player','ep','gp','prio'}
 function U.BuildTable(parent)
@@ -2172,7 +2172,7 @@ function U.RefreshBuffs()
 end
 local GUILD_PAGE_SIZE=17
 local guildWidth=PAGE_WIDTH-64
-local guildColumns={{'Class',0,64},{'Main',64,280},{'Rank',344,200},{'Alts',544,guildWidth-874},{'EP',guildWidth-330,80},{'GP',guildWidth-250,80},{'Prio',guildWidth-170,84},{'Addon',guildWidth-86,86}}
+local guildColumns={{'Class',0,64},{'Player',64,280},{'Rank',344,200},{'Alts',544,guildWidth-874},{'EP',guildWidth-330,80},{'GP',guildWidth-250,80},{'Prio',guildWidth-170,84},{'Addon',guildWidth-86,86}}
 local guildSortKeys={'class','main','rank','alts','ep','gp','pr','addon'}
 local rosterRowColors={{.065,.067,.072,1},{.043,.044,.048,1}}
 local function guildSortValue(row,key)
@@ -2342,7 +2342,7 @@ function U.PaintGuild()
     U.guildSlider:SetMinMaxValues(0,math.max(0,#rows-GUILD_PAGE_SIZE));U.guildSlider:SetValue(U.guildOffset)
     U.guildSlider:EnableMouse(#rows>GUILD_PAGE_SIZE);U.guildSlider:SetAlpha(#rows>GUILD_PAGE_SIZE and 1 or .35)
     U.updatingGuildSlider=false
-    local sortLabel=U.guildSort=='pr' and 'Prio' or U.guildSort:sub(1,1):upper()..U.guildSort:sub(2)
+    local sortLabel=U.guildSort=='main' and 'Player' or U.guildSort=='pr' and 'Prio' or U.guildSort:sub(1,1):upper()..U.guildSort:sub(2)
     U.guildCount:SetText(string.format('%d-%d / %d  /  %s: %s',#rows>0 and U.guildOffset+1 or 0,math.min(U.guildOffset+GUILD_PAGE_SIZE,#rows),#rows,sortLabel,U.guildDescending and 'descending' or 'ascending'))
 end
 function U.Create()
