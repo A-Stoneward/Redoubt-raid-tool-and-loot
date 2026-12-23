@@ -283,7 +283,18 @@ local function resetIndex(head,step,prepared)
     S.buildDisplay={};S.buildProofs={};S.displayView=nil;N.Changed()
     S.notes={};S.noteRefs={};S.noteClock=0;S.notesByGUID=nil
     local proofs=S.store.noteProofs or {}
-    for _,e in ipairs(notes) do if step then step() end;indexNotes(e) end
+    S.noteGaps=nil
+    for _,e in ipairs(notes) do
+        if step then step() end
+        indexNotes(e)
+        local b=e.body
+        local child=S.store.entries[index.streams[b.pk][b.seq+1]]
+        local want=child and child.body.deps[b.pk]
+        if want and want~=e.id and not S.store.entries[want] then
+            S.noteGaps=S.noteGaps or {}
+            S.noteGaps[e.id]={child=child}
+        end
+    end
     -- Same trust boundary as saved verified journal entries. Keep only the
     -- still-referenced, previously verified directory proofs outside the journal.
     for id,e in pairs(proofs) do
@@ -1477,7 +1488,10 @@ local function handle(obj,peer,row,ch,first)
         obj.t='entry';ch='GUILD'
     end
     if obj.t=='award1' and not officer(row) then return end
-    if obj.t=='fa' then if ch=='WHISPER' and A.Versions.Deep(peer) then A.FullHistory.Handle(obj,peer,first) end
+    if obj.t=='fa' then if ch=='WHISPER' and A.Versions.Deep(peer) then
+            if S.noteGaps then S.RequestLinkedNote(peer) end
+            A.FullHistory.Handle(obj,peer,first)
+        end
     elseif obj.t=='notice' and ch=='GUILD' and officer(row) then if receiveLive(obj,row) then H.Mark(obj.id,peer,obj.trace,'c') end
     elseif obj.t=='hq' or obj.t=='hr' or obj.t=='hm' or obj.t=='hx' or obj.t=='hd' then H.Handle(obj,peer,ch)
     elseif obj.t=='award1' and ch=='GUILD' and officer(row) and A.AwardDisplay then
@@ -1972,7 +1986,8 @@ local function isolated(q)
     local g=S.store
     local stream=S.streams[q.pk] or {}
     local archive=A.db.noteRepairArchive and A.db.noteRepairArchive[q.old.id]
-    if g~=q.store or g.entries[q.old.id]~=q.old or stream[q.seq]~=q.old.id or stream[q.seq+1]
+    if g~=q.store or g.entries[q.old.id]~=q.old or stream[q.seq]~=q.old.id or stream[q.seq+1]~=(q.localChild and q.localChild.id)
+        or (q.localChild and g.entries[q.localChild.id]~=q.localChild)
         or (q.anchor and g.entries[stream[q.seq+2]]~=q.anchor)
         or (archive and archive.replacement~=q.want) then return false end
     local function blocked(e)
@@ -2031,18 +2046,20 @@ function S.ResolveNote(e,peer,done,context)
         conflict(old.id,peer,e)
         return
     end
-    if stream[n+1] or b.by~=old.body.by or archivedNote(want) then return end
+    local child=S.store.entries[stream[n+1]]
+    if child and (child.body.deps[b.pk]~=want or not J.Equal(b.op,old.body.op)) then return end
+    if b.by~=old.body.by or archivedNote(want) then return end
     if b.seq==n and b.deps[b.pk]~=old.body.deps[b.pk] then return end
     local q=S.noteForks[b.pk]
     if not q then
         local anchor=S.store.entries[stream[n+2]]
         -- Without a local anchor the only acceptable source of the pair is
         -- an officer. With one, exact IDs are already pinned by local history.
-        if not anchor and not officer(member(peer)) then return end
+        if not child and not anchor and not officer(member(peer)) then return end
         local middleID=anchor and anchor.body.deps[b.pk] or (b.seq==n+1 and e.id or nil)
         if b.seq==n+1 and e.id~=middleID then return end
         q={store=S.store,peer=peer,old=old,pk=b.pk,seq=n,want=want,anchor=anchor,
-            middleID=middleID,at=now(),wait={},context=context}
+            middleID=child and child.id or middleID,middle=child,localChild=child,at=now(),wait={},context=context}
         if not isolated(q) then
             if anchor then conflict(old.id,peer,e) end
             return
@@ -2056,6 +2073,22 @@ function S.ResolveNote(e,peer,done,context)
         q.wait[context][e.id]=done
     end
     return true
+end
+-- A stored successor already names the exact missing original. Ask a
+-- compatible history partner on contact, even if its batch travels the other way.
+function S.RequestLinkedNote(peer)
+    if not available() or not A.Versions.Allows(peer) then return end
+    for id,gap in pairs(S.noteGaps or {}) do
+        local child=gap.child
+        local old=S.store.entries[id]
+        if old and not S.noteForks[old.body.pk] and now()>=(gap.nextTry or 0) then
+            gap.nextTry=now()+45
+            local pk=old.body.pk
+            local q={store=S.store,peer=peer,old=old,pk=pk,seq=old.body.seq,want=child.body.deps[pk],
+                localChild=child,middle=child,middleID=child.id,at=now(),wait={}}
+            if not archivedNote(q.want) and isolated(q) then S.noteForks[pk]=q end
+        end
+    end
 end
 -- Sorting a thousand old envelopes and rebuilding their fingerprint in the
 -- commit callback can stall a frame. Use the same validators and ordering on
@@ -2095,7 +2128,7 @@ local function install(q)
     g.entries[id]=nil
     A.HistoryFingerprint.CommitRepair(q.plan.fp)
     A.HistorySections.Reset()
-    for _,v in ipairs({e,m}) do
+    for _,v in ipairs(q.localChild and {e} or {e,m}) do
         g.entries[v.id]=v;R.Remember(g,v);clearInbox(v.id)
         S.staged[v.id]=nil;S.independent[v.id]=nil;g.noteProofs[v.id]=nil
         A.FullHistory.Changed(v.id)
@@ -2105,7 +2138,7 @@ local function install(q)
 end
 local function step(q)
     if q.error or not available() or q.store~=S.store or not A.Versions.Allows(q.peer)
-        or (not q.anchor and not officer(member(q.peer))) or now()-q.at>45 then return false end
+        or (not q.localChild and not q.anchor and not officer(member(q.peer))) or now()-q.at>45 then return false end
     local c=q.context
     if c and (c.failed or c.retired or c.reported or (c.initiator and (not H.run or H.run.selected[c.peer]~=c))
         or (not c.initiator and A.FullHistory.watch[c.peer]~=c)) then return false end
@@ -2132,6 +2165,7 @@ local function step(q)
     end
     if S.projectJob or next(S.verifying) or next(S.created) or (S.dirty and next(S.touched or {})) then return end
     local b,m=q.note.body,q.middle.body
+    if q.localChild and not J.Equal(b.op,q.old.body.op) then return false end
     if b.v~=5 or b.by~=q.old.body.by or (q.anchor and q.anchor.body.by~=b.by)
         or b.deps[q.pk]~=q.old.body.deps[q.pk] or m.by~=b.by or m.deps[q.pk]~=q.note.id
         or m.clock<=b.clock or not consistent(q.note,q.note) or not consistent(q.middle,q.note) then return false end
