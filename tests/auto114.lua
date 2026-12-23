@@ -8,6 +8,8 @@ return function(make,names,main,ranks,clock,advance,link)
  names[1],names[21],names[22]='Journal Writer','Guild Officer','Officer Bank'
  names[23]='First Officer'
  ranks[22],ranks[23]='Officer Alt','Officer'
+ local linkedCase=arg[1]=='linkedNote'
+ if linkedCase then names[1],names[4],names[21],names[22]='Boostróll Nuborn','Ageca Mvai','Stoneward Warr','Boostróll Bank' end
  local seed=make(1)
  local M,S,L=seed.Model,seed.Sync,seed.Loot
  local copy,equal=M.Copy,seed.Journal.Equal
@@ -51,7 +53,9 @@ return function(make,names,main,ranks,clock,advance,link)
 
  -- #51 is missing from the bank. Its position before the decay matters.
  local source=make(1,nil,copy(base))
- local want=note(source,4,'Correct')
+ local correct=linkedCase and 'Ageca' or 'Correct'
+ local function offset(c,target) return target-math.max(c.Sync.maxClock,c.Sync.noteClock or 0)-1 end
+ local want=note(source,4,correct,linkedCase and offset(source,226) or nil)
  local award=grant(source,6)
  local anchor=note(source,5,'Another')
  local tail=note(source,6,'Later')
@@ -73,7 +77,7 @@ return function(make,names,main,ranks,clock,advance,link)
  -- The old note has a later clock than the correct one. A stale directory
  -- revision would otherwise win even if all journal IDs converge.
  local fork=make(1,nil,copy(base))
- local old=note(fork,4,'Obsolete',10)
+ local old=note(fork,4,linkedCase and 'Ageca' or 'Obsolete',linkedCase and offset(fork,220) or 10)
  assert(old.id~=want.id and old.body.pk==pk and old.body.seq==50 and equal(old.body.deps,want.body.deps))
  local stale=save(fork)
  local isolated=copy(stale)
@@ -96,7 +100,7 @@ return function(make,names,main,ranks,clock,advance,link)
     g.mainLabels=fork.MainDirectory.Keep(g,g.season)
     g.directoryLinks={[key]=copy(g.mainLabels.rows[key])}
     assert(g.directoryLinks[key].entry.id==old.id)
-    for _,e in ipairs({anchor,tail,decay}) do
+    for _,e in ipairs(linkedCase and {award,anchor,tail,decay} or {anchor,tail,decay}) do
        g.entries[e.id]=copy(e)
        fork.JournalStorage.Remember(g,e)
     end
@@ -174,8 +178,8 @@ return function(make,names,main,ranks,clock,advance,link)
        assert(entries[old.id])
        if initial==stale then assert(not entries[anchor.id])
        else assert(entries[anchor.id] and entries[tail.id] and entries[decay.id]) end
-       assert(not entries[award.id] and not entries[want.id])
-       assert(bank.Data().players[main[2]].ep~=expected.players[main[2]].ep)
+       assert((entries[award.id]~=nil)==linkedCase and not entries[want.id])
+       if not linkedCase then assert(bank.Data().players[main[2]].ep~=expected.players[main[2]].ep) end
     else
        assert(not next(bank.Sync.store.entries))
     end
@@ -247,7 +251,7 @@ return function(make,names,main,ranks,clock,advance,link)
        local state=c.Journal.State(c.Data())
        for k,v in pairs(expected) do assert(equal(v,state[k]),'different projection: '..k) end
        assert(equal(state,expected))
-       assert(c.Sync.notes[key].entry.id==want.id and c.Sync.DisplayDirectory(c.Data())[key].value.main=='Correct')
+       assert(c.Sync.notes[key].entry.id==want.id and c.Sync.DisplayDirectory(c.Data())[key].value.main==correct)
        if initial then
           local archive=assert(c.db.noteRepairArchive)
           local rec=assert(archive[old.id])
@@ -266,6 +270,30 @@ return function(make,names,main,ranks,clock,advance,link)
     assert(equal(reload.db.noteRepairArchive,saved.noteRepairArchive))
     check(reload)
     print('PASS: '..label..', exact history and balances after decay, saved loot and cached reload')
+ end
+ if linkedCase then
+    assert(want.body.clock==226 and old.body.clock==220 and equal(want.body.op,old.body.op))
+    test('Warr / Boostróll: stored #51 refers to the other #50',isolated,'full')
+    test('EP depends on discarded #50',dependent,'blocked')
+    test('concurrent EP depends on discarded #50',isolated,'lateDependency')
+    test('financial conflict at #50',competing,'business')
+    local changed=copy(isolated)
+    local g=changed.profiles[changed.profile].guildSync
+    local different=copy(old)
+    different.body.op.mainNotes[key].main='Different player'
+    different.id=seed.HistoryHash.Hash(seed.Backup.Encode(different.body))
+    g.entries[old.id]=nil;g.entries[different.id]=different
+    g.historyFingerprint=nil;g.startup=nil
+    local client=make(22,nil,changed)
+    local sync=client.Sync
+    client.Versions.Allows=function() return true end
+    sync.FullCheck(want)
+    assert(not sync.ResolveNote(want,names[21]))
+    assert(select(2,sync.FullPut(want))=='conflict')
+    assert(sync.store.entries[different.id] and not sync.store.entries[want.id])
+    assert(not next(client.db.noteRepairArchive or {}))
+    print('PASS: differing Player link remains a conflict')
+    return
  end
  local failures={}
  for _,case in ipairs({
