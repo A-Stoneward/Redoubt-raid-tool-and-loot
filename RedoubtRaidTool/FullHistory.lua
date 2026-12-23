@@ -1013,7 +1013,14 @@ function F.Handle(o,p,assemblyStart)
         if num(o.rc,10000000) then z.peerIn=math.max(z.peerIn or 0,o.rc) end
         if num(o.wc,10000000) then z.peerPut=math.max(z.peerPut or 0,o.wc) end
         if peerState[o.ds] then z.remoteState=peerState[o.ds] end
-        if k=='fail' then c.failed=true;c.failure=D.Error(o.why,o.bad,true)
+        if k=='busy' and r.mode=='full' then
+            local progress=math.max(c.progress or 0,c.bulkAt or 0)
+            if not c.busySince or c.busyProgress~=progress then
+                c.busySince=now();c.busyProgress=progress;c.deferBusy=nil
+            elseif now()-c.busySince>=4 then
+                c.deferBusy=true
+            end
+        elseif k=='fail' then c.failed=true;c.failure=D.Error(o.why,o.bad,true)
         elseif (k=='ack' or k=='done' or k=='equal' and c.fast and o.fmt==2) and num(o.a,10000000) and num(o.b,10000000) then
             z.peerPut=math.max(z.peerPut or 0,o.a+o.b)
             if o.a+o.b>c.hisAdd+c.hisRepair then c.changedRemote=true;c.progress=now();r.usefulAt=now();D.Step(r,p,'peer confirmed write',true) end
@@ -1325,13 +1332,26 @@ function F.Run(r,finish)
         A.Sync.serial=A.Sync.serial+1;c.run=A.Sync.nonce..'-'..A.Sync.serial
         c.add=old.add;c.repair=old.repair
         c.baseAdd=(old.baseAdd or 0)+old.hisAdd;c.baseRepair=(old.baseRepair or 0)+old.hisRepair
-        c.retry=old.retry;c.passes=old.passes
+        c.retry=old.retry;c.passes=old.passes;c.busyRetries=old.busyRetries
         r.selected[c.peer]=c;return c
     end
     local c=r.active and r.selected[r.active]
     if c then
         local waiting=c.firstSend and not c.remote and not c.suffix and not c.same and not c.tx
         if waiting and not c.hasAnswer and (t-c.firstSend>90 or t-math.max(c.firstSend,c.at)>45) then fail(c,'replyMissing') end
+        if c.deferBusy and not c.failed and not c.same and c.busyProgress==math.max(c.progress or 0,c.bulkAt or 0) then
+            if (c.busyRetries or 0)<2 then
+                retire(c)
+                local retry=fresh(c)
+                retry.busyRetries=(c.busyRetries or 0)+1
+                retry.retry=true;retry.after=t+15*retry.busyRetries
+                r.active=nil;r.usefulAt=t
+                D.Step(r,c.peer,'peer busy; comparison deferred',true)
+                D.Wait(r,c.peer,'queued for a fresh fingerprint after busy')
+                return
+            end
+            c.failed=true;c.failure='peer still busy after two deferred comparisons'
+        end
         tickPeer(r,c,t);root=F.ReadyRoot()
         if c.failed then
             retire(c);line(c,false);r.active=nil;r.usefulAt=t
