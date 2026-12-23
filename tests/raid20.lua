@@ -118,7 +118,7 @@ if arg[1]=='directory114' or arg[1]=='writer114' or arg[1]=='fresh114' or arg[1]
  assert(loadfile('tests/'..arg[1]..'.lua'))()(make,names,main,ranks,clock,function(dt)T=T+dt end,link,previous)
  return
 end
-if arg[1]=='auto114' then
+if arg[1]=='auto114' or arg[1]=='linkedNote' then
  assert(loadfile('tests/auto114.lua'))()(make,names,main,ranks,clock,function(dt)T=T+dt end,link)
  return
 end
