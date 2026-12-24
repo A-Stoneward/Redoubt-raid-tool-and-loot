@@ -118,6 +118,58 @@ if arg[1]=='directory114' or arg[1]=='writer114' or arg[1]=='fresh114' or arg[1]
  assert(loadfile('tests/'..arg[1]..'.lua'))()(make,names,main,ranks,clock,function(dt)T=T+dt end,link,previous)
  return
 end
+if arg[1]=='tailRetry' then
+ local a=make(1)
+ local h,f=a.HistorySync,a.FullHistory
+ local peer=a.Compat.RosterNameKey(names[2])
+ local pk=string.rep('1',64)
+ local root,goal=string.rep('a',64),string.rep('b',64)
+ local view={root=root,n=1,bad={}}
+ a.Sync.head={[pk]={n=1,id=root}};a.Sync.streams={[pk]={[1]=root}}
+ a.Sync.dirty=false;a.HistoryFingerprint.View=function() return view end
+ a.Versions.Allows=function() return true end
+ h.io.raw=function(_,_,sent) if sent then sent(true) end end
+ local requests,checks=0,0
+ h.io.packet=function(o,to,priority,tag)
+    if o.k=='askTail' then
+       requests=requests+1
+       local j={tag=tag,i=1};a.Sync.jobs[tag]=j;return j
+    elseif o.k=='check' then checks=checks+1 end
+ end
+ h.Start('full');local r=h.run;r.discoveryDone=true;f.Enqueue(r,peer)
+ local function tick(dt) T=T+dt;f.Run(r,function() end) end
+ tick(0);local c=r.selected[peer]
+ local function reply(k,extra)
+    extra=extra or {};extra.k=k;extra.run=c.run;extra.side='r';f.Handle(extra,peer)
+ end
+ reply('heads',{h={[pk]={n=2,id=goal}},root=goal,n=2,fmt=2})
+ assert(requests==1)
+ tick(25);assert(requests==1)
+ assert(a.SyncDebug.Live(r):find('askTail in local send queue',1,true))
+ local function flushed()
+    a.Sync.jobs[c.tailRequest.tag]=nil;tick(0)
+ end
+ flushed()
+ for i=1,5 do T=T+8;f.Part(peer,c.run,'r');tick(0) end
+ assert(requests==1 and a.SyncDebug.Live(r):find('askTail if idle in 12.0 s',1,true))
+ f.Part(peer,c.run,'i',true);f.Part(peer,'unrelated','r')
+ tick(12);assert(requests==2);flushed()
+ tick(23);assert(requests==2);tick(1);assert(requests==3);flushed()
+ tick(47);assert(requests==3);tick(1);assert(requests==4);flushed()
+ f.Part(peer,c.run,'r');tick(12);assert(requests==5)
+ local queued=c.tailRequest
+ f.Part(peer,c.run,'r')
+ assert(not a.Sync.jobs[queued.tag] and not c.tailRequest)
+ tick(12);assert(requests==6);flushed()
+ view.root=goal;view.n=2
+ assert(not c.same and checks==0)
+ reply('streamEnd');tick(0);assert(checks==1 and not c.same)
+ reply('done',{root=root,a=0,b=0});assert(not c.same)
+ reply('done',{root=goal,a=0,b=0});tick(0)
+ assert(c.confirmedRoot==goal and requests==6)
+ print('PASS: queued, progressing and stalled askTail; backoff, streamEnd recovery, queue report and final root')
+ return
+end
 if arg[1]=='busyFull' then
  local a=make(1)
  local h,f=a.HistorySync,a.FullHistory
