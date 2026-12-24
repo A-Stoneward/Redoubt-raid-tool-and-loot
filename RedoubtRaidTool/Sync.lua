@@ -1692,7 +1692,9 @@ function S.Receive(prefix,message,ch,peer)
     T.Fragment(t,historyRun,historySide,originalBytes)
     if t.p[part] and t.p[part]~=s then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil;return end
     if not t.p[part] then t.wireBytes=(t.wireBytes or 0)+#message; if S.rxBytes+#s>(t.live and 17 or 16)*1024*1024 then return end;S.rxBytes=S.rxBytes+#s;t.p[part]=s;t.c=t.c+1;t.bytes=t.bytes+#s
-        if not mainChunk and total>4 and ch=='WHISPER' then A.FullHistory.Part(peer,historyRun,historySide) end
+        if historyRun and (total>4 or t.p[1] and t.p[1]:sub(1,4)=='~85|') then
+            A.FullHistory.Part(peer,historyRun,historySide)
+        end
 
     end;t.at=now()
     if t.bytes>12*1024*1024 then S.rxBytes=S.rxBytes-t.bytes;S.rx[k]=nil;return end
