@@ -49,6 +49,7 @@ local function send(c,k,p,tag,priority)
     end
     local j=H.io.packet(p,c.peer,priority or 2,tag and ('F:'..c.run..':'..c.peer..':'..p.side..':'..tag))
     T.Queued(c,k,j,p)
+    if k=='askTail' then c.tailRequest=j end
     if j and fp and not c.initiator then c.fpJob=j end
     if j and not c.initiator and c.debugPeer and fp then
         j.fpTrace=true;D.Handshake('serve',c.peer,c.run,'queued')
@@ -72,8 +73,21 @@ end
 local function touch(m)
     if m and m.active then m.touched=now() end
 end
+local function cancelTailRetry(c)
+    local j=c.tailRequest
+    if c.tailRetries and j and j.i==1 and A.Sync.jobs[j.tag]==j then
+        A.Sync.jobs[j.tag]=nil;c.tailRequest=nil
+    end
+end
+local function tailProgress(c)
+    if c.initiator and c.suffix=='receive' and not c.finishedStream then
+        cancelTailRetry(c)
+        c.tailProgress=now();c.tailDelay=12;c.tailRetryAt=c.tailProgress+c.tailDelay
+    end
+end
 local function stored(c,id)
     if c.got[id] then return end
+    tailProgress(c)
     c.got[id]=true;c.gotCount=(c.gotCount or 0)+1
     local m=c.inMeter;if m then m.done=c.gotCount;touch(m) end
 end
@@ -124,6 +138,7 @@ local function resetPass(c)
     pauseMeters(c)
     c.section=nil;c.secWait=nil;c.secReady=nil;c.secRetry=nil;c.secSource=nil
     c.delta8=nil;c.deferHeads=nil;c.getIDs=nil;c.req=nil;c.remote=nil;c.want={};c.give={};c.pages=nil;c.work=nil;c.scanAt=nil;c.waitAck=nil;c.same=nil;c.peerRoot=nil
+    c.tailRetryAt=nil;c.tailRequest=nil;c.tailDelay=nil;c.tailProgress=nil;c.tailRetries=nil
     c.suffix=nil;c.tx=nil;c.receiveRange=nil;c.finishedStream=nil;c.tailAccepted=nil;c.checkAt=nil;c.tailSent=nil;c.checkRoot=nil;c.checkedLocal=nil;c.tailHello=nil;c.tailRanges=nil
 end
 local function newPeer(r,p)
@@ -581,6 +596,7 @@ local function receivedBatch(c,o)
         if c.initiator and c.suffix then c.want[e.id]=true end
     end
     if #A.Sync.verifyQueue+#ids>240 then return end
+    tailProgress(c)
     c.bulkAt=now()
     if c.secWait then c.secWait.at=c.bulkAt;H.nextTick=0 end
     c.batchRx[o.token]=ids
@@ -794,6 +810,7 @@ local function onFast(c,o,k)
             end
         elseif longer(o.h) and v.n<o.n then
             receivePlan(c,s.head,o.h);c.tailTo=o.root
+            c.tailDelay=12;c.tailRetryAt=now()+c.tailDelay;c.tailProgress=nil;c.tailRetries=nil
             c.tailHello={base=v.root,goal=o.root,h=A.Model.Copy(s.head),n=v.n};send(c,'askTail',c.tailHello,'askTail')
         else fallback(c,'different writer histories',o.n) end
         return true
@@ -826,7 +843,7 @@ local function onFast(c,o,k)
         end
         fallback(c,'detailed comparison requested');return true
     end
-    if k=='streamEnd' and c.suffix=='receive' then c.finishedStream=true;return true end
+    if k=='streamEnd' and c.suffix=='receive' then cancelTailRetry(c);c.finishedStream=true;return true end
 end
 
 local function tickTail(c,r,t)
@@ -839,7 +856,16 @@ local function tickTail(c,r,t)
         if c.tx then pump(c,t) end
         if not c.finishedStream then return end
     elseif c.suffix=='receive' and not c.finishedStream then
-        if t-(c.tailSent or t-6)>=6 then c.tailSent=t;send(c,'askTail',c.tailHello,'askTail') end
+        if c.tailRequest then
+            if A.Sync.jobs[c.tailRequest.tag]==c.tailRequest then return end
+            c.tailRequest=nil;c.tailRetryAt=t+c.tailDelay
+        end
+        if t>=c.tailRetryAt then
+            c.tailRetries=(c.tailRetries or 0)+1
+            c.tailDelay=math.min(c.tailDelay*2,48);c.tailRetryAt=t+c.tailDelay
+            if r.debug then D.Step(r,c.peer,('askTail retry %d; next after %d s idle from submission'):format(c.tailRetries,c.tailDelay)) end
+            send(c,'askTail',c.tailHello,'askTail')
+        end
         return
     end
     local v=P.View();if not v then return end
@@ -876,6 +902,7 @@ function F.Part(peer,run,side,own)
     if c and c.run==run and side~='r' then c.at=now();T.Timer(c,own and 'own TX fragment' or 'peer RX fragment');touch(c.inMeter) end
     local r=H.run;local target=r and r.selected[peer]
     if target and target.run==run and side~='i' and not target.retired and (r.mode~='full' or r.active==peer) then
+        if not own then tailProgress(target) end
         target.at=now();T.Timer(target,own and 'own TX fragment' or 'peer RX fragment');r.usefulAt=now();touch(target.inMeter)
     end
 end
