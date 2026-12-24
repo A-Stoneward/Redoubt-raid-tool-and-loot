@@ -506,6 +506,26 @@ local missing
 if faults then local e=a.Model.MainPoints(d,main[1],'ep',1,'Earlier change',names[1],clock());a.Sync.Commit(d);local tag,id=job(a,e.id);missing=id;blocked[tag]={who=23,all=true} end
 local rows={};for i=1,20 do rows[i]={character=names[i],present=i~=20} end
 local attendance=a.Model.Attendance(d,rows,names[1],clock());a.Sync.Commit(d);assert(attendance.awardedMains==18)
+if arg[1]=='smallRaid113' then
+ local g=a.Group
+ a.db.ui.syncDebug=true;a.env.date=os.date
+ local scope=assert(g.CurrentScope());local memory=g.RunMemory(scope)
+ memory.grouped=true;memory.groupSize=2;memory.controller=true;memory.groupGUID='A';g.groupGUID='A'
+ g.Lifecycle('PLAYER_ENTERING_WORLD')
+ g.Lifecycle('GROUP_LEFT',1,'A');g.clock=g.clock+4;g.Lifecycle()
+ assert(not d.raids[rid].finish and not d.activeRaid and d.raids[rid].attendance)
+ g.groupGUID='A';g.ManageRun(rid,false)
+ assert(d.activeRaid==rid and d.raids[rid].attendance)
+ a.env.ERR_GROUP_DISBANDED='Group disbanded'
+ g.Lifecycle('CHAT_MSG_SYSTEM','Group disbanded');g.Lifecycle('GROUP_LEFT',1,'A')
+ g.clock=g.clock+4;g.Lifecycle()
+ assert(d.raids[rid].finish)
+ local trace=a.SyncDebug.Text()
+ for _,label in ipairs({'GROUP_LEFT','manual resume','confirmed group disband'}) do assert(trace:find(label,1,true),label) end
+ print('PASS: leaving a two-player group preserves raid and attendance; resume and confirmed disband are logged')
+ return
+end
+
 if faults then local tag=job(a,attendance.id);blocked[tag]={who=22,n=2} end
 wait('attendance + history',function()return all(function(c,i)local db=c.Data();return (mixed and i==23 or history(c,attendance.id)==0) and db.players[main[2]].ep==10 and db.players[main[20]].ep==0 and (i==1 or mixed and i==23 or some(c.msgs,'On-time Attendance confirmed.')) end)end)
 for i,c in ipairs(chars) do

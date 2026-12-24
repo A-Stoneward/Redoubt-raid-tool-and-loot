@@ -265,6 +265,14 @@ function D.End(r,p,ok,reason)
         cfg.syncDebugReports=cfg.syncDebugReports or {};table.insert(cfg.syncDebugReports,1,table.concat(lines,'\n'));cfg.syncDebugReports[13]=nil
     end
 end
+function D.RaidChange(id,action,reason)
+    if not id or not D.Enabled() then return end
+    local cfg=ui()
+    local rows=cfg.raidTransitions or {}
+    cfg.raidTransitions=rows
+    rows[#rows+1]=('%s | raid %.0f | %s | %s'):format(date('%Y-%m-%d %H:%M:%S',A.Compat.Now()),id,action,reason)
+    if #rows>40 then table.remove(rows,1) end
+end
 function D.Text()
     local cfg=ui();if not cfg then return '' end
     local a={};if cfg.syncDebugFailure then a[#a+1]='Last incomplete sync:\n'..cfg.syncDebugFailure end
@@ -272,6 +280,7 @@ function D.Text()
         if cfg.syncDebugFailure and s:sub(1,#cfg.syncDebugFailure)==cfg.syncDebugFailure then a[1]='Last incomplete sync:\n'..s
         else a[#a+1]=s end
     end
+    if cfg.raidTransitions then a[#a+1]='Raid transitions:\n'..table.concat(cfg.raidTransitions,'\n') end
     if cfg.syncRunSnapshot then a[#a+1]=cfg.syncRunSnapshot end
     if A.Sync.firstWriteDepsMs then
         a[#a+1]=('First local write: collecting journal dependencies %.2f ms'):format(A.Sync.firstWriteDepsMs)

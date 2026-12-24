@@ -203,7 +203,7 @@ function G.Ready()
     local peers={};local shared=not G.peers;local me=key(C.Actor())
     for _,r in ipairs(rows) do local k=key(r.name);if k and k~=me and A.Sync.GroupPeer(r) then peers[k]=true;if G.peers and G.peers[k] then shared=true end end end
     if completeRows and not shared and next(peers) and G.peers and next(G.peers) then
-        local m=lastRun();if m and m.grouped then m.left='local';m.detaching=nil end
+        local m=lastRun();if m and m.grouped then A.SyncDebug.RaidChange(m.id,'detached','group roster replaced');m.left='local';m.detaching=nil end
         G.binding=nil;d.activeRaid=nil;G.Reset()
     end
     G.readyVersion=rosterVersion;if completeRows or not G.peers then G.peers=peers end;G.database=d;return true
@@ -759,10 +759,11 @@ function G.Accept(p,sender)
             if rank~='guild master' and rank~='officer' and rank~='officer alt' then return end
             end
         end
-        if not p.open then if A.Chat then A.Chat.EndBreak(p.rid) end;closeScope(k);refresh();return end
+        if not p.open then if not G.closedRaids[k] then A.SyncDebug.RaidChange(p.rid,'ended','group close announcement') end;if A.Chat then A.Chat.EndBreak(p.rid) end;closeScope(k);refresh();return end
         if not leaderIs(sender) and not (p.relay and G.Offline(p.host) and G.remoteRaid and G.remoteRaid.scope==k) then return end
         local known=d.raids[p.rid]
         local previous=G.RunMemory(k)
+        local rejoining=previous and (previous.left or previous.detaching or G.binding~=p.rid)
         if previous and previous.left==true then return end
         if previous and previous.left=='local' and G.Channel() then previous.left=nil;G.closedRaids[k]=nil end
         if G.closedRaids[k] or (known and known.finish and raidScope(d,p.rid)==k) then return end
@@ -771,6 +772,7 @@ function G.Accept(p,sender)
         G.remoteRaid={db=d,scope=k,id=p.rid,start=p.start,owner=p.host,name=plain(p.name) and p.name or nil,seen=now()}
         local m=G.RunMemory(k,G.remoteRaid,p.rid);if m then m.grouped=true;m.detaching=nil;m.groupGUID=G.groupGUID end
         G.bindingDB=d;G.binding=p.rid;G.RefreshBinding(d)
+        if rejoining and G.binding==p.rid then A.SyncDebug.RaidChange(p.rid,'resumed','open raid confirmed by group') end
         local waiting=G.waitingOffers;G.waitingOffers=nil
         for _,w in pairs(waiting or {}) do
             if w.packet.scope==k and G.Member(w.sender) then G.Accept(w.packet,w.sender) end
@@ -955,6 +957,7 @@ function G.ManageRun(id,closing)
     assert(not G.CurrentScope() or G.binding==id,'Already bound to a different raid.')
     m=G.RunMemory(k,r,id);m.left=nil;m.detaching=nil;m.grouped=true;m.groupGUID=G.groupGUID;m.controller=true
     G.closedRaids[k]=nil;G.bindingDB=d;G.binding=id;G.RefreshBinding(d)
+    A.SyncDebug.RaidChange(id,'resumed','manual resume')
     A.Print('Resumed '..r.name..' for this group.')
 end
 function G.Lifecycle(event,cat,guid)
@@ -983,6 +986,7 @@ function G.Lifecycle(event,cat,guid)
         G.queryAttempt=nil;G.nextQuery=nil
         local nextGUID=C.Text(guid);local m=lastRun()
         if m and ((m.groupGUID and nextGUID and nextGUID~=m.groupGUID) or (m.detaching and not (G.departure and G.departure.guid and G.departure.guid==nextGUID))) then
+            A.SyncDebug.RaidChange(m.id,'detached','joined a different group')
             m.left='local';m.detaching=nil;G.binding=nil;G.remoteRaid=nil;G.queryAttempt=nil;G.nextQuery=nil;G.departure=nil;G.disbanding=nil
         end
         G.groupGUID=nextGUID
@@ -991,10 +995,12 @@ function G.Lifecycle(event,cat,guid)
     local id=d.activeRaid;local r=id and d.raids[id];local k=r and raidScope(d,id)
     G.RefreshBinding(d)
     if event=='GROUP_LEFT' and m and m.grouped and not m.left and (not cat or not m.category or cat==m.category) then
+        if not m.detaching then A.SyncDebug.RaidChange(m.id,'detached','GROUP_LEFT') end
         m.detaching=true;G.binding=nil;G.remoteRaid=nil;d.activeRaid=nil
         if not G.departure or G.departure.scope~=m.scope then G.departure={scope=m.scope,stamp=now(),at=G.clock,guid=C.Text(guid)};G.leaveAt=G.clock end
     elseif event=='GROUP_JOINED' and m and m.grouped and G.departure and G.departure.guid and G.departure.guid==C.Text(guid) then
-        m.detaching=nil;G.departure=nil;G.leaveAt=nil;G.RefreshBinding(d) -- same party converted to a raid
+        m.detaching=nil;G.departure=nil;G.leaveAt=nil;G.disbanding=nil;G.RefreshBinding(d)
+        if G.binding==m.id then A.SyncDebug.RaidChange(m.id,'resumed','same group returned') end -- same party converted to a raid
     end
     local leaving=G.departure and m and G.departure.scope==m.scope
     if event=='PARTY_LEADER_CHANGED' and m and not m.left then m.controller=leaderIs(C.Actor()) and A.Access.CanEdit(d) or false end
@@ -1016,13 +1022,13 @@ function G.Lifecycle(event,cat,guid)
     -- A departing leader cannot distinguish leaving a surviving raid from a disband.
     -- Close only on disband evidence; explicit End Raid remains available.
     local watched=d.raids[m.id]
-    if m.controller and (G.disbanding==m.scope or (m.groupSize or 0)<=2 and (m.groupSize or 0)>0) and watched and raidScope(d,m.id)==m.scope and not watched.finish then
+    if m.controller and G.disbanding==m.scope and watched and raidScope(d,m.id)==m.scope and not watched.finish then
         m.controller=true
         if not A.Access.CanEdit(d) then return end -- retry after guild roster loads
         A.Model.EndDepartedRaid(d,m,leaving and G.departure.stamp or G.lostStamp or now())
     end
     if A.Chat then A.Chat.EndBreak(m.id) end
-    closeScope(m.scope);m.left='local';G.departure=nil;G.leaveAt=nil;G.lostStamp=nil
+    closeScope(m.scope);m.left='local';G.disbanding=nil;G.departure=nil;G.leaveAt=nil;G.lostStamp=nil
     if A.UI and A.UI.Refresh then A.UI.Refresh() end
 end
 local function missingMains(scope)

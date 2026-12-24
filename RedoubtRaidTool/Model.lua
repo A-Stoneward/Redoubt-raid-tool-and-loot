@@ -508,7 +508,7 @@ function M.Break(d,minutes,actor,stamp)
     local e=record(d,'break',{raid=d.activeRaid,delta=minutes,reason='Break Time'},actor,stamp)
     d.raids[d.activeRaid].breakUntil=e.time+minutes*60
 end
-local function finishRaid(d,actor,stamp,id,departed)
+local function finishRaid(d,actor,stamp,id,departed,reason)
     id=id or d.activeRaid;assert(id,'Zadny aktivni raid.')
     local raid=d.raids[id]
     assert(raid and not raid.finish,'Raid already ended.')
@@ -517,6 +517,7 @@ local function finishRaid(d,actor,stamp,id,departed)
         raid.finish=e.time;raid.breakUntil=nil;d.lastRaid=id;if d.activeRaid==id then d.activeRaid=nil end
     end)
     if A.Sync and A.Sync.Commit then A.Sync.Commit(d) end
+    A.SyncDebug.RaidChange(id,'ended',reason or 'manual End Raid')
     return e
 end
 function M.CloseGuildRaid(d,id)
@@ -524,7 +525,7 @@ function M.CloseGuildRaid(d,id)
     local raid=d.raids[id]
     assert(raid and not raid.pendingStart and not raid.finish,'Raid is not open.')
     local outside=A.Group.BoundRaid(d)~=id
-    return finishRaid(d,A.Compat.Actor(),A.Compat.Now(),id,outside or nil)
+    return finishRaid(d,A.Compat.Actor(),A.Compat.Now(),id,outside or nil,'officer raidclose')
 end
 function M.EndRaid(d,actor,stamp)
     if A.Access then A.Access.RequireRaidControl(d) end
@@ -533,7 +534,7 @@ end
 function M.EndDepartedRaid(d,m,stamp)
     local leave=A.Group.departure
     assert((not A.Group.HasParty(m.category) or leave and leave.scope==m.scope) and m==A.Group.RunMemory(m.scope) and m.controller and m.grouped and not m.left and d.raids[m.id] and d.raids[m.id].start==m.start,'Raid membership changed.')
-    A.Access.Require(d);finishRaid(d,A.Compat.Actor(),stamp or A.Compat.Now(),m.id,true)
+    A.Access.Require(d);finishRaid(d,A.Compat.Actor(),stamp or A.Compat.Now(),m.id,true,'confirmed group disband')
 end
 function M.Priority(ep,gp)
     return ep/math.max(M.MIN_GP,gp)
