@@ -157,6 +157,42 @@ end
 function D.Brief(r)
     return ('%s, %.0fs; %s; %d replies, %d selected'):format(r.mode,clock()-r.start,summary(r),count(r.peers),count(r.selected))
 end
+local function queueStatus(r)
+    if r.finalResult then return 'History queue: finished ('..r.finalResult..')' end
+    local peer=r.active or (r.mode=='login' and next(r.selected))
+    local c=peer and r.selected[peer]
+    local reason,due,action
+    if c then
+        local x=r.observed[peer] or {}
+        reason=A.SyncTrace.State(c,x) or x.wait or 'comparison'
+        if c.suffix=='receive' and not c.finishedStream and c.tailRetryAt then
+            if c.tailRequest and A.Sync.jobs[c.tailRequest.tag]==c.tailRequest then
+                reason='askTail in local send queue';action='after submission'
+            else
+                reason=c.tailProgress and 'next batch fragment or streamEnd' or 'first batch or streamEnd'
+                due=c.tailRetryAt;action='askTail if idle'
+            end
+        elseif c.secWait and c.secWait.at then
+            due=c.secWait.at+15;action='section request'
+        elseif c.checkRoot and c.checkAt then
+            due=c.checkAt+(c.suffix and 5 or c.pullOnly and 6 or 12);action='confirmation check'
+        elseif not c.remote and not c.suffix and c.openAt and not c.probeQueued then
+            due=c.openAt+(c.transportAck and 18 or 8);action='fingerprint probe'
+        end
+    else
+        for _,p in ipairs(r.order or {}) do
+            local candidate=r.selected[p]
+            if candidate and not candidate.started and not candidate.failed then
+                if not candidate.after or candidate.after<=clock() then
+                    return 'History queue: free; next peer eligible now'
+                elseif not due or candidate.after<due then due=candidate.after;action='retry '..label(p) end
+            end
+        end
+        reason=due and 'busy peer cooldown' or summary(r)
+    end
+    local nextTry=due and ('%s in %.1f s'):format(action,math.max(0,due-clock())) or action or 'event-driven'
+    return ('History queue: %s | waiting for %s | next: %s'):format(peer and label(peer) or 'free',reason,nextTry)
+end
 function D.Live(r)
     local s=A.Sync;local fp=A.HistoryFingerprint.p;local job=A.FullHistory.worker;local diag=s.diag or {}
     local n=0;for p in pairs(r.peers) do if A.Versions.Allows(p) then n=n+1 end end
@@ -167,6 +203,7 @@ function D.Live(r)
         ('Queues: outbound %d raw / %d jobs; incoming assemblies %d; content checks %d; unknown roster senders %d; throttled %d times this run; last send failure %s'):format(#(s.queue or {}),count(s.jobs),count(s.rx),#(s.verifyQueue or {}),(diag.unknown or 0)-(r.unknownAtStart or 0),r.throttles or 0,r.sendFailure or 'none'),
         ('Transfer: %d received / %d sent records; %d bytes / %d packets with selected peers; last progress %s'):format(A.SyncTrace.Received(r),r.tx,r.bytes,r.parts,ago(r.usefulAt))
     }
+    lines[#lines+1]=queueStatus(r)
     if r.trigger then lines[#lines+1]='Login sync trigger: '..r.trigger end
     if r.debug and not r.finalResult then
         local p=r.active or (r.mode=='login' and next(r.selected))
