@@ -438,13 +438,28 @@ local function savedNumberMatches(saved,exact)
     return type(saved)=='number' and type(exact)=='number'
         and saved==tonumber(('%.16g'):format(exact))
 end
-local projectedNumbers={before=true,after=true,delta=true}
+local function balanceMatches(saved,exact)
+    if type(saved)~='number' or type(exact)~='number' then return false end
+    -- Compare endpoints directly: subtracting two nearby doubles can turn a
+    -- change of exactly one cent into 0.00999999999999.
+    if not (saved>exact-.01 and saved<exact+.01) then return false end
+    if math.abs(exact-saved)<.01-math.max(1,math.abs(exact),math.abs(saved))*2^-51 then return true end
+    -- At the boundary, compare decimal inputs on their common integer grid.
+    -- Stop before doubles lose integer precision.
+    local scale=100
+    while math.max(math.abs(saved),math.abs(exact))*scale<2^52 do
+        local a,b=math.floor(saved*scale+.5),math.floor(exact*scale+.5)
+        if a/scale==saved and b/scale==exact then return math.abs(a-b)<scale/100 end
+        scale=scale*10
+    end
+    return math.abs(saved-exact)<.01
+end
 local function mismatch(d,verified,step)
     if #d.ledger~=#verified.ledger then return T.Review(('row count %d -> %d'):format(#d.ledger,#verified.ledger)) end
     local corrections={}
-    local function compare(target,key,exact,allowDecimal)
+    local function compare(target,key,exact,matches)
         if J.Equal(target[key],exact) then return true end
-        if not allowDecimal or not savedNumberMatches(target[key],exact) then return false end
+        if not matches or not matches(target[key],exact) then return false end
         corrections[#corrections+1]={target,key,exact}
         return true
     end
@@ -454,14 +469,15 @@ local function mismatch(d,verified,step)
         if not J.Equal(row,ref) then
             local points=ref.kind=='points' or ref.kind=='loot'
             for key in pairs(row) do
-                if not compare(row,key,ref[key],points and projectedNumbers[key]) then return T.Difference(d.ledger,verified.ledger,i) end
+                local matches=points and ((key=='before' or key=='after') and balanceMatches or key=='delta' and savedNumberMatches)
+                if not compare(row,key,ref[key],matches) then return T.Difference(d.ledger,verified.ledger,i) end
             end
             for key in pairs(ref) do if row[key]==nil then return T.Difference(d.ledger,verified.ledger,i) end end
         end
     end
     for k,p in pairs(d.players) do
         local v=verified.players[k]
-        if not compare(p,'ep',v and v.ep or 0,true) or not compare(p,'gp',v and v.gp or 50,true) then return T.Balance(k,p,v) end
+        if not compare(p,'ep',v and v.ep or 0,savedNumberMatches) or not compare(p,'gp',v and v.gp or 50,savedNumberMatches) then return T.Balance(k,p,v) end
     end
     for k,p in pairs(verified.players)do if not d.players[k] and (p.ep~=0 or p.gp~=50) then return T.Balance(k,nil,p) end end
     -- Preserve the untouched original for archive() if any later check differs.
