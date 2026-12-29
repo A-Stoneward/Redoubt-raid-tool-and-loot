@@ -71,6 +71,46 @@ function S.Address(peer)
     local k=peer and C.RosterNameKey(peer);local route=k and S.routes and S.routes[k]
     return route and route.address or peer
 end
+-- Delivery failures can arrive in system chat after the send API returns success.
+local whisperPeers={}
+local function stopWhispers(k)
+    for tag,j in pairs(S.jobs or {}) do
+        if j.target and C.RosterNameKey(S.Address(j.target))==k then S.jobs[tag]=nil end
+    end
+    local callbacks={}
+    for i=#(S.queue or {}),1,-1 do
+        local v=S.queue[i]
+        if v.target and C.RosterNameKey(S.Address(v.target))==k then
+            table.remove(S.queue,i)
+            if v.done then callbacks[#callbacks+1]=v.done end
+        end
+    end
+    N.PeerOffline(k)
+    for i=#callbacks,1,-1 do callbacks[i](false) end
+end
+function S.WhisperAvailable(address,row)
+    local k=C.RosterNameKey(address)
+    local state=k and whisperPeers[k]
+    if state and state.blocked then
+        if row and row.online==false then state.sawOffline=true end
+        if row and row.online and state.sawOffline or now()>=state.blocked then state.blocked=nil
+        else return false end
+    end
+    return not row or row.online~=false or state and state.provenRow==row and now()-state.heard<5 or false
+end
+local function failedWhisper(message)
+    message=C.Text(message)
+    if not message then return end
+    local fmt=C.Text(ERR_CHAT_PLAYER_NOT_FOUND_S) or "No player named '%s' is currently playing."
+    local left,right=fmt:match('^(.-)%%s(.-)$')
+    if not left or message:sub(1,#left)~=left or (#right>0 and message:sub(-#right)~=right) then return end
+    local k=C.RosterNameKey(message:sub(#left+1,#message-#right))
+    local state=k and whisperPeers[k]
+    if state and state.sent and now()-state.sent<10 then
+        state.blocked=now()+60;state.provenRow=nil;state.sawOffline=nil;state.sent=nil
+        stopWhispers(k)
+    end
+end
 local function seenRoute(k,address,handshake)
     local route=S.routes[k]
     if not route then route={address=address};S.routes[k]=route end
@@ -504,7 +544,7 @@ local function detach()
     S.pending={};S.staged={};S.awardRepeat={};S.eventIndex=nil;S.held=nil
     S.profileNotice=nil;T.review=nil;T.served=nil
     S.displayChanged=nil;S.rebuildAt=nil;S.rebuildReason=nil;S.applyAt=nil
-    S.startupMode=nil;S.startupMs=nil;S.dirty=false;S.created={};S.routes={}
+    S.startupMode=nil;S.startupMs=nil;S.dirty=false;S.created={};S.routes={};whisperPeers={}
     S.d=nil;S.store=nil;S.guild=nil;S.scope=nil;S.noteForks=nil
     S.selectedDB=nil;S.selectedScope=nil;S.resumeReview=nil
     S.nonce=tostring(C.Now())..'-'..tostring(math.random(1,99999999))
@@ -683,7 +723,7 @@ local function bind(g,scope,d,step)
             -- Keep migration defaults only until a shared rule set supersedes them.
             d.rules=M.Copy(visible.rules)
         end
-        S.dirty=true;S.needBoss84={};S.bossReply84={};S.bossReplyID84={};S.routes={};S.outPending=false;S.queue={};S.jobs={};S.rx={};S.rxBytes=0;S.liveSent={};S.liveFinished={};S.repairRate={};S.repairAt=nil;S.staged={};S.pending={};S.remote={};S.asked={};S.manifests={};S.timers={}
+        S.dirty=true;S.needBoss84={};S.bossReply84={};S.bossReplyID84={};S.routes={};whisperPeers={};S.outPending=false;S.queue={};S.jobs={};S.rx={};S.rxBytes=0;S.liveSent={};S.liveFinished={};S.repairRate={};S.repairAt=nil;S.staged={};S.pending={};S.remote={};S.asked={};S.manifests={};S.timers={}
         S.notesScanned=nil;S.scanAt=nil;S.lastHello=nil;S.members=nil;S.own=nil;S.busy=nil
         S.noteRefresh=nil;S.firstRoster=nil;S.manualAt=nil
         S.historyRun=nil;S.historyAt=nil;S.historyIdle=nil;S.historyLast=nil;S.historyNext=1;S.historyManual=nil
@@ -1605,6 +1645,11 @@ function S.Receive(prefix,message,ch,peer)
     if not peer then return end
     -- A sender the cached roster lists offline proves that cache is stale:
     -- keep the peer eligible and ask the server for current rows.
+    local state=whisperPeers[peer]
+    if state or row.online==false then
+        state=state or {};whisperPeers[peer]=state
+        state.blocked=nil;state.provenRow=row;state.heard=now()
+    end
     A.Versions.Heard(peer)
     if row.online==false and now()>=(S.rosterAskAt or 0) then
         S.rosterAskAt=now()+(C.RequestGuildRoster() and 30 or 5)
@@ -1753,12 +1798,19 @@ local function transmit()
     if not fn then if H.run then H.run.sendFailure='send API unavailable' end;return end
     -- A queued whisper can outlive guild membership. Re-check the actual
     -- route at the final send boundary, including every chunk and retry.
-    if item.target and not member(S.Address(item.target)) then
-        if job then S.jobs[job.tag or job]=nil
-        else table.remove(S.queue,rawIndex);if item.done then item.done(false) end end
-        return
+    local address=item.target and S.Address(item.target)
+    if address then
+        local row=member(address)
+        if not row then
+            if job then S.jobs[job.tag or job]=nil
+            else table.remove(S.queue,rawIndex);if item.done then item.done(false) end end
+            return
+        end
+        local k=C.RosterNameKey(address)
+        if not S.WhisperAvailable(address,row) then stopWhispers(k);return end
+        local state=whisperPeers[k] or {};whisperPeers[k]=state;state.sent=now()
     end
-    local ok,res,code=pcall(fn,S.prefix,item.m,item.target and 'WHISPER' or 'GUILD',item.target and S.Address(item.target))
+    local ok,res,code=pcall(fn,S.prefix,item.m,address and 'WHISPER' or 'GUILD',address)
     if ok and not (issecretvalue and issecretvalue(code)) and type(code)=='number' then res=code end
     if ok and not (issecretvalue and issecretvalue(res)) and (res==3 or (Enum and Enum.SendAddonMessageResult and res~=nil and res==Enum.SendAddonMessageResult.AddonMessageThrottle)) then
         if job and job.measure then job.measure.throttles=(job.measure.throttles or 0)+1;job.limitedAt=job.limitedAt or now() end
@@ -2351,10 +2403,11 @@ function S.Init()
         pcall(fn,S.prefix..'R')
     end
     local f=CreateFrame('Frame');S.frame=f
-    for _,ev in ipairs({'CHAT_MSG_ADDON','GUILD_ROSTER_UPDATE','PLAYER_LOGIN','PLAYER_LOGOUT','PLAYER_GUILD_UPDATE'})do f:RegisterEvent(ev)end
+    for _,ev in ipairs({'CHAT_MSG_ADDON','CHAT_MSG_SYSTEM','GUILD_ROSTER_UPDATE','PLAYER_LOGIN','PLAYER_LOGOUT','PLAYER_GUILD_UPDATE'})do f:RegisterEvent(ev)end
     f:SetScript('OnEvent',function(_,event,...)
         local ok,err
         local start=(H.Enabled() or A.SyncDebug.Enabled()) and H.CPU();if event=='CHAT_MSG_ADDON' then ok,err=pcall(A.Perf.Run,'receive',S.Receive,...)
+        elseif event=='CHAT_MSG_SYSTEM' then ok,err=pcall(failedWhisper,...)
         elseif event=='PLAYER_LOGOUT' then ok,err=pcall(function() if A.Group then A.Group.results=nil end;S.Flush();A.Startup.Save(S) end)
         else C.InvalidateRoster();S.members=nil;S.rankRetry=nil
             if event=='PLAYER_LOGIN' then H.entered=true end

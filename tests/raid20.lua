@@ -253,6 +253,10 @@ wait('guild setup',function()return all(function(c)
     end
     return true
 end) end)
+if arg[1]=='offlineWhisper' or arg[1]=='staleWhisper' then
+ assert(loadfile('tests/offlineWhisper.lua'))()(a,chars,names,wait,ticks,arg[1]=='staleWhisper')
+ return
+end
 if arg[1]=='directory118' then
  local n=a.MainDirectory
  local raw=n.io.raw

@@ -102,6 +102,11 @@ local function finish(r,why)
     for tag,j in pairs(A.Sync.jobs) do if j.main9 and j.target==r.peer and j.mainRun==r.run then A.Sync.jobs[tag]=nil end end
     r.closed=true;N.metrics.wait=why;N.metrics.finish=clock();N.rx=nil
 end
+function N.PeerOffline(peer)
+    local q=N.requests and N.requests[peer]
+    if q then q.closed=true;N.requests[peer]=nil end
+    if N.rx and N.rx.peer==peer then finish(N.rx,'incomplete: partner offline') end
+end
 function N.Work(stop)
     local task=table.remove(N.work,1);if not task or task.owner and task.owner.closed then return end
     if task.owner and task.owner.peer and not A.Sync.GuildPeer(task.owner.peer) then

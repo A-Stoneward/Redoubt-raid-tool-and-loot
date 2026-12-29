@@ -891,6 +891,7 @@ function L.TradeSuccess()
 end
 local function serverTime() return call(GetServerTime) or now() end
 local function receiptWhisper(kind,id,guid,partner,stamp)
+    if A.Sync and not A.Sync.WhisperAvailable(partner,A.Sync.GuildPeer(partner)) then return end
     local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
     if send then pcall(send,'RRTrade1',kind..'|'..('%.0f'):format(id)..'|'..guid..'|'..stamp,'WHISPER',partner) end
 end
