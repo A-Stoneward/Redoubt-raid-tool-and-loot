@@ -92,6 +92,12 @@ function L.Active(d)
         elseif s.raid==d.activeRaid and same(s.owner,C.Actor()) then return s end
     end
 end
+-- An own auction which has not been awarded or closed yet.
+function L.Pending(d)
+    for _,s in pairs(L.CurrentSessions(d)) do
+        if (s.status=='bidding' or s.status=='review' or s.status=='pending') and same(s.owner,C.Actor()) then return s end
+    end
+end
 function L.Require(s)
     local d=A.Data();A.Access.Require(d)
     assert(L.Sessions(d)[s.id]==s,'Loot profile changed.')
@@ -229,11 +235,13 @@ function L.Start(link,bag,slot,drop,fromBag)
     d.lootSessions=d.lootSessions or {};d.nextLootID=id+1;d.lootSessions[id]=s
     if A.Group and A.Group.TrackCopy then A.Group.TrackCopy(A.Group.CurrentScope(),s.guid,id) end
     if A.Sync then A.Sync.TouchLoot(d,id) end
-    if A.Group and A.Group.FastOpen then A.Group.FastOpen(d,s) end
     if A.Drops and not s.dropKey then A.Drops.BindSession(d,s,drop) end
-    if A.Group then A.Group.Publish(s) end
-    local sent,err=pcall(warn,s,'open')
-    if not sent then s.status='cancelled';if A.Group then A.Group.Publish(s,true) end;notify(s);error(err) end
+    local function opened()
+        if A.Group then A.Group.Publish(s) end
+        local sent,err=pcall(warn,s,'open')
+        if not sent then s.status='cancelled';if A.Group then A.Group.Publish(s,true) end;notify(s);error(err) end
+    end
+    if not (A.Group and A.Group.FastOpen and A.Group.FastOpen(d,s,opened)) then opened() end
     if A.UI then A.UI.browseLoot=nil end;notify(s);return s
 end
 function L.StartDrop(row)
@@ -469,7 +477,7 @@ function L.Bid(message,sender,guid)
     local d=A.Data();local owned=L.Active(d)
     local g=A.Group;local offered=g and g.ActiveOffer()
     if owned then
-        if now()>=owned.endsAt or d.activeRaid~=owned.raid or not L.IsML() or not A.Access.CanEdit(d) then return end
+        if owned.waitingOpen or now()>=owned.endsAt or d.activeRaid~=owned.raid or not L.IsML() or not A.Access.CanEdit(d) then return end
         if offered and (offered.sid~=owned.id or not same(offered.owner,C.Actor())) then return end
         if not offered then offered={id=owned.id,scope=owned.raid} end
         if os and owned.osFactor==nil then return end
@@ -543,7 +551,7 @@ end
 function L.Finish(s)
     local d=L.Require(s);assert(s.status=='bidding','Bidding is closed.')
     if d.activeRaid~=s.raid then s.status='cancelled';s.error='Raid ended';notify(s);return end
-    assert(now()>=s.endsAt,'Bidding is still open.')
+    assert(not s.waitingOpen and now()>=s.endsAt,'Bidding is still open.')
     L.SyncRoster(d);L.ResolveBids(s)
     local ranked=L.Ranked(s);s.finalBids=L.BidRows(s,ranked)
     local names={};for _,r in ipairs(s.finalBids) do names[r[1]]=true end
@@ -968,6 +976,7 @@ end
 -- repeating a second after /reload. A delayed frame skips elapsed numbers.
 function L.Countdown(d,s)
     if not s or s.status~='bidding' or s.raid~=d.activeRaid or not same(s.owner,C.Actor()) then return end
+    if s.waitingOpen then return end
     local left=math.ceil(s.endsAt-now())
     if left<1 or left>5 then return end
     local db=A.Group.LocalStore()
@@ -1012,7 +1021,7 @@ function L.Tick()
             end
         end
     end
-    if s and (now()>=s.endsAt or d.activeRaid~=s.raid) then
+    if s and (not s.waitingOpen and now()>=s.endsAt or d.activeRaid~=s.raid) then
         local ended=d.raids[s.raid] and d.raids[s.raid].finish
         if A.Access.CanEdit(d) and (ended or (s.raid==d.activeRaid and (not A.Group or A.Group.CurrentScope()) and L.IsML())) then
             local ok,err=pcall(L.Finish,s);if not ok then s.status='review';s.error=tostring(err);notify(s);A.Print(err) end end

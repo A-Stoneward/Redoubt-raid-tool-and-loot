@@ -50,7 +50,7 @@ local function make(i,source,saved,setup)
  E.RegisterAddonMessagePrefix=function()return true end
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
- local oldClient=mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
+ local oldClient=arg[1]=='lootqueue' and previous and i==20 or mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
     or (arg[1]=='release101' or arg[1]=='release102') and previous and i==22
  local dir=source or oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
@@ -72,6 +72,7 @@ local function make(i,source,saved,setup)
  return A
 end
 local frame=1/20
+local deliveryFault
 local function step()
  T=T+frame
  for _,c in ipairs(chars) do
@@ -82,7 +83,7 @@ local function step()
  for _,p in ipairs(q) do
  local from,pre,m,ch,to=table.unpack(p);local tag=m:match('^J2|([^|]+)|');local part=tonumber(m:match('^J2|[^|]+|(%d+)|'));if m:sub(1,3)=='K4|' then tag=m;part=1 end
  for j,c in ipairs(chars) do if j~=from and (ch=='GUILD' or ch=='WHISPER' and c.Compat.RosterNameKey(to)==c.Compat.RosterNameKey(names[j]) or ch=='RAID' and j<=20 and from<=20 and (not multi or team(j)==team(from))) then
- local skip=false;
+ local skip=deliveryFault and deliveryFault(from,j,pre,m,ch);
  if archiveStream and not archiveLost and from==1 and j==23 and ch=='WHISPER' then
     local serial,part,payload=m:match('^H9|[^|]+|[ir]|(%d+)|(%d+)|%d+|(.*)$')
     if part=='1' and payload:match('^~85|') then archiveStream=serial end
@@ -493,6 +494,10 @@ a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a);local groupNames={};for i
 a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
+if arg[1]=='lootqueue' then
+ assert(loadfile('tests/lootQueue.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,link,history,function(f) deliveryFault=f end)
+ return
+end
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
 if arg[1]=='release111' or arg[1]=='release109' or arg[1]=='release107' or arg[1]=='release106' or arg[1]=='release101' or arg[1]=='release102' or arg[1]=='release103' or arg[1]=='startup103' or arg[1]=='release105' then
  assert(loadfile('tests/'..arg[1]..'.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,chat,make,link,ranks)

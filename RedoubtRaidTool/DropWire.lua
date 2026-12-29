@@ -145,7 +145,13 @@ function W.Tick(k)
         local h=W.host
         if not h or h.scope~=k or h.db~=db then h={scope=k,db=db};W.host=h end
         if h.dirty or h.ref~=raid or h.rev~=raid.dropRevision or h.loot~=db.lootSessions then
-            h.dirty=nil;h.loot=db.lootSessions;pack(h,db,id,raid)
+            -- Offers and results carry the state of a running auction. Send the
+            -- table after it, or at once when a new item dropped.
+            h.since=h.since or G.clock
+            local rows=raid.drops or raid.rows or {}
+            if not h.keys or #rows~=#h.keys or G.clock-h.since>=45 or not (G.Busy() or A.Loot.Pending(db)) then
+                h.since=nil;h.dirty=nil;h.loot=db.lootSessions;pack(h,db,id,raid)
+            end
         end
         if h.sent and G.clock-h.sent>=60 then heartbeat(h) end
     else
@@ -197,7 +203,7 @@ function W.Receive(p,sender)
             local h=C.FullNameKey(owner)==self and W.host or W.replica;if not h or h.db~=db or h.scope~=p.scope or not h.keys then return end
             if #p.pages==0 then if G.clock-(h.lastReply or -10)>=2 then h.lastReply=G.clock;head(h) end;return end
             h.replies=h.replies or {}
-            for _,i in ipairs(p.pages) do if int(i,1,#h.keys) and G.clock-(h.replies[i] or -10)>=4 then h.replies[i]=G.clock;page(h,i) end end
+            for _,i in ipairs(p.pages) do if int(i,1,#h.keys) and G.clock-(h.replies[i] or -10)>=10 then h.replies[i]=G.clock;page(h,i) end end
         end
         return
     end

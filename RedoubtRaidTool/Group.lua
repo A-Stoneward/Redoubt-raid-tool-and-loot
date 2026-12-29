@@ -172,10 +172,15 @@ local function closeScope(k)
 end
 function G.Reset(silent)
     A.Loot.preview=nil
+    if G.repeatOpen and G.repeatOpen.session.waitingOpen then
+        G.repeatOpen.session.waitingOpen=nil
+        G.repeatOpen.session.status='cancelled'
+    end
+    G.repairCache={};G.nextRecovery=nil
     G.copyScope=nil;G.copies=nil;G.fastWait=nil;G.repeatOpen=nil;G.results=nil;G.fastReply=nil
     G.readyVersion=nil
     if A.DropWire then A.DropWire.Reset() end
-    G.waitingOffers=nil;G.remoteRaid=nil;G.queue={};G.incoming={};G.offers={};G.published=setmetatable({},{__mode='k'});G.active=nil;G.current=nil;G.peers=nil;G.queryAttempt=nil;G.nextQuery=nil;G.lastReply=nil;G.alerts=nil;G.relayed=nil
+    G.waitingOffers=nil;G.remoteRaid=nil;G.queue={};G.incoming={};G.offers={};G.published=setmetatable({},{__mode='k'});G.active=nil;G.bulk=nil;G.replay=nil;G.current=nil;G.peers=nil;G.queryAttempt=nil;G.nextQuery=nil;G.lastReply=nil;G.alerts=nil;G.relayed=nil
     if not silent then refresh() end
 end
 -- Detach without ending the stored raid or redrawing the outgoing profile.
@@ -235,16 +240,48 @@ local function decodeGroup(raw)
     end
     return B.Decode((raw:gsub('%%0A','\n'):gsub('%%25','%%')))
 end
+-- The server allows each prefix 10 messages, then one per second. The drop
+-- table is large and repeats itself, so it only uses what live loot messages
+-- leave over, and never the last few: the next offer must go out at once.
+local ALLOWANCE,RESERVE=10,5
+local function allowance()
+    local t=G.clock
+    G.tokens=math.min(ALLOWANCE,(G.tokens or ALLOWANCE)+math.max(0,t-(G.tokensAt or t)));G.tokensAt=t
+    return G.tokens
+end
+local function transmit(msg)
+    local ch=A.Sync.GroupTransport(G.Channel());local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+    if not ch or not send or not G.registered then return false end
+    local ok,v=pcall(send,G.prefix,msg,ch)
+    ok=ok and not (issecretvalue and issecretvalue(v)) and (v==nil or v==true or v==0)
+    G.tokens=ok and math.max(0,allowance()-1) or 0
+    return ok
+end
+local function background(b) return b.topic~=nil and b.topic:sub(1,5)=='drop-' end
+local function take(bulk)
+    for i,b in ipairs(G.queue) do if background(b)==bulk then return table.remove(G.queue,i) end end
+end
+-- True while loot messages still wait for the allowance.
+function G.Busy()
+    if G.active or G.results and G.results[1] or G.repeatOpen and not G.repeatOpen.sent then return true end
+    for _,b in ipairs(G.queue) do if not background(b) then return true end end
+    return false
+end
 local function enqueue(payload,topic)
     if not G.Ready() or not G.registered then return end
     G.serial=G.serial+1;payload.season=A.season;payload.v=G.serial;payload.at=now()
     local raw=encodeGroup(payload)
     if #raw>23040 then return end
     -- Keep the in-flight transfer intact; replace only unsent snapshots.
-    if topic then for i=#G.queue,1,-1 do if G.queue[i].topic==topic then table.remove(G.queue,i) end end end
-    if #G.queue>=1000 then return end
+    -- A drop page keeps its place: repeated requests for one page must not
+    -- push the others back forever.
+    local place
+    if topic and topic:sub(1,5)=='drop-' then for i,v in ipairs(G.queue) do if v.topic==topic then place=i;break end end end
+    if topic and not place then for i=#G.queue,1,-1 do if G.queue[i].topic==topic then table.remove(G.queue,i) end end end
+    if #G.queue>=1000 and not place then return end
     local bundle={raw=raw,id=G.nonce..'-'..G.serial,part=1,total=math.ceil(#raw/180),topic=topic,created=G.clock}
-    if topic then
+    if place then G.queue[place]=bundle
+    elseif topic and not background(bundle) then
         local at=1;local baseTopic=topic:match('^(.*):diff$')
         if baseTopic then for i,v in ipairs(G.queue) do if v.topic==baseTopic..':full' then at=i+1;break end end end
         table.insert(G.queue,at,bundle)
@@ -434,12 +471,7 @@ function G.OwnSession(o)
 end
 -- Compact live messages bypass queued drop manifests. They only update the
 -- current run's display. GP is applied exclusively by the guild journal.
-local function sendNow(msg)
-    local ch=A.Sync.GroupTransport(G.Channel());local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
-    if not ch or not send or not G.registered then return false end
-    local ok,v=pcall(send,G.prefix,msg,ch)
-    return ok and not (issecretvalue and issecretvalue(v)) and (v==nil or v==true or v==0)
-end
+local sendNow=transmit
 local function whole(n)return ('%.0f'):format(n)end
 local function fields(msg)
     local f={};for a in (msg..'|'):gmatch('([^|]*)|') do f[#f+1]=a end;return f
@@ -456,12 +488,29 @@ local function fastOpenPacket(d,s)
     local price=A.Rules.PriceText(s.prices,s.osFactor);if not plain(price,180) then return end
     return table.concat({'O7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),price,G.nonce,s.guid},'|')
 end
-function G.FastOpen(d,s)
+local function submitOpen(v)
+    local s=v.session
+    local start=now()
+    local oldStart,oldEnd=s.startedAt,s.endsAt
+    s.startedAt=start;s.endsAt=start+v.duration
+    local msg=fastOpenPacket(v.db,s)
+    if not msg or not sendNow(msg) then
+        s.startedAt=oldStart;s.endsAt=oldEnd
+        v.at=G.clock+.35
+        return
+    end
+    s.waitingOpen=nil;G.tabIndex=nil
+    v.msg=msg;v.sent=1;v.at=G.clock+.85
+    v.opened()
+end
+function G.FastOpen(d,s,opened)
     if not G.Ready() or not G.registered then return end
     local msg=fastOpenPacket(d,s)
-    if msg and #msg<=255 then
-        sendNow(msg);G.repeatOpen={db=d,session=s,msg=msg,at=G.clock+.85}
-    end
+    if not msg or #msg>255 then return end
+    local v={db=d,session=s,duration=s.endsAt-s.startedAt,opened=opened,scope=G.CurrentScope()}
+    G.repeatOpen=v;s.waitingOpen=true
+    submitOpen(v)
+    return true
 end
 local function resultPacket(s,k)
     return {t='F7',scope=k,sid=s.id,i=s.item,started=s.startedAt,e=s.endsAt,w=s.winner,main=s.main,
@@ -498,7 +547,7 @@ function G.SendResult(s)
     local o=G.Snapshot(d,s)
     G.offers[o.id]=o
     local prev=G.published[s] or {};G.published[s]=prev
-    prev.status=s.status;prev.winner=s.winner;prev.gp=s.gp;prev.given=p.given
+    prev.resultSent=G.clock;prev.status=s.status;prev.winner=s.winner;prev.gp=s.gp;prev.given=p.given
     refresh()
 end
 local function fastSender(sender)
@@ -570,7 +619,15 @@ local function fastAccept(p,sender)
 end
 local function fastMessage(msg,sender)
     local f=fields(msg)
-    if f[1]=='V7' and #f==3 then
+    if f[1]=='W7' and #f==3 and f[2]==G.CurrentScope() then
+        local db=A.Data()
+        local session=A.Loot.CurrentSessions(db)[tonumber(f[3])]
+        if session and session.raid==db.activeRaid and key(session.owner)==key(C.Actor()) and session.eventID
+            and session.status=='awarded' and not session.directDrop then
+            local prev=G.published[session]
+            if not prev or G.clock-(prev.resultSent or -10)>=2 then G.SendResult(session) end
+        end
+    elseif f[1]=='V7' and #f==3 then
         if f[2]~=G.CurrentScope() or not fastSender(sender) or not f[3]:match('^[%d,]+$') then return end
         local ids={};for id in f[3]:gmatch('%d+') do ids[tonumber(id)]=true end
         for _,o in pairs(G.offers) do
@@ -614,7 +671,7 @@ local function specMask(os,rows,waiting)
     return table.concat(bits)
 end
 function G.Publish(s,replay)
-    if s.directDrop then return end
+    if s.directDrop or s.waitingOpen then return end
     local d=A.Data();local k=raidScope(d,s.raid)
     if not k or s.raid~=d.activeRaid or k~=G.CurrentScope() or key(s.owner)~=key(C.Actor()) then return end
     if s.status=='awarded' and s.eventID then
@@ -790,7 +847,11 @@ function G.Accept(p,sender)
         if not r or r.finish or not k or k~=raidScope(d,id) then return end
         if p.offersOnly then G.lastOfferReply=G.clock else G.lastReply=G.clock end
         for _,s in pairs(A.Loot.CurrentSessions(d)) do
-            if s.raid==id and key(s.owner)==key(C.Actor()) then G.Publish(s,true) end
+            if s.raid==id and key(s.owner)==key(C.Actor()) then
+                -- Finished items can wait for a quiet moment, the open one not.
+                if s.status=='bidding' or s.status=='review' or s.status=='pending' then G.Publish(s,true)
+                else G.replay=G.replay or {};G.replay[s.id]=true end
+            end
         end
         local owner=r.owner or A.Drops.Owner(d,id)
         if not p.offersOnly and leaderIs(C.Actor()) then enqueue({t='R',rid=id,start=r.start,host=owner,name=r.name,open=true},'raid-open') end
@@ -907,7 +968,21 @@ function G.Receive(prefix,message,channel,sender)
     if not G.Ready() or not G.Channel() or (channel~='GUILD' and channel~=G.Channel()) or key(sender)==key(C.Actor()) or not message or #message>255 then return end
     local member=C.ChatMember(sender,roster());if not A.Sync.GroupPeer(member) then return end
     sender=member.name;if key(sender)==key(C.Actor()) then return end
-    if message:match('^[CHOFQV]7|') then fastMessage(message,sender);return end
+    if message:sub(1,3)=='P8|' then
+        local id,part=message:match('^P8|([%w%-]+)|(%d+)$')
+        local b=id and G.repairCache and G.repairCache[id]
+        part=tonumber(part)
+        if b and b.scope==G.CurrentScope() and part and part>=1 and part<=b.total and part%1==0 then
+            local last=math.min(b.total,math.ceil(part/8)*8)
+            b.requests=b.requests or {}
+            b.resent=b.resent or {}
+            for n=part,last do
+                if n<b.part and G.clock-(b.resent[n] or -10)>=6 then b.requests[n]=true end
+            end
+        end
+        return
+    end
+    if message:match('^[CHOFQVW]7|') then fastMessage(message,sender);return end
     local id,part,total,data=message:match('^D|([%w%-]+)|(%d+)|(%d+)|(.*)$');part,total=tonumber(part),tonumber(total)
     if not id or #id>80 or not part or not total or total<1 or total>128 or part<1 or part>total or #data>180 then return end
     local token=key(sender)..':'..id;if G.seen[token] then return end
@@ -917,10 +992,24 @@ function G.Receive(prefix,message,channel,sender)
         transfer={parts={},total=total,count=0,created=G.clock};G.incoming[token]=transfer
     end
     if transfer.total~=total then G.incoming[token]=nil;return end
-    if not transfer.parts[part] then transfer.parts[part]=data;transfer.count=transfer.count+1 end
+    -- Each window can be completed and retained independently. The existing
+    -- D packet numbering is also understood by older clients.
+    local block=math.floor((part-1)/8)+1
+    transfer.blocks=transfer.blocks or {}
+    if not transfer.blocks[block] and not transfer.parts[part] then
+        transfer.parts[part]=data;transfer.count=transfer.count+1;transfer.progress=G.clock
+        local first=(block-1)*8+1
+        local last=math.min(first+7,total)
+        local ready=true
+        for n=first,last do if not transfer.parts[n] then ready=false;break end end
+        if ready then
+            transfer.blocks[block]=table.concat(transfer.parts,'',first,last)
+            for n=first,last do transfer.parts[n]=nil end
+        end
+    end
     if transfer.count==total then
         G.incoming[token]=nil;G.seen[token]=G.clock
-        local ok,p=pcall(decodeGroup,table.concat(transfer.parts));if ok then G.Accept(p,sender) end
+        local ok,p=pcall(decodeGroup,table.concat(transfer.blocks));if ok then G.Accept(p,sender) end
     end
 end
 -- Roster APIs can briefly be empty during login, zoning and /reload. Only
@@ -1072,8 +1161,18 @@ function G.Tick(dt)
         elseif G.clock-w.at>8 or G.closedRaids[w.p.scope] then G.fastWait=nil end
     end
     if G.repeatOpen and G.clock>=G.repeatOpen.at then
-        local v=G.repeatOpen;G.repeatOpen=nil
-        if v.db==A.Data() and v.session.status=='bidding' and raidScope(v.db,v.session.raid)==G.CurrentScope() then sendNow(v.msg) end
+        local v=G.repeatOpen
+        if v.db~=A.Data() or v.session.status~='bidding' or raidScope(v.db,v.session.raid)~=G.CurrentScope() then
+            if v.session.waitingOpen then v.session.waitingOpen=nil;v.session.status='cancelled' end
+            G.repeatOpen=nil
+        elseif not v.sent then
+            submitOpen(v)
+        elseif v.sent==1 then
+            if sendNow(v.msg) then v.sent=2;v.at=G.clock+2.5 else v.at=G.clock+.35 end
+        else -- a third copy for whoever lost both, only from spare allowance
+            G.repeatOpen=nil
+            if allowance()>RESERVE then sendNow(v.msg) end
+        end
     end
     if G.alerts and next(G.alerts) then
         local expired={}
@@ -1083,7 +1182,17 @@ function G.Tick(dt)
             if raidScope(A.Data(),a.session.raid)==G.CurrentScope() and (a.phase~='open' or a.session.status=='bidding') then A.Loot.Announce(a.text) end
         end
     end
-    for token,t in pairs(G.incoming)do if G.clock-t.created>30 then G.incoming[token]=nil end end
+    for token,t in pairs(G.incoming) do
+        local idle=G.clock-(t.progress or t.created)
+        if idle>30 then G.incoming[token]=nil
+        elseif idle>4 and G.clock>=(t.nextRepair or 0) and t.total>8 then
+            t.nextRepair=G.clock+6
+            local id=token:match(':([%w%-]+)$')
+            for n=1,t.total do
+                if not t.blocks[math.floor((n-1)/8)+1] and not t.parts[n] then if id then sendNow('P8|'..id..'|'..n) end;break end
+            end
+        end
+    end
     for token,t in pairs(G.seen)do if G.clock-t>180 then G.seen[token]=nil end end
     local db=A.Data()
     local k=G.CurrentScope()
@@ -1098,6 +1207,23 @@ function G.Tick(dt)
     for id,w in pairs(G.waitingOffers or {}) do
         if w.packet.scope==k then G.waitingOffers[id]=nil;if G.Member(w.sender) then G.Accept(w.packet,w.sender) end
         elseif G.closedRaids[w.packet.scope] or G.clock-w.since>15 then G.waitingOffers[id]=nil end
+    end
+    if k and G.clock>=(G.nextRecovery or 0) then
+        G.nextRecovery=G.clock+1
+        for _,offer in pairs(G.offers) do
+            if offer.scope==k and key(offer.owner)~=key(C.Actor()) and offer.e and now()>offer.e+3
+                and (offer.s=='bidding' or offer.s=='pending' or offer.s=='review')
+                and G.clock>=(offer.nextResultAsk or 0) then
+                local stored=A.Loot.CurrentSessions(db)[offer.sid]
+                if not stored or not stored.eventID then
+                    offer.resultDelay=math.min(60,(offer.resultDelay or 2)*2)
+                    offer.nextResultAsk=G.clock+offer.resultDelay
+                    local msg='W7|'..k..'|'..whole(offer.sid)
+                    if #msg<=255 then sendNow(msg) end
+                    break
+                end
+            end
+        end
     end
     if G.lastScope~=k then
         local m=G.RunMemory(k)
@@ -1134,19 +1260,55 @@ function G.Tick(dt)
         end
     end
     if not G.registered then return end
-    if not G.active then G.active=table.remove(G.queue,1) end
-    local b=G.active
-    if b then
-        if G.clock-b.created>120 then G.active=nil;return end
-        local send=(C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
-        if send then
-            local message=table.concat({'D',b.id,b.part,b.total,b.raw:sub((b.part-1)*180+1,b.part*180)},'|')
-            local ch=A.Sync.GroupTransport(G.Channel());if not ch then return end
-            local ok,result=pcall(send,G.prefix,message,ch)
-            if ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0) then
-                b.part=b.part+1;if b.part>b.total then G.active=nil end
-            end
+    local function part(b)
+        if not transmit(table.concat({'D',b.id,b.part,b.total,b.raw:sub((b.part-1)*180+1,b.part*180)},'|')) then return end
+        b.part=b.part+1;return b.part>b.total
+    end
+    if not G.active then G.active=take(false) end
+    if G.active then
+        local active=G.active
+        local before=active.part
+        if G.clock-(active.progress or active.created)>120 or part(active) then G.active=nil end
+        if active.part~=before then active.progress=G.clock end
+        return
+    end
+    if G.Busy() or allowance()<RESERVE+1 then return end
+    if not G.bulk and G.replay then
+        local id=next(G.replay)
+        if id then
+            G.replay[id]=nil;local s=A.Loot.CurrentSessions(db)[id]
+            if s then G.Publish(s,true) end
+            return
         end
+        G.replay=nil
+    end
+    G.repairCache=G.repairCache or {}
+    local repaired=false
+    for id,cached in pairs(G.repairCache) do
+        if cached~=G.bulk and G.clock-(cached.progress or cached.created)>60 then G.repairCache[id]=nil
+        elseif cached.requests and not repaired and not G.forwardAfterRepair then
+            local n=next(cached.requests)
+            if n then
+                if transmit(table.concat({'D',id,n,cached.total,cached.raw:sub((n-1)*180+1,n*180)},'|')) then
+                    cached.requests[n]=nil;cached.resent[n]=G.clock
+                end
+                repaired=true
+            else cached.requests=nil end
+        end
+    end
+    G.forwardAfterRepair=repaired
+    if repaired then return end
+    if not G.bulk then
+        G.bulk=take(true)
+        if G.bulk and G.bulk.total>8 then
+            G.bulk.scope=k;G.repairCache[G.bulk.id]=G.bulk
+        end
+    end
+    local b=G.bulk
+    if b then
+        local before=b.part
+        if part(b) then G.bulk=nil end
+        if b.part~=before then b.progress=G.clock end
     end
 end
 function G.Init()
