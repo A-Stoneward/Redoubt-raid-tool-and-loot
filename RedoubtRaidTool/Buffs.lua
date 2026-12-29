@@ -356,11 +356,12 @@ local function localCheck(class,profile,auras,alerts)
     local zone=C.Text(call(GetInstanceInfo)) or C.Text(call(GetRealZoneText))
     return A.Consumables.Check(class,profile.role,profile.spec,auras.seen or {},auras.complete,zone,hands,alerts)
 end
-function B.InInstance()
-    if B.inCombat or call(InCombatLockdown) or not IsInInstance then return false end
+local function raidInstance()
+    if not IsInInstance then return false end
     local ok,inside,kind=pcall(IsInInstance)
     return ok and public(inside)==true and public(kind)=='raid'
 end
+function B.InInstance() return not B.inCombat and not call(InCombatLockdown) and raidInstance() end
 local function sendBuff(payload,channel)
     local f=C_ChatInfo and C_ChatInfo.SendAddonMessage or SendAddonMessage
     if not B.registered or not f or not channel then return end
@@ -397,6 +398,17 @@ function B.Receive(prefix,message,channel,sender)
     B.profiles[key]={role=role,style=style}
 end
 function B.Share()
+    if raidInstance() and (B.inCombat or call(InCombatLockdown)) then
+        local alert=A.BuffAlert
+        if alert and alert.IsEnabled() then
+            local _,token,id=UnitClass('player')
+            local class=C.ClassToken(token,nil,id)
+            local missing={}
+            localCheck(class,B.Profile('player',class),B.Auras('player'),missing)
+            alert.ShowMissing(missing)
+        elseif alert then alert.Hide() end
+        return
+    end
     if not B.InInstance() then
         if B.awake then reports={};B.profiles={};B.replies={};B.awake=nil;B.channel=nil;B.lastState=nil;B.own=nil
             if A.BuffAlert then A.BuffAlert.Session(nil);A.BuffAlert.Hide() end
@@ -408,8 +420,8 @@ function B.Share()
         B.awake=true;B.channel=channel;B.lastState=nil;B.ask=channel~=nil
     end
     if B.ask and sendBuff('Q',channel) then B.ask=nil end
-    local alert=A.BuffAlert;local session=alert and alert.Session(channel)
-    local alerts=session and alert.IsEnabled() and B.Presence('player') and {} or nil
+    local alert=A.BuffAlert
+    local alerts=alert and alert.IsEnabled() and B.Presence('player') and {} or nil
     if alert and not alerts then alert.Hide() end
     local _,token,id=UnitClass('player');local class=C.ClassToken(token,nil,id)
     local profile=B.Profile('player',class)
@@ -584,7 +596,7 @@ function B.Init()
     local function activity()
         B.ProfileChanged()
         elapsed=0
-        f:SetScript('OnUpdate',B.InInstance() and tick or nil)
+        f:SetScript('OnUpdate',raidInstance() and tick or nil)
         if A.UI and A.UI.buffPanel and A.UI.buffPanel:IsVisible() then A.UI.RefreshBuffs() end
     end
     f:RegisterEvent('PLAYER_REGEN_DISABLED');f:RegisterEvent('PLAYER_REGEN_ENABLED')

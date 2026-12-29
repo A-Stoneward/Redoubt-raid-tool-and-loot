@@ -1,13 +1,11 @@
 local addon,A=...
-A.version='1.1.3'
+A.version='1.1.4'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
 A.Instances={
     {name='Hyjal Summit',size=20,bosses={'Bandalar','Ancient of Decay','Time-Lost Battalion','Sylvestris Dusksong','Old Gloomlurker','Gharalis the Abyssal','Kathris the Haunted','Anara Chillwind','Elder Minderel','Tracker Stillwind','Council of Thorns','Nythus the Dreambound','The Wild King'}},
     {name="Onyxia's Lair",size=40,bosses={'Onyxia'}},
-    {name='Barrow Deeps',size=10,bosses={'Chillhowl','Elder Tangleclaw','Khalith the Dreadspinner','Well of Sorrow','Amethrax',"Del'lynar Songwood",'Ravus and Darlissa','Sonya Darkhallow'}},
-    {name='UBRS',size=10,bosses={'Pyroguard Emberseer','Solakar Flamewreath','Jed Runewatcher','Goraluk Anvilcrack','Warchief Rend Blackhand','Gyth','The Beast','Lord Valthalak','General Drakkisath'}},
 }
 
 A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD

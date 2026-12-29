@@ -6,7 +6,9 @@ R.DefaultWipeEP=-10
 R.DefaultAttendanceEP=10
 R.DefaultReferenceGP=100
 R.DefaultOnyxiaGP=30
-R.DefaultOSFactor=.25
+R.DefaultOSFactor=.1
+R.DefaultSitFactor=.25
+R.DefaultPvPFactor=.1
 R.DefaultBidSeconds=15;R.MinBidSeconds=5;R.MaxBidSeconds=300
 R.Slots={
     {'twoHand','2H weapons',2.4},{'rangedHunter','Ranged / Hunter',2},
@@ -63,6 +65,11 @@ function R.OSFactor(rules)
     assert(finite(rules.osFactor,0,1),'OS factor: enter a number from 0 to 1.')
     return rules.osFactor
 end
+function R.BidFactor(rules,kind)
+    if kind=='sit' then return rules.sitFactor or R.DefaultSitFactor end
+    if kind=='pvp' then return rules.pvpFactor or R.DefaultPvPFactor end
+    return R.OSFactor(rules)
+end
 function R.Validate(rules)
     assert(type(rules)=='table' and type(rules.bossEP)=='table' and type(rules.gpFactors)=='table','Neplatne nastaveni EP / GP.')
     assert(finite(rules.referenceIlvl,1,1000) and rules.referenceIlvl%1==0,'Reference item level: cele cislo 1-1000.')
@@ -70,6 +77,7 @@ function R.Validate(rules)
     referenceGP(rules.referenceGP)
     onyxiaGP(rules.onyxiaGP)
     R.OSFactor(rules)
+    assert(finite(R.BidFactor(rules,'sit'),0,1) and finite(R.BidFactor(rules,'pvp'),0,1),'Bid factors must be between 0 and 1.')
     local seconds=rules.bidSeconds
     assert(seconds==nil or (finite(seconds,R.MinBidSeconds,R.MaxBidSeconds) and seconds%1==0),'Bidding duration: enter 5-300 whole seconds.')
     local wipe=rules.wipeEP
@@ -102,6 +110,7 @@ function R.Save(database,rules)
     result.referenceGP=referenceGP(rules.referenceGP)
     result.onyxiaGP=onyxiaGP(rules.onyxiaGP)
     result.osFactor=R.OSFactor(rules)
+    result.sitFactor=R.BidFactor(rules,'sit');result.pvpFactor=R.BidFactor(rules,'pvp')
     for _,key in ipairs(R.BossFlags) do result.bossEP[key]=rules.bossEP[key] end
     for _,slot in ipairs(R.Slots) do result.gpFactors[slot[1]]=R.SlotFactor(rules,slot[1]) end
     for k,v in pairs(rules.qualityFactors or defaultQuality) do if defaultQuality[k] then result.qualityFactors[k]=v end end

@@ -425,7 +425,7 @@ function G.Snapshot(d,s)
     end
     return displayFields({id=offerID(s),sid=s.id,guid=s.guid,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
         w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),gp=s.eventID and s.gp or nil,owner=s.owner,
-        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.osFactor),os=s.osBids,main=s.main},s)
+        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.originalOS or s.osFactor),kinds=s.bidKinds,sitFactor=s.sitFactor,pvpFactor=s.pvpFactor,os=s.osBids,main=s.main},s)
 end
 -- Combine the guild ledger with received bids not yet synchronized to it.
 -- Only index the archive again when its identity, sequence or active raid changes.
@@ -689,6 +689,8 @@ function G.Publish(s,replay)
     local rows=bidding and {} or s.finalBids or A.Loot.BidRows(s)
     local _,_,quality=C.ItemDetails(s.link or s.item)
     local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=bidding and {} or A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices,s.osFactor),given=s.deliveredAt~=nil}
+    state.sitFactor=s.sitFactor;state.pvpFactor=s.pvpFactor
+    if not bidding then state.kinds=s.bidKinds end
     state.guid=s.guid;displayFields(state,s)
     state.source=G.OfferSource(state,s)
     if not bidding then state.specs=specMask(s.osBids,rows,state.waiting) end
@@ -717,7 +719,7 @@ local function sendBid(o,message)
     local ok,result=pcall(send,message,channel)
     assert(ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0),'Unable to send bid to group chat.')
 end
-function G.SendBid(o,offspec) return sendBid(o,offspec and 'os' or '+') end
+function G.SendBid(o,offspec) return sendBid(o,type(offspec)=='string' and offspec or offspec and 'os' or '+') end
 function G.WithdrawBid(o) return sendBid(o,'-') end
 local statuses={bidding=true,pending=true,review=true,cancelled=true,delivered=true,awarded=true,undone=true}
 -- Only one designated raid announcer forwards the owner's validated result.
@@ -893,6 +895,13 @@ function G.Accept(p,sender)
         if type(p.waiting)~='table' or #p.waiting>200 then return end
         for _,n in ipairs(p.waiting) do if not plain(n) or seen[n] then return end;seen[n]=true;waiting[#waiting+1]=n end
     end
+    if p.kinds then
+        if type(p.kinds)~='table' then return end
+        for n,v in pairs(p.kinds) do if not seen[n] or (v~=true and v~='sit' and v~='pvp') then return end end
+    end
+    for _,field in ipairs({'sitFactor','pvpFactor'}) do
+        if p[field]~=nil and (not number(p[field]) or p[field]<0 or p[field]>1) then return end
+    end
     local os
     if p.specs~=nil then
         if not G.SupportsOS(p) or type(p.specs)~='string' or #p.specs~=#rows+#waiting or p.specs:find('[^01]') then return end
@@ -930,7 +939,7 @@ function G.Accept(p,sender)
         -- validated bidder list for this exact session without reopening bidding.
         if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and old.sid==p.sid and (not old.closeV or p.v>old.closeV) then
             old.closeV=p.v
-            old.r=rows;old.os=os;old.waiting=waiting
+            old.r=rows;old.os=os;old.kinds=p.kinds;old.waiting=waiting
             old.ref=p.ref or old.ref;old.source=p.source or old.source;old.origin=p.origin or old.origin
             old.price=p.price or old.price;refresh()
         end
@@ -949,7 +958,7 @@ function G.Accept(p,sender)
     if p.selected~=nil and not plain(p.selected) then return end
     if p.guid and (not plain(p.guid) or not fastSender(sender) or not G.TrackCopy(current,p.guid,p.sid,sender)) then return end
     if G.remoteRaid and G.remoteRaid.scope==current then G.remoteRaid.seen=now() end
-    G.offers[id]={id=id,scope=p.scope,owner=sender,guid=p.guid,selected=p.selected,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
+    G.offers[id]={id=id,scope=p.scope,owner=sender,guid=p.guid,selected=p.selected,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,kinds=p.kinds,sitFactor=p.sitFactor,pvpFactor=p.pvpFactor,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
     local display=G.offers[id]
     display.ref,display.source,display.origin=p.ref,p.source,p.origin
     display.pickMain,display.pickGP=p.pickMain,p.pickGP

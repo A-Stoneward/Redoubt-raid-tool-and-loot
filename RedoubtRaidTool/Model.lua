@@ -175,6 +175,8 @@ function M.RecordLoot(d,character,item,reason,actor,stamp,quote,session,expected
     return record(d,'loot',entry,actor,stamp,function(e)
         player.gp=after
         if session then
+            -- Older readers validate every discounted receipt against osFactor.
+            if quote.osFactor~=nil then session.originalOS=session.osFactor;session.osFactor=quote.osFactor end
             session.winner,session.main,session.quote,session.gp=character,main,quote,quote.cost
             session.transient=nil;session.choice=nil;session.eventID=e.id;session.status='awarded'
             if A.Sync and A.Sync.TouchLoot then A.Sync.TouchLoot(d,session.id) end

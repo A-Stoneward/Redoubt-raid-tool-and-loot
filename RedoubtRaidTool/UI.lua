@@ -1023,7 +1023,7 @@ function U.BuildPointSettings(parent,x,y,w,h)
     local p=box(parent,x,y,w,h,C.panel);U.pointSettings=p
     p.ep={};p.gp={};p.quality={};p.fields={}
     local colWidth=math.floor((w-54)/2);local right=36+colWidth
-    local y,rowHeight,rowStep=12,24,28
+    local y,rowHeight,rowStep=10,22,25
     local function heading(title)
         label(p,title,18,y,w-36,18,C.gold,'section');y=y+30
     end
@@ -1054,6 +1054,7 @@ function U.BuildPointSettings(parent,x,y,w,h)
     afterFields(#A.Rules.EditorSlots,8)
     p.bidSeconds=field('Loot bidding (5-300 sec)',1)
     p.osFactor=field('OS factor (0-1)',2)
+    p.sitFactor=field('Situational BiS (0-1)',3);p.pvpFactor=field('PvP factor (0-1)',4)
     p.status=label(p,'',18,h-72,colWidth,12,C.muted)
     label(p,'Changes apply to future loot sessions and awards.',right,h-72,colWidth,11,C.muted)
     p.save=button(p,'Save settings',w-184,h-44,166,30,function()
@@ -1064,6 +1065,8 @@ function U.BuildPointSettings(parent,x,y,w,h)
             local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=value(p.reference),wipeEP=value(p.wipe),bidSeconds=assert(value(p.bidSeconds),'Enter a bidding duration in seconds.')}
             rules.attendanceEP=assert(value(p.attendanceEP),'Enter attendance EP.')
             rules.referenceGP=assert(value(p.referenceGP),'Enter GP at reference item level.')
+            rules.sitFactor=assert(value(p.sitFactor),'Enter a Sit factor.')
+            rules.pvpFactor=assert(value(p.pvpFactor),'Enter a PvP factor.')
             rules.osFactor=assert(value(p.osFactor),'Enter an OS factor from 0 to 1.')
             rules.onyxiaGP=assert(value(p.onyxiaGP),'Enter GP for Head of Onyxia.')
             assert(rules.wipeEP~=nil,'Wipe penalty: zaporne cele cislo od -10000 do -1.')
@@ -1106,6 +1109,8 @@ function U.RefreshPointSettings(force,defaults)
     p.attendanceEP:SetText(tostring(rules.attendanceEP or A.Rules.DefaultAttendanceEP))
     p.referenceGP:SetText(tostring(rules.referenceGP or A.Rules.DefaultReferenceGP))
     p.osFactor:SetText(tostring(A.Rules.OSFactor(rules)))
+    p.sitFactor:SetText(tostring(A.Rules.BidFactor(rules,'sit')))
+    p.pvpFactor:SetText(tostring(A.Rules.BidFactor(rules,'pvp')))
     p.onyxiaGP:SetText(tostring(rules.onyxiaGP or A.Rules.DefaultOnyxiaGP))
     p.reference:SetText(tostring(rules.referenceIlvl))
     if editable and rules.gpFactors.libram~=rules.gpFactors.totem then
@@ -1265,11 +1270,13 @@ local function buildActions(p,parent,w,y,h)
     p.reassign=action('Other raider…',116,158,function()
         openRecipientPicker(p,assert(session()))
     end)
-    local bidWidth=232
-    local bidX=inner-2*bidWidth-10
+    local bidWidth=111
+    local bidX=inner-4*(bidWidth+5)+5
     p.withdraw=action('Withdraw bid',bidX-168,158,function() A.Group.WithdrawBid(p.offer) end)
     p.join=action('Main Spec',bidX,bidWidth,function() A.Group.SendBid(p.offer) end,true)
-    p.offspec=action('Offspec',inner-bidWidth,bidWidth,function() A.Group.SendBid(p.offer,true) end)
+    p.sit=action('Sit BiS',bidX+bidWidth+5,bidWidth,function() A.Group.SendBid(p.offer,'sit') end)
+    p.pvp=action('PvP',inner-bidWidth,bidWidth,function() A.Group.SendBid(p.offer,'pvp') end)
+    p.offspec=action('Offspec',bidX+2*(bidWidth+5),bidWidth,function() A.Group.SendBid(p.offer,true) end)
     p.offspec.caption:SetTextColor(unpack(osColor))
     p.confirm=action('Confirm award',inner-196,196,function()
         local s=not p.archive and A.Group.OwnSession(p.offer)
@@ -1382,7 +1389,8 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
         row.bg:SetVertexColor(unpack(won and {.08,.20,.13,1} or selected and {.24,.19,.09,1} or i%2==0 and C.bg or C.row))
         if r then
-            local spec=r[4]=='manual' and '—' or isOS(r[1]) and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
+            local kind=o.kinds and o.kinds[r[1]]
+            local spec=r[4]=='manual' and '—' or kind=='sit' and 'Sit BiS' or kind=='pvp' and 'PvP' or isOS(r[1]) and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
             row.cells[1]:SetText(charLabel(r[1]))
             row.cells[2]:SetText(A.Model.DisplayMain(A.Data(),r[2]))
             row.cells[3]:SetText(spec)
@@ -1393,7 +1401,12 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         end
     end
     p.noBids:SetShown(#bids==0);p.noBids:SetText(bidding and 'Waiting for the first bid' or 'No bids')
-    p.count:SetText((#o.r-osCount)..' MS  /  '..osCount..' OS'..(#waiting>0 and '  /  '..#waiting..' pending' or ''))
+    local sit,pvp=0,0
+    for _,r in ipairs(o.r) do
+        local kind=o.kinds and o.kinds[r[1]]
+        if kind=='sit' then sit=sit+1 elseif kind=='pvp' then pvp=pvp+1 end
+    end
+    p.count:SetText((#o.r-osCount)..' MS  /  '..sit..' Sit  /  '..(osCount-sit-pvp)..' OS  /  '..pvp..' PvP'..(#waiting>0 and '  /  '..#waiting..' pending' or ''))
     p.updating=true;p.slider:SetMinMaxValues(0,maxOffset);p.slider:SetValue(p.offset);p.slider:SetShown(maxOffset>0);p.updating=false
     return mine,main
 end
@@ -1410,6 +1423,11 @@ function U.RefreshLootView(p,o)
     if p.archive then
         p.msPrice:SetText(gpText(ms));p.osPrice:SetText(gpText(os))
     else
+        for _,kind in ipairs({'sit','pvp'}) do
+            local factor=o[kind..'Factor']
+            local title=kind=='sit' and 'Sit BiS' or 'PvP'
+            p[kind].caption:SetText(ms and factor and (title..' ('..gpText(math.floor(ms*factor+.5))..')') or title)
+        end
         p.join.caption:SetText(ms~=nil and ('Main Spec ('..gpText(ms)..')') or 'Main Spec')
         p.offspec.caption:SetText(os~=nil and ('Offspec ('..gpText(os)..')') or 'Offspec')
     end
@@ -1460,7 +1478,9 @@ function U.RefreshLootView(p,o)
         action='Your bid'
         if mine then
             off=o.os and o.os[mine[1]]
-            if off then cost=os else cost=ms end
+            local kind=o.kinds and o.kinds[mine[1]]
+            local factor=type(kind)=='string' and o[kind..'Factor']
+            if factor and ms then cost=math.floor(ms*factor+.5) elseif off then cost=os else cost=ms end
             detail=mine[4]=='waiting' and 'Waiting for character verification' or charLabel(mine[1])
         else
             detail=ms and 'No bid placed' or 'No price available for your class'
@@ -1477,10 +1497,12 @@ function U.RefreshLootView(p,o)
         detail=''
     end
     p.action:SetText(action);p.recipient:SetText(detail)
-    p.bidType:SetText((who or bidding and mine) and (off and 'Offspec' or 'Main Spec') or '')
+    local kind=o.kinds and o.kinds[who or mine and mine[1]]
+    p.bidType:SetText((who or bidding and mine) and (kind=='sit' and 'Sit BiS' or kind=='pvp' and 'PvP' or off and 'Offspec' or 'Main Spec') or '')
     p.bidType:SetTextColor(unpack(off and osColor or msColor))
     p.cost:SetText((who or bidding and mine) and gpText(cost) or '')
     local function visible(b,on) b:SetShown(not not on);enabled(b,on) end
+    if p.sit then visible(p.sit,bidding and ms and o.sitFactor);visible(p.pvp,bidding and ms and o.pvpFactor) end
     visible(p.join,bidding and ms~=nil)
     visible(p.offspec,bidding and os~=nil and A.Group.SupportsOS(o))
     S.SetButtonState(p.join,bidding and mine and not off,false)
@@ -1507,6 +1529,10 @@ function U.BuildLootTab(parent)
     p:Hide()
 end
 function U.LiveOffer(id)
+    if not A.Access.CanEdit(A.Data()) then
+        if U.lootTabShown and U.view=='Raid' and U.frame and U.frame:IsShown() then U.browseLoot=nil;U.RefreshLootTab() end
+        return
+    end
     U.browseLoot=nil
     U.Create();if U.dialog and U.dialog:IsShown() then return end
     U.view='Raid';U.offset=0;U.buffShown=false;U.dropShown=false;U.lootTabShown=true;U.frame:Show();U.Refresh()

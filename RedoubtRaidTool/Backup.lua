@@ -78,6 +78,15 @@ local function boolean(v) assert(type(v)=='boolean','Invalid checkbox in backup.
 local function count(t) local n=0;for _ in pairs(t) do n=n+1 end;return n end
 function B.ValidateBidders(d,s)
     if s.osFactor~=nil then A.Rules.OSFactor(s) end
+    if s.bidKinds then
+        for name,kind in pairs(tab(s.bidKinds)) do
+            assert(s.osBids and s.osBids[name] and (kind==true or kind=='sit' or kind=='pvp'),'Invalid bid category.')
+            if type(kind)=='string' then
+                local factor=s[kind..'Factor']
+                assert(type(factor)=='number' and factor>=0 and factor<=1,'Invalid category price.')
+            end
+        end
+    end
     if s.osBids then
         assert(s.osFactor~=nil and s.prices,'Offspec bids require an announced price.')
         for name,flag in pairs(tab(s.osBids)) do
@@ -106,9 +115,11 @@ end
 local function checkBidPrice(s,who,q)
     local os=s.osBids and s.osBids[who]
     if not os then assert(q.osFactor==nil,'Unexpected offspec discount.');return end
-    assert(s.bids[who] and q.osFactor==s.osFactor,'Offspec factor changed.')
+    local kind=s.bidKinds and s.bidKinds[who]
+    local factor=type(kind)=='string' and s[kind..'Factor'] or s.osFactor
+    assert(s.bids[who] and q.osFactor==factor,'Offspec factor changed.')
     for _,price in pairs(s.prices) do
-        if A.Journal.Equal(A.Rules.BidQuote(price,s.osFactor),q) then return end
+        if A.Journal.Equal(A.Rules.BidQuote(price,factor),q) then return end
     end
     error('Offspec GP does not match the announced price.')
 end

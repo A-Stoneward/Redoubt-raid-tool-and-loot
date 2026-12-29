@@ -15,7 +15,7 @@ function T.SessionCosts(offer,class)
     local s=A.Group.SessionForOffer(offer)
     if s and s.prices then
         local q=s.prices.ALL or s.prices[class]
-        if q then return q.cost,s.osFactor~=nil and R.BidQuote(q,s.osFactor).cost or nil end
+        if q then return q.cost,s.osFactor~=nil and R.BidQuote(q,s.originalOS or s.osFactor).cost or nil end
         return
     end
     return R.AnnouncedCosts(offer.i,class,offer.price)

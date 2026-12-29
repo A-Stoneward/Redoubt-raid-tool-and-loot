@@ -59,10 +59,18 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,link,history,inject)
             return true
         end,14)
         assert(s.startedAt==acceptedAt[id] and s.endsAt==acceptedAt[id]+a.Rules.BidSeconds(a.Data()))
-        a.Loot.Bid('+',names[winner])
+        local category=({'+','sit','os','pvp','sit'})[n]
+        if n<4 then a.Loot.Bid('pvp',names[8]) end
+        if n<=2 then a.Loot.Bid('os',names[9]) end
+        if n==1 then a.Loot.Bid('sit',names[10]) end
+        a.Loot.Bid(category,names[winner])
+        assert(a.Loot.Ranked(s)[1].character==names[winner])
+        local base=(s.prices.ALL or s.prices.WARRIOR).cost
+        local factor=({['+']=1,sit=.25,os=.1,pvp=.1})[category]
+        local expected=math.floor(base*factor+.5)
         ticks(s.endsAt-clock()+.2)
         a.Loot.Finish(s);a.Loot.Assign(s,names[winner]);a.Loot.Confirm(s)
-        assert(s.eventID and s.gp>0)
+        assert(s.eventID and s.gp==expected and s.gp>0)
         awards[n]={s.id,s.eventID,winner,s.gp}
         totals[winner]=(totals[winner] or 50)+s.gp
         wait('recovered winner',function()
