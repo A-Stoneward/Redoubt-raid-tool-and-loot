@@ -377,7 +377,32 @@ function D.View(db)
     if peer and (not raid or raid.start~=peer.start or key(raid.owner or D.Owner(db,id))~=key(peer.owner)) then raid=nil end
     return id,scope,raid,peer
 end
-function D.List(db)
+-- Sort the raid view by the highest full MS quote, independent of the
+-- viewer's class and of any discount the winner receives. Rules are
+-- replaced on save/sync. Leave cold items uncached until item info arrives.
+local priceCache={}
+local function dropPrices(db,scope,records)
+    local rules=A.Rules.Get(db)
+    if priceCache.scope~=scope or priceCache.rules~=rules then
+        priceCache={scope=scope,rules=rules,prices={}}
+    end
+    local prices=priceCache.prices
+    for _,e in ipairs(records) do
+        if not prices[e.item] then
+            local info=C.GPItem(e.item)
+            if info then
+                local ok,quotes=pcall(A.Rules.OfferPrices,db,info)
+                if ok then
+                    local highest=0
+                    for _,quote in pairs(quotes) do highest=math.max(highest,quote.cost) end
+                    prices[e.item]=highest
+                end
+            end
+        end
+    end
+    return prices
+end
+function D.List(db,sortBy)
     local id,scope,raid,peer=D.View(db);local rows={}
     local master=D.Master();local isRecorder=master and key(master)==key(C.Actor())
     if scope and isRecorder then raid=D.HostRaid(db,id,scope,raid or peer) or raid end
@@ -438,7 +463,16 @@ function D.List(db)
             rows[#rows+1]=row
         end
     end
-    table.sort(rows,function(a,b)if a.time~=b.time then return a.time>b.time end;if a.sortIndex~=b.sortIndex then return a.sortIndex>b.sortIndex end;return a.unit<b.unit end)
+    local prices=sortBy=='gp' and #rows>0 and dropPrices(db,scope or id,records)
+    table.sort(rows,function(a,b)
+        if prices then
+            local x,y=prices[a.item] or -1,prices[b.item] or -1
+            if x~=y then return x>y end
+        end
+        if a.time~=b.time then return a.time>b.time end
+        if a.sortIndex~=b.sortIndex then return a.sortIndex>b.sortIndex end
+        return a.unit<b.unit
+    end)
     return rows,(feed and feed.name) or (raid and raid.name) or (peer and (peer.name or 'Raid')),scope or id
 end
 -- One display row per physical drop. Correlate by raid/copy or bag GUID,

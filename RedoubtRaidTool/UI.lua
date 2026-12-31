@@ -1775,14 +1775,18 @@ function U.BuildDrop(parent)
 end
 function U.RefreshDrop()
     if not U.dropPanel or not A.db or U.view~='Raid' or not U.dropShown or not U.frame:IsShown() then return end
-    local db=A.Data();local list,raidName,id=A.Drops.List(db)
+    local db=A.Data();local list,raidName,id=A.Drops.List(db,'gp')
     if U.dropDatabase~=db or U.dropRaid~=id then U.dropDatabase=db;U.dropRaid=id;U.dropOffset=0 end
     U.dropTotal=#list
     local canManage=#list>0 and A.Access.CanEdit(db) and A.Loot.IsML()
     local canBid=canManage and not A.Loot.Active(db)
     U.dropOffset=math.max(0,math.min(U.dropOffset or 0,math.max(0,#list-DROP_ROWS)))
     for i,row in ipairs(U.dropRows)do
-        local e=list[U.dropOffset+i];row.entry=e;row:SetShown(e~=nil)
+        local e=list[U.dropOffset+i]
+        local old=row.entry
+        local refreshTip=old and GameTooltip:IsOwned(row) and (not e or old.item~=e.item
+            or old.order~=e.order or old.unit~=e.unit or old.awardedTo~=e.awardedTo or old.given~=e.given)
+        row.entry=e;row:SetShown(e~=nil)
         if e then
             local name,_,_,icon=A.Compat.ItemDetails(e.item)
             row.itemName=name;row.icon:SetTexture(icon)
@@ -1798,12 +1802,15 @@ function U.RefreshDrop()
             enabled(row.disenchant,canManage and not e.readOnly);enabled(row.bank,canManage and not e.readOnly)
             local values={date('%H:%M:%S',e.time),'',boss,'',name,charLabel(e.awardedTo),e.destination and '—' or ''}
             for j,value in ipairs(values)do row.cells[j]:SetText(value);row.cells[j]:SetTextColor(unpack(j==5 and dropColors[e.quality] or C.text))end
+            if refreshTip then row:GetScript('OnEnter')(row) end
+        elseif refreshTip then
+            GameTooltip:Hide()
         end
     end
     U.dropSummary:SetText(raidName and (raidName..' / Current raid session') or 'No active raid')
     U.dropEmpty:SetText(not raidName and 'Start a raid to record drops.' or (#list==0 and 'No epic or legendary drops recorded yet.' or ''))
     local total=0;for _,e in ipairs(list)do total=total+e.quantity end
-    U.dropCount:SetText(string.format('%d-%d / %d records / %d items / newest first',#list>0 and U.dropOffset+1 or 0,math.min(#list,U.dropOffset+DROP_ROWS),#list,total))
+    U.dropCount:SetText(string.format('%d-%d / %d records / %d items / highest MS GP first',#list>0 and U.dropOffset+1 or 0,math.min(#list,U.dropOffset+DROP_ROWS),#list,total))
     U.updatingDropSlider=true;U.dropSlider:SetMinMaxValues(0,math.max(0,#list-DROP_ROWS));U.dropSlider:SetValue(U.dropOffset);U.dropSlider:EnableMouse(#list>DROP_ROWS);U.dropSlider:SetAlpha(#list>DROP_ROWS and 1 or .35);U.updatingDropSlider=false
 end
 

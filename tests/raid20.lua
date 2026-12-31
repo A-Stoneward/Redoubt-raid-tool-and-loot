@@ -503,6 +503,10 @@ a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a);local groupNames={};for i
 a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
+if arg[1]=='droporder' then
+ assert(loadfile('tests/dropOrder.lua'))()(a,chars[2],rid,clock)
+ return
+end
 if arg[1]=='raidawards' then
  assert(loadfile('tests/raidAwards.lua'))()(a,chars,names,main,ranks,clock,wait,all)
  return
