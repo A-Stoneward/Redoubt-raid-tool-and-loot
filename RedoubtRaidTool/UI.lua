@@ -7,7 +7,8 @@ local WINDOW_HEIGHT=L.height
 local WINDOW_WIDTH=L.width
 local HISTORY_ROWS=18
 local HISTORY_ROW_HEIGHT=34
-local BOSS_PAGE_SIZE=10
+local BOSS_COLUMNS,BOSS_ROWS,BOSS_SIZE=5,3,64
+local BOSS_PAGE_SIZE=BOSS_COLUMNS*BOSS_ROWS
 local BOSS_MATRIX_ROW_HEIGHT=28
 local BOSS_MATRIX_VISIBLE_ROWS=20
 local BOSS_MATRIX_VIEW_HEIGHT=BOSS_MATRIX_ROW_HEIGHT*BOSS_MATRIX_VISIBLE_ROWS
@@ -2478,6 +2479,78 @@ function U.PaintGuild()
     local sortLabel=U.guildSort=='main' and 'Player' or U.guildSort=='pr' and 'Prio' or U.guildSort:sub(1,1):upper()..U.guildSort:sub(2)
     U.guildCount:SetText(string.format('%d-%d / %d  /  %s: %s',#rows>0 and U.guildOffset+1 or 0,math.min(U.guildOffset+GUILD_PAGE_SIZE,#rows),#rows,sortLabel,U.guildDescending and 'descending' or 'ascending'))
 end
+-- Full paths for the transparent portraits. Drop keeps its compact game icons.
+local portraits={
+    ['Bandalar']='Bandalar', ['Ancient of Decay']='AncientOfDecay',
+    ['Time-Lost Battalion']='TimeLostBattalion', ['Sylvestris Dusksong']='SylvestrisDusksong',
+    ['Old Gloomlurker']='OldGloomlurker', ['Gharalis the Abyssal']='GharalisTheAbyssal',
+    ['Kathris the Haunted']='KathrisTheHaunted', ['Anara Chillwind']='AnaraChillwind',
+    ['Elder Minderel']='ElderMinderel', ['Tracker Stillwind']='TrackerStillwind',
+    ['Council of Thorns']='CouncilOfThorns', ['Nythus the Dreambound']='NythusTheDreambound',
+    ['The Wild King']='TheWildKing', ['Onyxia']='Onyxia',
+}
+for boss,file in pairs(portraits) do
+    portraits[boss]='Interface\\AddOns\\RedoubtRaidTool\\Media\\Bosses\\Boss'..file..'.tga'
+end
+local function bossTooltip(b)
+    if not b.boss then return end
+    GameTooltip:SetOwner(b,'ANCHOR_LEFT');GameTooltip:SetText(b.boss)
+    if b.done then
+        -- Only look up the timestamp when it is needed, never on every roster refresh.
+        if not b.killTime then
+            local ledger=A.Data().ledger
+            for i=#ledger,1,-1 do
+                local e=ledger[i]
+                if e.id==b.killID and e.kind=='boss' and e.raid==b.raidID then b.killTime=e.time;break end
+            end
+        end
+        GameTooltip:AddLine('Defeated',.3,1,.35)
+        if b.killTime then GameTooltip:AddLine(dateText(b.killTime),.9,.85,.7) end
+    else
+        GameTooltip:AddLine('Alive',1,.84,.48)
+        if b:IsEnabled() then GameTooltip:AddLine('Click to record a boss kill.',.8,.75,.6,true) end
+    end
+    GameTooltip:Show()
+end
+local function leaveBoss(b)
+    if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+end
+local function clickBoss(b)
+    local d=A.Data()
+    local raid=d.raids[d.activeRaid]
+    if b:IsEnabled() and b.boss and raid and b.raidID==d.activeRaid and not raid.bosses[b.boss] then
+        U.Boss(b.boss)
+    end
+end
+local function buildBossProgress(parent,y,h)
+    local tick='Interface\\RaidFrame\\ReadyCheck-Ready'
+    local panel=S.CreateSection(parent,'Boss Progress',0,y,L.utilityWidth,h,label,'bosses')
+    U.bossPanel=panel;U.bossRows={}
+    for i=1,BOSS_PAGE_SIZE do
+        local b=CreateFrame('Button',nil,panel)
+        b:SetSize(BOSS_SIZE,BOSS_SIZE)
+        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetAllPoints()
+        b.highlight=b:CreateTexture(nil,'HIGHLIGHT');b.highlight:SetAllPoints()
+        b.highlight:SetBlendMode('ADD');b.highlight:SetAlpha(.2)
+        -- Keep the outline and green tick independent of the darkened portrait.
+        b.outline=b:CreateTexture(nil,'ARTWORK',nil,1);b.outline:SetTexture(tick)
+        b.outline:SetSize(46,46);b.outline:SetPoint('CENTER',0,-14);b.outline:SetVertexColor(0,0,0,1)
+        b.check=b:CreateTexture(nil,'OVERLAY');b.check:SetTexture(tick)
+        b.check:SetSize(40,40);b.check:SetPoint('CENTER',0,-13)
+        if b.SetMotionScriptsWhileDisabled then b:SetMotionScriptsWhileDisabled(true) end
+        b:SetScript('OnEnter',bossTooltip);b:SetScript('OnLeave',leaveBoss);b:SetScript('OnHide',leaveBoss)
+        b:SetScript('OnClick',clickBoss)
+        b:Hide();U.bossRows[i]=b
+    end
+    -- Only non-standard rosters with extra manually recorded bosses need scrolling.
+    panel:SetScript('OnMouseWheel',function(_,delta)
+        local step=delta>0 and -BOSS_COLUMNS or BOSS_COLUMNS
+        local new=math.max(0,math.min(panel.maxOffset or 0,U.bossOffset+step))
+        if new~=U.bossOffset then U.bossOffset=new;U.RefreshRaid() end
+    end)
+    return panel
+end
+
 function U.Create()
     if U.frame then return end
     -- Only discard anchors from the compact shell, once; preserve other preferences.
@@ -2562,29 +2635,7 @@ function U.Create()
         end)
         return control
       end,
-      bosses=function(parent,y,h)
-        local bp=S.CreateSection(parent,'Boss Progress',0,y,L.utilityWidth,h,label,'bosses'); U.bossPanel=bp
-    U.bossRows={}
-    for i=1,BOSS_PAGE_SIZE do
-        local b=CreateFrame('Button',nil,bp);b:SetPoint('TOPLEFT',14,-(42+(i-1)*29));b:SetSize(L.utilityWidth-28,29)
-        b.bg=fill(b,i%2==0 and {.047,.049,.053,1} or {.06,.062,.066,1})
-        S.CreateRosterRow(b,{{'',0,L.utilityWidth-28}})
-        b.checkbox,b.check=S.CreateBossCheck(b)
-        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(20,20);b.icon:SetPoint('LEFT',23,0)
-        b.caption=label(b,'',49,4,L.utilityWidth-133,15,C.text,'helper')
-        b.time=label(b,'',L.utilityWidth-69,5,38,12,C.gold,'helper');b.time:SetJustifyH('RIGHT')
-        b:SetScript('OnClick',function(self) if self.boss then U.Boss(self.boss) end end)
-        b:SetScript('OnEnter',function(self)
-            GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText(self.boss or '')
-            GameTooltip:AddLine(self.killTime and ('Recorded: '..dateText(self.killTime)) or 'Click to record a boss kill.',.8,.75,.6,true);GameTooltip:Show()
-        end)
-        b:SetScript('OnLeave',function() GameTooltip:Hide() end)
-        U.bossRows[i]=b
-    end
-    U.bossCount=label(bp,'',14,h-27,180,11,C.muted)
-    bp:EnableMouseWheel(true); bp:SetScript('OnMouseWheel',function(_,delta) U.bossOffset=math.max(0,math.min(math.max(0,(U.bossTotal or 0)-BOSS_PAGE_SIZE),U.bossOffset-delta)); U.Refresh() end)
-        return bp
-      end,
+      bosses=buildBossProgress,
       attendance=function(parent,y,h)
         local ap=S.CreateSection(parent,'Attendance Snapshot',0,y,L.utilityWidth,h,label,'attendance')
     U.attendancePanel=ap
@@ -2875,9 +2926,53 @@ function U.RefreshTable()
 end
 
 
-function U.RefreshRaid()
-    local d=A.Data(); local r=currentRaid(); local active=r and d.activeRaid
-    local running=A.Access.RaidInProgress(d);local control=A.Access.CanControlRaid(d)
+local function layoutBossGrid(panel,visible)
+    local width,height=panel:GetWidth(),panel:GetHeight()
+    if panel.visibleCells==visible and panel.gridWidth==width and panel.gridHeight==height then return end
+    panel.visibleCells,panel.gridWidth,panel.gridHeight=visible,width,height
+    -- Centre each row within 20 px side margins and the grid beneath the header.
+    local rows=math.ceil(visible/BOSS_COLUMNS)
+    local stepX=math.floor((width-40-BOSS_SIZE)/(BOSS_COLUMNS-1))
+    local stepY=BOSS_SIZE+28
+    local top=math.floor((height+32-BOSS_SIZE-(rows-1)*stepY)/2)
+    for i=1,visible do
+        local row=math.floor((i-1)/BOSS_COLUMNS)
+        local columns=math.min(BOSS_COLUMNS,visible-row*BOSS_COLUMNS)
+        local left=math.floor((width-BOSS_SIZE-(columns-1)*stepX)/2)
+        local b=U.bossRows[i]
+        b:ClearAllPoints()
+        b:SetPoint('TOPLEFT',left+(i-1)%BOSS_COLUMNS*stepX,-top-row*stepY)
+    end
+end
+
+local function updateBossPortrait(b,name,raidID,killID,canControl)
+    if not name then
+        if b.boss then b:Hide();b.boss,b.raidID,b.killID,b.killTime=nil,nil,nil,nil end
+        return
+    end
+    local done=killID~=nil
+    local canRecord=canControl and not done or false
+    if b.boss==name and b.raidID==raidID and b.killID==killID and b.canRecord==canRecord then return end
+    if b.boss~=name then
+        local path=portraits[name] or 'Interface\\Icons\\INV_Misc_Bone_Skull_02'
+        if b.icon:SetTexture(path)==false then
+            path='Interface\\Icons\\INV_Misc_QuestionMark';b.icon:SetTexture(path)
+        end
+        b.highlight:SetTexture(path)
+    end
+    b.boss,b.raidID,b.killID,b.killTime=name,raidID,killID,nil
+    b.done,b.canRecord=done,canRecord
+    b.icon:SetDesaturated(done)
+    local light=done and .31 or 1
+    b.icon:SetVertexColor(light,light,light,1)
+    b.outline:SetShown(done);b.check:SetShown(done)
+    if canRecord then b:Enable() else b:Disable() end
+    b.highlight:SetShown(canRecord)
+    b:Show()
+    if GameTooltip:IsOwned(b) then bossTooltip(b) end
+end
+
+local function refreshBossProgress(d,r,canControl)
     local bosses={}; local instance=r and r.name or A.Instances[U.instance or 1].name
     for _,v in ipairs(A.Instances) do if v.name==instance then for _,b in ipairs(v.bosses) do bosses[#bosses+1]=b end; break end end
     -- Include manually entered bosses not in the preset, without losing them.
@@ -2887,23 +2982,29 @@ function U.RefreshRaid()
         table.sort(extra); for _,b in ipairs(extra) do bosses[#bosses+1]=b end
     end
     local kills=r and count(r.bosses) or 0
-    local killTimes={}
-    if r then for _,entry in ipairs(d.ledger) do if entry.kind=='boss' and entry.raid==(d.activeRaid or d.lastRaid) then killTimes[entry.id]=entry.time end end end
-    U.bossTotal=#bosses; U.bossOffset=math.max(0,math.min(U.bossOffset,math.max(0,#bosses-BOSS_PAGE_SIZE)))
-    for i,b in ipairs(U.bossRows) do
-        local name=bosses[U.bossOffset+i]; b.boss=name
-        if name then
-            b:Show(); local done=r and r.bosses[name]
-            b.caption:SetText(name);b.caption:SetTextColor(unpack(C.text))
-            b.check:SetShown(done~=nil);b.killTime=done and killTimes[done] or nil
-            b.time:SetText(b.killTime and date('%H:%M',b.killTime) or '—')
-            if b.icon:SetTexture('Interface\\Icons\\'..(bossIcons[name] or 'INV_Misc_Bone_Skull_02'))==false then b.icon:SetTexture('Interface\\Icons\\INV_Misc_QuestionMark') end
-            if active and control and not done then b:Enable() else b:Disable() end
-            b:SetAlpha(1)
-        else b:Hide() end
+    local panel=U.bossPanel
+    local raidID=r and (d.activeRaid or d.lastRaid)
+    if panel.raidID~=raidID or panel.instance~=instance then
+        U.bossOffset=0;panel.raidID=raidID;panel.instance=instance
     end
-    U.bossPanel.title:SetText('Boss Progress ('..kills..'/'..#bosses..')')
-    U.bossCount:SetText(#bosses>BOSS_PAGE_SIZE and ((U.bossOffset+1)..'-'..math.min(U.bossOffset+BOSS_PAGE_SIZE,#bosses)..' / '..#bosses) or '')
+    local maxOffset=math.max(0,math.ceil(#bosses/BOSS_COLUMNS)-BOSS_ROWS)*BOSS_COLUMNS
+    if panel.maxOffset~=maxOffset then
+        panel.maxOffset=maxOffset
+        panel:EnableMouseWheel(maxOffset>0)
+    end
+    U.bossOffset=math.min(U.bossOffset,maxOffset)
+    layoutBossGrid(panel,math.min(BOSS_PAGE_SIZE,#bosses-U.bossOffset))
+    for i,b in ipairs(U.bossRows) do
+        local name=bosses[U.bossOffset+i]
+        updateBossPortrait(b,name,raidID,r and r.bosses[name] or nil,canControl)
+    end
+    panel.title:SetText('Boss Progress ('..kills..'/'..#bosses..')')
+end
+
+function U.RefreshRaid()
+    local d=A.Data(); local r=currentRaid(); local active=r and d.activeRaid
+    local running=A.Access.RaidInProgress(d);local control=A.Access.CanControlRaid(d)
+    refreshBossProgress(d,r,active and control)
     U.instanceButton.caption:SetText(active and r.name or A.Instances[U.instance or 1].name)
     enabled(U.instanceButton,control and not running); enabled(U.startButton,control and not running); enabled(U.endButton,control and active)
     enabled(U.breakButton,control and active); enabled(U.snapshotButton,control and active); enabled(U.monitorButton,running)
