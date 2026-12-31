@@ -2856,29 +2856,44 @@ function U.RefreshHistory()
         if U.historySearch:GetText()~='' then U.historySearch:SetText('');return end
     end
     local folders=A.Model.HistoryFolders(d)
-    local authors={};local guild=A.GuildMembers()
-    for _,e in ipairs(d.ledger) do
-        local key=A.Compat.NameKey(e.actor)
-        if key and authors[key]==nil then authors[key]=A.Model.AuthorMain(d,e.actor,guild) or false end
+    local authors,items={},{}
+    local guild
+    local function formatRow(row)
+        local e=row.event
+        if not e.actorMain then
+            local key=A.Compat.NameKey(e.actor)
+            if key and authors[key]==nil then
+                guild=guild or A.GuildMembers()
+                authors[key]=A.Model.AuthorMain(d,e.actor,guild) or false
+            end
+        end
+        return historyEventText(row,authors,d,items)
     end
-    local blocks,items={},{};local query=U.historySearch:GetText():lower();local events=0;local groups=0
+    U.historyFormat=formatRow
+    local blocks={};local query=U.historySearch:GetText():lower();local events=0;local groups=0
     for _,folder in ipairs(folders) do
         local title=historyFolderTitle(folder)
         local groupMatch=query=='' or title:lower():find(query,1,true)
         local matches={};local groupOrder=folder.outside and 0 or folder.order
+        local count=0
+        local expanded=U.historyExpanded[folder.id]
+        if query~='' then expanded=not (U.historySearchCollapsed or {})[folder.id] end
         for _,row in ipairs(folder.rows) do
-            local text,link,search=historyEventText(row,authors,d,items)
+            local text,link,search
+            if not groupMatch then text,link,search=formatRow(row) end
             if groupMatch or text:lower():find(query,1,true) or (search and search:lower():find(query,1,true)) then
                 if row.kind=='decay' then
-                    blocks[#blocks+1]={order=row.order,rows={{text=text,decay=true}}};events=events+1
-                else matches[#matches+1]={text=text,item=link};if folder.outside then groupOrder=math.max(groupOrder,row.order) end end
+                    blocks[#blocks+1]={order=row.order,rows={{source=row,text=text,decay=true}}};events=events+1
+                else
+                    count=count+1
+                    if expanded then matches[#matches+1]={source=row,text=text,item=link} end
+                    if folder.outside then groupOrder=math.max(groupOrder,row.order) end
+                end
             end
         end
-        if (#matches>0 or (not folder.outside and (not folder.finish or folder.hasPointChanges))) and (groupMatch or #matches>0) then
-            groups=groups+1;events=events+#matches
-            local expanded=U.historyExpanded[folder.id]
-            if query~='' then expanded=not (U.historySearchCollapsed or {})[folder.id] end
-            local rows={{text=title..'  /  '..#matches..' events',folderID=folder.id,expanded=expanded}}
+        if (count>0 or (not folder.outside and (not folder.finish or folder.hasPointChanges))) and (groupMatch or count>0) then
+            groups=groups+1;events=events+count
+            local rows={{text=title..'  /  '..count..' events',folderID=folder.id,expanded=expanded}}
             if expanded then for _,row in ipairs(matches) do rows[#rows+1]=row end end
             blocks[#blocks+1]={order=groupOrder,rows=rows}
         end
@@ -2896,6 +2911,7 @@ function U.PaintHistory()
     U.historyOffset=math.max(0,math.min(U.historyOffset or 0,math.max(0,#list-HISTORY_ROWS)))
     for i,row in ipairs(U.historyRows) do
         local index=U.historyOffset+i;local entry=list[index];local band=U.historyBands[i]
+        if entry and entry.source and not entry.text then entry.text,entry.item=U.historyFormat(entry.source) end
         local item=entry and entry.item
         if band.item~=item and GameTooltip:IsOwned(band) then
             if item then A.ItemPrice.Hyperlink(GameTooltip,item) else GameTooltip:Hide() end
