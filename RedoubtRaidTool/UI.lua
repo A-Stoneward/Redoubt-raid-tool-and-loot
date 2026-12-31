@@ -2817,6 +2817,10 @@ function U.ToggleHistoryGroup(id)
     if U.historySearch:GetText()~='' then
         U.historySearchCollapsed=U.historySearchCollapsed or {}
         U.historySearchCollapsed[id]=not U.historySearchCollapsed[id]
+    elseif type(id)=='string' and id:sub(1,6)=='month:' then
+        local open=U.historyExpanded[id]
+        if open==nil then open=id=='month:'..date('%Y-%m',A.Compat.Now()) end
+        U.historyExpanded[id]=not open
     else U.historyExpanded[id]=not U.historyExpanded[id] end
     U.RefreshHistory()
 end
@@ -2876,14 +2880,16 @@ function U.RefreshHistory()
         local groupMatch=query=='' or title:lower():find(query,1,true)
         local matches={};local groupOrder=folder.outside and 0 or folder.order
         local count=0
+        local groupTime=folder.time
         local expanded=U.historyExpanded[folder.id]
         if query~='' then expanded=not (U.historySearchCollapsed or {})[folder.id] end
         for _,row in ipairs(folder.rows) do
             local text,link,search
+            if folder.outside and row.kind~='decay' then groupTime=math.max(groupTime,row.event.time) end
             if not groupMatch then text,link,search=formatRow(row) end
             if groupMatch or text:lower():find(query,1,true) or (search and search:lower():find(query,1,true)) then
                 if row.kind=='decay' then
-                    blocks[#blocks+1]={order=row.order,rows={{source=row,text=text,decay=true}}};events=events+1
+                    blocks[#blocks+1]={order=row.order,time=row.event.time,rows={{source=row,text=text,decay=true}}};events=events+1
                 else
                     count=count+1
                     if expanded then matches[#matches+1]={source=row,text=text,item=link} end
@@ -2895,11 +2901,33 @@ function U.RefreshHistory()
             groups=groups+1;events=events+count
             local rows={{text=title..'  /  '..count..' events',folderID=folder.id,expanded=expanded}}
             if expanded then for _,row in ipairs(matches) do rows[#rows+1]=row end end
-            blocks[#blocks+1]={order=groupOrder,rows=rows}
+            blocks[#blocks+1]={order=groupOrder,time=groupTime,rows=rows}
         end
     end
-    table.sort(blocks,function(a,b)return a.order>b.order end)
-    local list={};for _,block in ipairs(blocks)do for _,row in ipairs(block.rows)do list[#list+1]=row end end
+    local months,byMonth={},{}
+    local current=date('%Y-%m',A.Compat.Now())
+    for _,block in ipairs(blocks) do
+        local key=date('%Y-%m',block.time)
+        local month=byMonth[key]
+        if not month then
+            local id='month:'..key
+            local expanded=U.historyExpanded[id]
+            if query~='' then expanded=not (U.historySearchCollapsed or {})[id]
+            elseif expanded==nil then expanded=key==current end
+            month={key=key,blocks={},header={text=date('%B %Y',block.time),folderID=id,expanded=expanded,month=true}}
+            months[#months+1]=month;byMonth[key]=month
+        end
+        if month.header.expanded then month.blocks[#month.blocks+1]=block end
+    end
+    table.sort(months,function(a,b)return a.key>b.key end)
+    local list={}
+    for _,month in ipairs(months) do
+        list[#list+1]=month.header
+        table.sort(month.blocks,function(a,b)return a.order>b.order end)
+        for _,block in ipairs(month.blocks) do
+            for _,row in ipairs(block.rows) do list[#list+1]=row end
+        end
+    end
     U.historyTotal=#list;U.historyEventTotal=events;U.historyGroupTotal=groups
     U.historyCount:SetText(groups..' groups / '..events..' events / newest first'..(#list==0 and (query~='' and ' / No matches' or ' / No records yet') or ''))
     U.historyList=list
@@ -2921,8 +2949,8 @@ function U.PaintHistory()
         band.open:SetText(entry and entry.expanded and '−' or '+')
         band.decay=entry and entry.decay or false
         local topLevel=band.folderID or band.decay
-        row:ClearAllPoints();row:SetPoint('TOPLEFT',topLevel and 12 or 32,-5)
-        row:SetWidth(PAGE_WIDTH-(topLevel and 156 or 140))
+        row:ClearAllPoints();row:SetPoint('TOPLEFT',entry and entry.month and 12 or topLevel and 26 or 44,-5)
+        row:SetWidth(PAGE_WIDTH-(entry and entry.month and 156 or topLevel and 170 or 188))
         typography(row,12,'helper')
         if band.decay then row:SetFont(FONT_TITLE,12,'OUTLINE') end
         row:SetTextColor(unpack(band.decay and {1,.22,.22,1} or (band.folderID and C.gold or C.text)))
