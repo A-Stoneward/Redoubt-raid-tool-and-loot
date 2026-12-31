@@ -2254,6 +2254,29 @@ end
 function U.ScrollGuild(delta)
     U.guildOffset=math.max(0,math.min(math.max(0,(U.guildTotal or 0)-GUILD_PAGE_SIZE),(U.guildOffset or 0)+delta));U.PaintGuild()
 end
+local decayLabels={checking='Checking decay history...',due='Weekly decay due',raid='Weekly decay due after the raid'}
+local function decayTooltip(self)
+    GameTooltip:SetOwner(self,'ANCHOR_TOP')
+    GameTooltip:SetText(decayLabels[self.state])
+    GameTooltip:AddLine('The week starts on Wednesday at 05:00 server time.',1,1,1,true)
+    if self.state~='checking' then
+        GameTooltip:AddLine('Use /rr decay between raids to apply the weekly decay.',1,.82,.3,true)
+        GameTooltip:AddLine('Use /rr decay skip to dismiss this reminder for all officers this week without changing points.',.85,.85,.85,true)
+    end
+    GameTooltip:Show()
+end
+function U.RefreshDecayReminder()
+    local f=U.decayReminder
+    if not f or U.view~='Guild' or not f:GetParent():IsVisible() then return end
+    local state=A.db and A.DecayReminder and A.DecayReminder.Status(A.Data())
+    if not decayLabels[state] then f.state=nil;f:Hide();return end
+    if f.state==state then return end
+    f.state=state
+    f.caption:SetText(decayLabels[state])
+    f.caption:SetTextColor(unpack(state=='checking' and C.muted or C.gold))
+    f:Show()
+    if GameTooltip:IsOwned(f) then decayTooltip(f) end
+end
 local function guildCharacterTooltip(self)
     local entry=self.character;if not entry then return end
     GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(charLabel(entry.character))
@@ -2329,8 +2352,24 @@ function U.BuildGuild(parent)
         U.guildRows[i]=row
     end
     U.guildEmpty=label(p,'',32,90,PAGE_WIDTH-64,15,C.muted);U.guildEmpty:SetJustifyH('CENTER')
-    U.guildCount=label(p,'',20,L.contentHeight-30,PAGE_WIDTH-675,13,C.muted)
     local y=L.contentHeight-38
+    local reminderX=PAGE_WIDTH-990
+    U.guildCount=label(p,'',20,L.contentHeight-30,reminderX-36,13,C.muted)
+    local reminder=box(p,reminderX,y,330,30,C.bg);U.decayReminder=reminder
+    reminder.caption=label(reminder,'',8,4,314,14,C.gold)
+    reminder.caption:SetJustifyH('CENTER')
+    reminder:EnableMouse(true)
+    reminder:SetScript('OnEnter',decayTooltip)
+    local function hideTip(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
+    reminder:SetScript('OnLeave',hideTip);reminder:SetScript('OnHide',hideTip)
+    reminder:Hide()
+    -- The page remains visible across reset and login sync completion, even
+    -- while the reminder itself is hidden. No timer runs on other tabs.
+    local elapsed=0
+    p:HookScript('OnUpdate',function(_,dt)
+        elapsed=elapsed+dt
+        if elapsed>=1 then elapsed=0;U.RefreshDecayReminder() end
+    end)
     label(p,'Search',PAGE_WIDTH-640,y+7,68,13,C.muted)
     U.guildSearch=input(p,PAGE_WIDTH-574,y,220,30,'')
     U.guildSearch:SetScript('OnTextChanged',function() U.guildOffset=0;U.RefreshGuild() end)
@@ -2356,6 +2395,7 @@ function U.BuildGuild(parent)
 end
 function U.RefreshGuild()
     if not U.guildRows or not A.db then return end
+    U.RefreshDecayReminder()
     local directory=A.MainDirectory
     local ready=A.guildComplete and A.Sync.bound and not directory.rx and
         (A.Sync.notesScanned or directory.observed or (directory.metrics and (directory.metrics.wait=='complete' or directory.metrics.wait=='same directory')))
@@ -3010,6 +3050,7 @@ function U.JournalChanged(op)
     if U.view=='History' then U.RefreshHistory()
     elseif U.view=='Loot' and (op.loot or op.drops) then U.RefreshLoot()
     elseif U.view=='Guild' and (op.events or op.profile) then U.RefreshGuild()
+    elseif U.view=='Guild' and op.decaySkip then U.RefreshDecayReminder()
     elseif U.view=='Raid' then
         if U.lootTabShown then U.RefreshLootTab()
         elseif U.dropShown then U.RefreshDrop()

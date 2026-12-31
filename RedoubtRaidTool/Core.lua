@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.1.5'
+A.version='1.1.6'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -38,6 +38,8 @@ OFFICER TOOLS (Tools page, /rr tools)
 /rr Main -10 gp Correction reason
 /rr Main wiped      Wipe penalty (Settings) / wipnul celý raid
 /rr decay           between raids: reduce every Main's EP and GP by 20%; GP minimum 50
+/rr decay skip      dismiss this week's Guild reminder for all officers without changing points
+The reminder resets on Wednesday at 05:00 server time. Decay is always manual.
 /rr boss Bandalar
 /rr progress 50     award 50 EP per participating player in your current raid (raid leader only)
 /rr speed           Speed bonus (default 20 EP)
@@ -247,7 +249,12 @@ function A.Command(raw)
             M.Progress(d,nil,actor,stamp,cmd)
             handlesOwnConfirmation=true
         elseif cmd=='decay' then
-            assert(rest=='','Pouzij /rr decay bez dalsich parametru.')
+            if rest:lower()=='skip' then
+                A.Print(A.Sync.SkipDecayReminder())
+                handlesOwnConfirmation=true
+                return
+            end
+            assert(rest=='','Use /rr decay or /rr decay skip.')
             M.Decay(d,actor,stamp);return
         elseif cmd=='rm' then A.Print(A.UI.ToggleMonitor() and 'Raid Monitor zapnut' or 'Raid Monitor vypnut');return
         elseif cmd=='mains' and rest=='' then A.Print(A.Sync.RefreshMains());return

@@ -275,6 +275,7 @@ local function closeGaps()
 end
 local function buildIndex(entries,damaged,head,step)
     local streams,headMap,high,maxClock,lastEntry,open={},{},{},0
+    local skips={}
     local notes={}
     local eligible,valid={},true
     for id,e in pairs(entries)do
@@ -283,6 +284,7 @@ local function buildIndex(entries,damaged,head,step)
         if e.body.v==5 then notes[#notes+1]=e end
         if not lastEntry or J.Compare(lastEntry,e)then lastEntry=e end
         local b=e.body;local t=streams[b.pk] or {};streams[b.pk]=t
+        if b.op and b.op.decaySkip then A.DecayReminder.Index(skips,b) end
         -- A pre-1.0.5 client can relay profile decisions but cannot apply them.
         -- Its cached balances alone must not qualify as a complete projection.
         if head and b.op and b.op.profile and not S.profileCache then valid=false end
@@ -308,7 +310,7 @@ local function buildIndex(entries,damaged,head,step)
         end
     end
     return {streams=streams,head=headMap,high=high,maxClock=maxClock,lastEntry=lastEntry,
-        open=open,notes=notes,cached=head~=nil}
+        open=open,notes=notes,decaySkips=skips,cached=head~=nil}
 end
 local function resetIndex(head,step,prepared)
     local index=prepared or buildIndex(S.store.entries,S.store.damaged,head,step)
@@ -316,6 +318,7 @@ local function resetIndex(head,step,prepared)
     -- Publish indexes only when every stream is ready. Cancelling a rebuild
     -- must never leave the next packet looking at half a writer sequence.
     S.streams,S.head,S.high=index.streams,index.head,index.high
+    S.decaySkips=index.decaySkips
     S.maxClock,S.lastEntry,S.store.openReceipts=index.maxClock,index.lastEntry,index.open
     if S.displayView then S.displayChanged=true end
     -- Switching guilds can cancel this coroutine at any step. Publish the
@@ -1004,6 +1007,20 @@ local function emit(op)
         if not ok then report('Live chat: '..tostring(err)) end
     end
 end
+function S.SkipDecayReminder()
+    local d=A.Data()
+    A.Access.Require(d)
+    S.Flush()
+    local state,by,week,stamp,offset=A.DecayReminder.Status(d)
+    if state=='skipped' then return 'Decay reminder already skipped by '..by..' this week.' end
+    if state=='done' then return 'Decay already recorded this week.' end
+    assert(week and currentGuild() and not S.dirty and not S.projectJob and not d.pendingSetup and not A.db.pendingLocalHistoryClear,
+        'Wait for guild history and server time before skipping the decay reminder.')
+    local op={decaySkip={actor=C.Actor(),time=stamp,week=week,offset=offset}}
+    assert(A.DecayReminder.Valid({v=3,by=actor(),op=op}),'Invalid decay reminder decision.')
+    emit(op)
+    return 'Decay reminder skipped for all officers until Wednesday 05:00 server time. EP and GP unchanged.'
+end
 -- Profile decisions carry no balances, so late replay retains historical awards.
 function S.ChangeProfile(preview)
     local d=A.Data()
@@ -1189,6 +1206,9 @@ local function envelope(env,checked)
         and type(b.by)=='string' and #b.by<=200 and finite(b.seq) and finite(b.clock) and type(b.deps)=='table'
         and ((type(b.op)=='table' and b.base==nil) or (b.op==nil and type(b.base)=='table')))
     assert(not (b.op and b.op.bidChanges) or b.v==4,'Bid delta requires journal v4.')
+    if b.op and b.op.decaySkip~=nil then
+        assert(A.DecayReminder.Valid(b),'Invalid decay reminder decision.')
+    end
     if b.op and b.op.profile then
         assert(b.v==3,'Invalid profile operation.')
         for k in pairs(b.op) do assert(k=='profile','Unexpected operation with profile change.') end

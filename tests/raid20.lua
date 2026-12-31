@@ -50,13 +50,11 @@ local function make(i,source,saved,setup)
  E.RegisterAddonMessagePrefix=function()return true end
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
- local oldClient=(arg[1]=='lootqueue' or arg[1]=='raidawards') and previous and i==20 or mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
+ local oldClient=(arg[1]=='lootqueue' or arg[1]=='raidawards' or arg[1]=='decayreminder') and previous and i==20 or mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
     or (arg[1]=='release101' or arg[1]=='release102') and previous and i==22
  local dir=source or oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
  A.version=assert(src:match('## Version: ([%d.]+)'));A.Print=function(m)A.msgs[#A.msgs+1]=m end
- -- Exercise post-1.1.5 transport on the unreleased branch as well.
- if arg[1]=='raidawards' and not oldClient and A.version=='1.1.5' then A.version='1.1.6' end
  for f in src:gmatch('[^\r\n]+') do if f:match('%.lua$') then local loader=assert(loadfile(dir..f,'t',E))
  if not ({['UI.lua']=true,['Core.lua']=true,['Theme.lua']=true,['BuffAlert.lua']=true})[f] then loader('RRT',A) end end end
  A.Data=function()return A.Sync.guest or A.db.profiles[A.db.profile] end;A.Roster=A.Compat.Roster;A.RaidRoster=A.Roster;A.GuildMembers=A.Compat.GuildMembers
@@ -255,6 +253,10 @@ wait('guild setup',function()return all(function(c)
     end
     return true
 end) end)
+if arg[1]=='decayreminder' then
+ assert(loadfile('tests/decayReminder.lua'))()(a,chars,names,main,ranks,clock,ticks,wait,all,make,function(stamp) epoch=stamp-math.floor(T) end)
+ return
+end
 if arg[1]=='offlineWhisper' or arg[1]=='staleWhisper' then
  assert(loadfile('tests/offlineWhisper.lua'))()(a,chars,names,wait,ticks,arg[1]=='staleWhisper')
  return

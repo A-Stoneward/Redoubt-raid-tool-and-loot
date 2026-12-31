@@ -328,7 +328,10 @@ function M.Decay(d,actor,stamp)
     end
     assert(#changes>0,'Zadni evidovani hraci pro decay.')
     table.sort(changes,function(a,b) return a.main<b.main end)
-    local e=record(d,'decay',{chatVersion=1,rate=.2,minimumGP=M.MIN_GP,playerCount=#changes,label='Decay 20% / '..#changes..' players',reason='Decay 20%'},actor,stamp)
+    -- Preserve the realm week even when the realm's UTC offset changes later.
+    local week=A.DecayReminder and A.db and d==A.Data() and A.DecayReminder.Week() or nil
+    if week and (not stamp or not A.DecayReminder.ValidWeek(week,stamp)) then week=nil end
+    local e=record(d,'decay',{decayWeek=week,chatVersion=1,rate=.2,minimumGP=M.MIN_GP,playerCount=#changes,label='Decay 20% / '..#changes..' players',reason='Decay 20%'},actor,stamp)
     for _,change in ipairs(changes) do
         local p=d.players[change.main];p.ep=change.newEP;p.gp=change.newGP
         for _,currency in ipairs({'ep','gp'}) do

@@ -162,6 +162,9 @@ function B.Validate(bundle,allowPendingStart,step)
     for _,e in ipairs(array(d.ledger,step)) do if step then step() end;
         tab(e);assert(e.season==A.season,'Backup contains entries from a different history.');integer(e.id,1);assert(not events[e.id] and (d.journalOrder==1 or e.id>last),'Duplicate or unordered history ID.');last=math.max(last,e.id);events[e.id]=e
         assert(kinds[e.kind],'Unknown history event.');str(e.actor);num(e.time)
+        if e.decayWeek~=nil then
+            assert(e.kind=='decay' and A.DecayReminder.ValidWeek(e.decayWeek,e.time),'Invalid decay period.')
+        end
         if e.raidAward~=nil then
             assert(e.progress==true and A.Rules.RaidAwardByCommand[e.raidAward] and A.Rules.ValidRaidAwardEP(e.delta),
                 'Invalid raid EP award.')

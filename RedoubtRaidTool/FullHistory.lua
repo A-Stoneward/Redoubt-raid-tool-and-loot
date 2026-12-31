@@ -13,6 +13,8 @@ function F.Reset()
     F.epoch=0;F.watch={};F.tasks={};A.HistorySections.Reset()
 end
 function F.Changed(id)
+    local e=A.Sync.store.entries[id]
+    if e and e.body.op and e.body.op.decaySkip then A.DecayReminder.Index(A.Sync.decaySkips,e.body) end
     A.HistoryFingerprint.Written(id,A.Sync.store.entries[id]);A.HistorySections.Written(A.Sync.store.entries[id])
     F.epoch=(F.epoch or 0)+1
 end
