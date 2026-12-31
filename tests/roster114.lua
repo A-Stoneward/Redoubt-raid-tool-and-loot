@@ -29,7 +29,7 @@ return function(make,names,main,ranks,clock,advance,link)
     main[5]=''
     refresh()
     local item=l.Start(link,0,1)
-    l.Bid('+',names[5])
+    l.Bid('minor',names[5])
     assert(item.waitingBids[names[5]])
     local base,last=j.State(d),s.lastEntry
     main[2]='Changed Main'
@@ -44,6 +44,7 @@ return function(make,names,main,ranks,clock,advance,link)
     main[2],main[5]='Changed Main','New Bidder'
     refresh();l.Tick();s.Flush()
     assert(item.bids[names[5]] and not item.waitingBids)
+    assert(l.BidKind(item,names[5])=='minor')
     assert(d.characters[names[5]]==main[5] and d.players[main[5]])
     assert(d.characters[names[2]]==old and not d.players[main[2]])
     advance(17);l.Finish(item);assert(l.Confirm(item))

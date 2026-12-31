@@ -30,7 +30,7 @@ return function(make,names,main,clock,advance,link,previous)
  for i=1,12 do
     source.env.C_Item.GetItemGUID=function()return 'Item-1-'..string.format('%08x',i) end
     local s=L.Start(link,0,1)
-    L.Bid('+',names[2]);advance(17)
+    L.Bid(L.BidKinds and 'ms' or '+',names[2]);advance(17)
     L.Finish(s);assert(L.Confirm(s))
     while source.Group.WaitResult() do source.Group.PumpResult() end
     S.Flush()

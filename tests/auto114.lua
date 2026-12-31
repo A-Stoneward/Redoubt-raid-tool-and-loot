@@ -43,7 +43,7 @@ return function(make,names,main,ranks,clock,advance,link)
  local previousGP=d.players[main[2]].gp
  M.StartRaid(d,'UBRS',names[1],clock());seed.SyncRaid()
  local session=L.Start(link,0,1)
- L.Bid('+',names[2]);advance(17);L.Finish(session);assert(L.Confirm(session))
+ L.Bid('ms',names[2]);advance(17);L.Finish(session);assert(L.Confirm(session))
  while seed.Group.WaitResult() do seed.Group.PumpResult() end
  S.Flush();M.EndRaid(d,names[1],clock());S.Commit(d)
  assert(next(d.lootSessions) and d.players[main[2]].gp>previousGP)

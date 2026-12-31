@@ -469,7 +469,7 @@ if multi then
  local sa=a.Loot.Start(link,0,1,{order=1,unit=1,record=d.raids[aid].drops[1],item='item:16868'});local sb=b.Loot.Start(link,0,1);local ia,ib=sa.id,sb.id
  assert(sa.raid==aid and sb.raid==bid)
  wait('separate bid windows',function()return all(function(c,i)local tab=c.Group.TabSessions();return i>20 and #tab==0 or i<=20 and #tab==1 and tab[1].sid==(team(i)==1 and ia or ib) end) end)
- a.Loot.Bid('+',names[2]);b.Loot.Bid('+',names[12])
+ a.Loot.Bid('ms',names[2]);b.Loot.Bid(arg[1]=='parallel' and 'minor' or 'ms',names[12])
  assert(sa.bids[names[2]],'A bid not captured: '..tostring(a.Loot.Active(d)==sa)..' / '..tostring(a.Group.ActiveOffer() and a.Group.ActiveOffer().owner)..' / '..tostring((select(2,a.Loot.Candidate(d,names[2])))))
  assert(sb.bids[names[12]],'B bid not captured');ticks(16)
  sa=d.lootSessions[ia];a.Loot.Finish(sa);assert(sa.bids[names[2]],'A missing bid');a.Loot.Assign(sa,names[2]);a.Loot.Confirm(sa);a.Model.EndRaid(d,names[1],clock());a.Sync.Commit(d)
@@ -483,6 +483,9 @@ if multi then
      assert(not b.Access.CanControlRaid(b.Data()) and ctl.Access.CanControlRaid(ctl.Data()))
      assert(not b.Loot.CanConfirm(sb));ctl.Loot.Claim();sb=ctl.Data().lootSessions[ib]
      assert(sb.originalOwner==names[11] and sb.owner==names[12] and sb.bids[names[12]])
+     assert(ctl.Loot.BidKind(sb,names[12])=='minor' and sb.minorFactor==.2)
+     local _,_,q=ctl.Loot.Selection(sb)
+     assert(q and q.osFactor==.2 and q.cost==math.floor(q.msCost*.2+.5))
      wait('ML handover, one window',function()return all(function(c,i)local tab=c.Group.TabSessions();return team(i)~=2 or (#tab==1 and tab[1].owner==names[12]) end)end,45)
  end
  sb=ctl.Data().lootSessions[ib];ctl.Loot.Confirm(sb);ctl.Sync.Commit(ctl.Data())
@@ -499,7 +502,7 @@ a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
 if arg[1]=='lootqueue' then
- assert(loadfile('tests/lootQueue.lua'))()(a,chars,names,main,rid,clock,ticks,wait,all,link,history,function(f) deliveryFault=f end)
+ assert(loadfile('tests/lootQueue.lua'))()(a,chars,names,main,chat,clock,ticks,wait,all,link,history,function(f) deliveryFault=f end)
  return
 end
 if arg[1]=="load" then chars[21].Sync.RefreshHistory();assert(chars[21].HistorySync.run) end
@@ -575,7 +578,18 @@ if migrating then
 else
  wait('open loot session',function()return all(function(c,i)local v=c.Data().lootSessions and c.Data().lootSessions[sid];local tab=c.Group.TabSessions();return (not v or v.transient) and (i<=20 and #tab==1 and tab[1].s=='bidding' or i>20 and #tab==0) end)end)
 end
-a.Loot.Bid('+',names[2]);a.Loot.Bid('+',names[3])
+if migrating then
+ a.Loot.Bid('+',names[2]);a.Loot.Bid('+',names[3])
+else
+ a.Loot.Bid('+',names[4]);assert(not s.bids[names[4]],'Obsolete MS trigger registered a bid')
+ local offer=a.Group.ActiveOffer()
+ local warning=a.Loot.WarningText('open',link,offer.price,nil,nil,offer.duration)
+ assert(warning:find('ms, sit, minor, os, pvp',1,true) and not warning:find('+',1,true) and #warning<=255)
+ assert(not pcall(a.Group.SendBid,offer,'+'))
+ a.Group.SendBid(offer)
+ assert(chat[#chat][2]=='ms' and chat[#chat][3]=='RAID','Main Spec button must send ms')
+ a.Loot.Bid('ms',names[2]);a.Loot.Bid(' MS ',names[3])
+end
 if clock()<s.endsAt then ticks(s.endsAt-clock()+.2) end
 a.Loot.Finish(s);a.Loot.Assign(s,names[2])
 if migrating then

@@ -1,4 +1,4 @@
-return function(a,chars,names,main,rid,clock,ticks,wait,all,link,history,inject)
+return function(a,chars,names,main,chat,clock,ticks,wait,all,link,history,inject)
     local g=a.Group
     local original=a.env.SendAddonMessage
     local rejected,untilOpen,repair,duplicate,missing=0,0,0,0,0
@@ -6,6 +6,18 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,link,history,inject)
     local acceptedAt,firstLoss,awards={}, {}, {}
     local budget,last=10,0
     local chunkID,lostPart
+    local db=a.Data()
+    local rules=a.Rules.Defaults()
+    rules.minorFactor=nil
+    assert(a.Rules.BidFactor(rules,'minor')==.2,'Legacy settings must use 20% for Minor Upgrade')
+    rules.minorFactor=1.1
+    assert(not pcall(a.Rules.Save,db,rules),'Invalid minor factor accepted')
+    -- Give player 8 better Prio than all the other bidders.
+    a.Model.MainPoints(db,main[8],'ep',50,'Priority test',names[1],clock())
+    a.Sync.Commit(db)
+    wait('priority synchronized',function()
+        return all(function(c)return c.Data().players[main[8]].ep==50 end)
+    end)
     a.env.SendAddonMessage=function(pre,msg,ch,to)
         if pre==g.prefix then
             local t=a.env.GetTime()
@@ -46,9 +58,17 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,link,history,inject)
     g.SendDropPacket({t='test-page',value=string.rep('x',8000)},'drop-stress-large')
     for n=1,75 do g.SendDropPacket({t='test',value=n},'drop-stress-'..n) end
     local totals={}
-    for n=1,5 do
+    local cases={
+        {category='ms',factor=1,winner=3,lower='sit'},
+        {category='sit',factor=.25,winner=4,lower='minor'},
+        {category='minor',factor=.2,winner=8,lower='os'},
+        {category='os',factor=.1,winner=3,lower='pvp'},
+        {category='pvp',factor=.1,winner=4},
+        {category='minor',factor=.4,winner=8,lower='os'},
+    }
+    for n,case in ipairs(cases) do
         repairAllowed=false
-        local winner=2+n%3
+        local winner=case.winner
         a.env.C_Item.GetItemGUID=function() return 'Item-1-STRESS'..n end
         untilOpen=a.env.GetTime()+3
         local s=a.Loot.Start(link,0,1)
@@ -58,18 +78,63 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,link,history,inject)
             for i=1,20 do local o=chars[i].Group.ActiveOffer();if not o or o.sid~=s.id then return end end
             return true
         end,14)
+        for i=1,20 do
+            local o=chars[i].Group.ActiveOffer()
+            if chars[i].Loot.BidKinds then
+                assert(o.sitFactor==s.sitFactor and o.minorFactor==s.minorFactor and o.pvpFactor==s.pvpFactor,
+                    'Missing price on first visible offer')
+            end
+        end
         assert(s.startedAt==acceptedAt[id] and s.endsAt==acceptedAt[id]+a.Rules.BidSeconds(a.Data()))
-        local category=({'+','sit','os','pvp','sit'})[n]
-        if n<4 then a.Loot.Bid('pvp',names[8]) end
-        if n<=2 then a.Loot.Bid('os',names[9]) end
-        if n==1 then a.Loot.Bid('sit',names[10]) end
-        a.Loot.Bid(category,names[winner])
+        local lower=winner==8 and 9 or 8
+        if case.lower then a.Loot.Bid(case.lower,names[lower]) end
+        if case.category=='minor' then
+            assert(s.minorFactor==case.factor)
+            g.SendBid(g.ActiveOffer(),'minor')
+            assert(chat[#chat][2]=='minor' and chat[#chat][3]=='RAID')
+            a.Loot.Bid('minor',names[2])
+            assert(a.Loot.BidKinds(s)[names[2]]=='minor')
+            a.Loot.Bid('os',names[2])
+            assert(a.Loot.BidKind(s,names[2])==true)
+            a.Loot.Bid('minor',names[2])
+            a.Loot.Bid('ms',names[2])
+            assert(s.bids[names[2]] and not a.Loot.BidKind(s,names[2]))
+            a.Loot.Bid('minor',names[2])
+            a.Loot.Bid('-',names[2])
+            assert(not s.bids[names[2]])
+            a.Loot.Bid(' MINOR ',names[2])
+            if n==3 then
+                -- The changed setting applies only to the next offer.
+                rules.minorFactor=.4
+                a.Rules.Save(db,rules)
+            end
+        end
+        a.Loot.Bid(case.category,names[winner])
+        a.Loot.Bid('+',names[winner])
         assert(a.Loot.Ranked(s)[1].character==names[winner])
         local base=(s.prices.ALL or s.prices.WARRIOR).cost
-        local factor=({['+']=1,sit=.25,os=.1,pvp=.1})[category]
-        local expected=math.floor(base*factor+.5)
+        local expected=math.floor(base*case.factor+.5)
         ticks(s.endsAt-clock()+.2)
-        a.Loot.Finish(s);a.Loot.Assign(s,names[winner]);a.Loot.Confirm(s)
+        a.Loot.Finish(s)
+        local selected,_,quote=a.Loot.Selection(s)
+        assert(selected==names[winner] and quote.cost==expected)
+        if case.lower then assert(not pcall(a.Loot.Assign,s,names[lower])) end
+        if case.category=='minor' then
+            wait('minor selection visible',function()
+                for i=1,20 do
+                    local offer=chars[i].Group.TabSessions()[1]
+                    if not offer or offer.sid~=s.id or offer.s~='pending' or offer.selected~=selected then return end
+                    if chars[i].Loot.BidKinds then
+                        assert(offer.kinds[names[8]]=='minor' and offer.kinds[names[2]]=='minor')
+                        assert(offer.pickGP==expected)
+                    end
+                end
+                return true
+            end,30)
+        end
+        repairAllowed=false
+        a.Loot.Confirm(s)
+        assert(not a.Loot.Confirm(s),'Duplicate confirmation accepted')
         assert(s.eventID and s.gp==expected and s.gp>0)
         awards[n]={s.id,s.eventID,winner,s.gp}
         totals[winner]=(totals[winner] or 50)+s.gp
@@ -97,6 +162,21 @@ return function(a,chars,names,main,rid,clock,ticks,wait,all,link,history,inject)
         end)
     end,220)
     wait('long transfer recovered',function()return big end,220)
+    local raw=a.Backup.Create(a.Data(),{},'Guild',clock())
+    local imported=a.Backup.Read(raw)
+    for i,award in ipairs(awards) do
+        local copy=imported.database.lootSessions[award[1]]
+        assert(copy.gp==award[4] and copy.winner==names[award[3]])
+        if cases[i].category=='minor' then
+            assert(a.Loot.BidKinds(copy)[copy.winner]=='minor' and copy.minorFactor==cases[i].factor)
+        end
+    end
+    -- Original OS receipts predate both the category map and Minor Upgrade.
+    local legacy=imported.database.lootSessions[awards[4][1]]
+    legacy.minorFactor=nil;legacy.bidKinds=nil
+    assert(a.Backup.Read(a.Backup.Encode(imported)).database.lootSessions[legacy.id].gp==awards[4][4])
+    imported.database.lootSessions[awards[3][1]].minorFactor=.4
+    assert(not pcall(a.Backup.Read,a.Backup.Encode(imported)),'Tampered Minor Upgrade receipt accepted')
     assert(lostPart and repair>0 and duplicate>0 and missing>0 and rejected>0)
-    print('PASS: 5 awards, 20 raid views, 23 ledgers; rejected, lost results, recovery requests, duplicates:',rejected,missing,repair,duplicate)
+    print('PASS: 6 awards, 20 raid views, 23 ledgers; rejected, lost results, recovery requests, duplicates:',rejected,missing,repair,duplicate)
 end

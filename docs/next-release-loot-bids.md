@@ -1,12 +1,17 @@
 # Loot bidding pro příští verzi
 
-| Bid | Odpověď v chatu | Výchozí faktor GP |
-| --- | --- | --- |
-| Main Spec | stávající | stávající |
-| Situační BiS | `/r sit` | 25 % |
-| Off Spec | stávající | 10 % |
-| PvP | `/r pvp` | 10 % |
+| Priorita | Bid | Zpráva v raid chatu | Výchozí faktor GP |
+| --- | --- | --- | --- |
+| 1 | Main Spec | `ms` | 100 % |
+| 2 | Situační BiS | `sit` | 25 % |
+| 3 | Minor Upgrade | `minor` | 20 % |
+| 4 | Off Spec | `os` | 10 % |
+| 5 | PvP | `pvp` | 10 % |
 
-V Active Loot Session nabídnout oba nové typy včetně ceny pro daného hráče. V Settings přidat samostatné pole pro faktor Situační BiS a PvP. Faktory vyjadřují podíl plné ceny itemu. Zachovat explicitně upravený faktor OS. Ověřit volbu přes tlačítka i odpověď v chatu, přenos typu nabídky a shodu zobrazené a skutečně přidělené ceny. Přednost má Main Spec > Situační BiS > Off Spec > PvP. V nejvyšší obsazené kategorii rozhoduje Prio.
+V nejvyšší obsazené kategorii rozhoduje Prio. Nový bid nahrazuje předchozí, `-` ho ruší. Samotné `+` už žádný bid nezadá ani nezmění.
 
-Při vyhlášení itemu běžnému raiderovi automaticky neotevírat okno ani nepřepínat aktivní záložku. Raidové oznámení, ruční otevření a bidování přes chat fungují dál. Již otevřená Active Loot Session zobrazí aktuální item.
+V Active Loot Session má každá kategorie tlačítko s cenou pro daného hráče. V Settings lze upravit faktory pro Situační BiS, Minor Upgrade, Off Spec a PvP v rozsahu 0 až 1. Cena se počítá z plné GP ceny pro příslušnou classu a zaokrouhluje se na celé GP. Faktor platný při vyhlášení zůstává stejný až do potvrzení výhry.
+
+Nové příkazy zpracovává aktualizovaný Master Looter. Hráči na 1.1.5 mohou použít chat, jejich původní tlačítko Main Spec ještě posílá `+`. Výsledek a cenu GP přijmou i na 1.1.5, která Minor Upgrade v seznamu bidů zobrazuje jako Off Spec.
+
+Při vyhlášení itemu se běžnému raiderovi automaticky neotevře okno ani nepřepne aktivní záložka. Již otevřená Active Loot Session zobrazí aktuální item.

@@ -1053,8 +1053,10 @@ function U.BuildPointSettings(parent,x,y,w,h)
     for i,slot in ipairs(A.Rules.EditorSlots) do p.gp[slot[1]]=field(slot[2],i) end
     afterFields(#A.Rules.EditorSlots,8)
     p.bidSeconds=field('Loot bidding (5-300 sec)',1)
-    p.osFactor=field('OS factor (0-1)',2)
-    p.sitFactor=field('Situational BiS (0-1)',3);p.pvpFactor=field('PvP factor (0-1)',4)
+    p.sitFactor=field('Situational BiS (0-1)',2)
+    p.minorFactor=field('Minor Upgrade (0-1)',3)
+    p.osFactor=field('OS factor (0-1)',4)
+    p.pvpFactor=field('PvP factor (0-1)',5)
     p.status=label(p,'',18,h-72,colWidth,12,C.muted)
     label(p,'Changes apply to future loot sessions and awards.',right,h-72,colWidth,11,C.muted)
     p.save=button(p,'Save settings',w-184,h-44,166,30,function()
@@ -1066,6 +1068,7 @@ function U.BuildPointSettings(parent,x,y,w,h)
             rules.attendanceEP=assert(value(p.attendanceEP),'Enter attendance EP.')
             rules.referenceGP=assert(value(p.referenceGP),'Enter GP at reference item level.')
             rules.sitFactor=assert(value(p.sitFactor),'Enter a Sit factor.')
+            rules.minorFactor=assert(value(p.minorFactor),'Enter a Minor Upgrade factor from 0 to 1.')
             rules.pvpFactor=assert(value(p.pvpFactor),'Enter a PvP factor.')
             rules.osFactor=assert(value(p.osFactor),'Enter an OS factor from 0 to 1.')
             rules.onyxiaGP=assert(value(p.onyxiaGP),'Enter GP for Head of Onyxia.')
@@ -1110,6 +1113,7 @@ function U.RefreshPointSettings(force,defaults)
     p.referenceGP:SetText(tostring(rules.referenceGP or A.Rules.DefaultReferenceGP))
     p.osFactor:SetText(tostring(A.Rules.OSFactor(rules)))
     p.sitFactor:SetText(tostring(A.Rules.BidFactor(rules,'sit')))
+    p.minorFactor:SetText(tostring(A.Rules.BidFactor(rules,'minor')))
     p.pvpFactor:SetText(tostring(A.Rules.BidFactor(rules,'pvp')))
     p.onyxiaGP:SetText(tostring(rules.onyxiaGP or A.Rules.DefaultOnyxiaGP))
     p.reference:SetText(tostring(rules.referenceIlvl))
@@ -1127,6 +1131,20 @@ local lootColumns={{'Date / time',0,170},{'Character Name',170,240},{'Main',410,
 do
 local msColor,osColor={1,.82,.46,1},{.55,.76,1,1}
 local green={.52,.90,.58,1}
+local bidOrder={'ms','sit','minor','os','pvp'}
+local bidNames={ms='Main Spec',sit='Sit BiS',minor='Minor Upgrade',os='Offspec',pvp='PvP'}
+local function bidKind(o,name,discounted)
+    local kind=o.kinds and o.kinds[name]
+    if bidNames[kind] then return kind end
+    if discounted or kind==true or o.os and o.os[name] then return 'os' end
+    return 'ms'
+end
+local function bidCost(o,kind,full,offspec)
+    if kind=='ms' then return full end
+    if kind=='os' then return offspec end
+    local factor=o[kind..'Factor']
+    if full~=nil and factor~=nil then return A.Rules.BidCost(full,factor) end
+end
 local function gpText(n) return n~=nil and (n..' GP') or '—' end
 local function right(f) f:SetJustifyH('RIGHT');return f end
 local function fitTooltip(tip,slot)
@@ -1251,9 +1269,9 @@ end
 local function buildActions(p,parent,w,y,h)
     local footer=box(parent,16,y,w-32,h,C.bg);S.CreateInset(footer)
     local inner=w-64
-    p.action=label(footer,'',16,10,inner-285,15,C.gold,'section')
-    p.recipient=label(footer,'',16,36,inner-285,17,C.text)
-    p.bidType=right(label(footer,'',inner-256,28,125,17,C.text))
+    p.action=label(footer,'',16,10,inner-315,15,C.gold,'section')
+    p.recipient=label(footer,'',16,36,inner-315,17,C.text)
+    p.bidType=right(label(footer,'',inner-286,28,155,17,C.text))
     p.cost=right(label(footer,'',inner-128,23,144,22,C.gold))
     local top=h-56
     local function action(title,x,width,fn,primary)
@@ -1270,14 +1288,23 @@ local function buildActions(p,parent,w,y,h)
     p.reassign=action('Other raider…',116,158,function()
         openRecipientPicker(p,assert(session()))
     end)
-    local bidWidth=111
-    local bidX=inner-4*(bidWidth+5)+5
-    p.withdraw=action('Withdraw bid',bidX-168,158,function() A.Group.WithdrawBid(p.offer) end)
-    p.join=action('Main Spec',bidX,bidWidth,function() A.Group.SendBid(p.offer) end,true)
-    p.sit=action('Sit BiS',bidX+bidWidth+5,bidWidth,function() A.Group.SendBid(p.offer,'sit') end)
-    p.pvp=action('PvP',inner-bidWidth,bidWidth,function() A.Group.SendBid(p.offer,'pvp') end)
-    p.offspec=action('Offspec',bidX+2*(bidWidth+5),bidWidth,function() A.Group.SendBid(p.offer,true) end)
-    p.offspec.caption:SetTextColor(unpack(osColor))
+    p.withdraw=action('Withdraw bid',112,122,function() A.Group.WithdrawBid(p.offer) end)
+    local bidX,gap=240,5
+    local bidWidth=(inner-bidX-(#bidOrder-1)*gap)/#bidOrder
+    p.bidButtons={}
+    for i,kind in ipairs(bidOrder) do
+        local x=bidX+(i-1)*(bidWidth+gap)
+        local b=button(footer,bidNames[kind],16+x,top,bidWidth,40,function()
+            A.Safe(function() A.Group.SendBid(p.offer,kind) end)
+        end,false,13)
+        b.caption:ClearAllPoints();b.caption:SetPoint('TOPLEFT',4,-1)
+        b.caption:SetWidth(bidWidth-8)
+        if kind=='ms' then b.caption:SetTextColor(unpack(msColor))
+        elseif kind=='os' then b.caption:SetTextColor(unpack(osColor)) end
+        b.price=label(b,'',4,18,bidWidth-8,13,C.muted)
+        b.price:SetJustifyH('CENTER')
+        p.bidButtons[kind]=b
+    end
     p.confirm=action('Confirm award',inner-196,196,function()
         local s=not p.archive and A.Group.OwnSession(p.offer)
         A.Loot.Confirm(assert(s,'This award is no longer pending.'))
@@ -1357,11 +1384,14 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
     local me=A.Compat.RosterNameKey(A.Compat.Actor())
     local target=who and A.Compat.FullNameKey(who)
     local waiting=o.waiting or {}
-    local osCount,mine,focus=0
-    local function isOS(name) return o.os and o.os[name] end
+    local mine,focus
+    local counts={ms=0,sit=0,minor=0,os=0,pvp=0}
     for _,name in ipairs(waiting) do bids[#bids+1]={name,'—',nil,'waiting'} end
     for i,r in ipairs(bids) do
-        if i<=#o.r and isOS(r[1]) then osCount=osCount+1 end
+        if i<=#o.r then
+            local kind=bidKind(o,r[1])
+            counts[kind]=counts[kind]+1
+        end
         if me and A.Compat.RosterNameKey(r[1])==me then mine=r end
         if target and A.Compat.FullNameKey(r[1])==target then
             focus=i;main=main or r[2]
@@ -1389,8 +1419,12 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
         row.bg:SetVertexColor(unpack(won and {.08,.20,.13,1} or selected and {.24,.19,.09,1} or i%2==0 and C.bg or C.row))
         if r then
-            local kind=o.kinds and o.kinds[r[1]]
-            local spec=r[4]=='manual' and '—' or kind=='sit' and 'Sit BiS' or kind=='pvp' and 'PvP' or isOS(r[1]) and '|cff81b7ffOffspec|r' or '|cffffd578Main Spec|r'
+            local kind=bidKind(o,r[1])
+            local spec=bidNames[kind]
+            if r[4]=='manual' then spec='—'
+            elseif kind=='ms' then spec='|cffffd578Main Spec|r'
+            elseif kind=='os' then spec='|cff81b7ffOffspec|r'
+            elseif kind=='minor' and p.archive then spec='Minor' end
             row.cells[1]:SetText(charLabel(r[1]))
             row.cells[2]:SetText(A.Model.DisplayMain(A.Data(),r[2]))
             row.cells[3]:SetText(spec)
@@ -1401,12 +1435,9 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         end
     end
     p.noBids:SetShown(#bids==0);p.noBids:SetText(bidding and 'Waiting for the first bid' or 'No bids')
-    local sit,pvp=0,0
-    for _,r in ipairs(o.r) do
-        local kind=o.kinds and o.kinds[r[1]]
-        if kind=='sit' then sit=sit+1 elseif kind=='pvp' then pvp=pvp+1 end
-    end
-    p.count:SetText((#o.r-osCount)..' MS  /  '..sit..' Sit  /  '..(osCount-sit-pvp)..' OS  /  '..pvp..' PvP'..(#waiting>0 and '  /  '..#waiting..' pending' or ''))
+    local summary=('%d MS  /  %d Sit  /  %d Minor  /  %d OS  /  %d PvP'):format(
+        counts.ms,counts.sit,counts.minor,counts.os,counts.pvp)
+    p.count:SetText(summary..(#waiting>0 and '  /  '..#waiting..' pending' or ''))
     p.updating=true;p.slider:SetMinMaxValues(0,maxOffset);p.slider:SetValue(p.offset);p.slider:SetShown(maxOffset>0);p.updating=false
     return mine,main
 end
@@ -1422,14 +1453,6 @@ function U.RefreshLootView(p,o)
     local ms,os=A.ItemPrice.SessionCosts(o)
     if p.archive then
         p.msPrice:SetText(gpText(ms));p.osPrice:SetText(gpText(os))
-    else
-        for _,kind in ipairs({'sit','pvp'}) do
-            local factor=o[kind..'Factor']
-            local title=kind=='sit' and 'Sit BiS' or 'PvP'
-            p[kind].caption:SetText(ms and factor and (title..' ('..gpText(math.floor(ms*factor+.5))..')') or title)
-        end
-        p.join.caption:SetText(ms~=nil and ('Main Spec ('..gpText(ms)..')') or 'Main Spec')
-        p.offspec.caption:SetText(os~=nil and ('Offspec ('..gpText(os)..')') or 'Offspec')
     end
     local remaining=math.max(0,o.e-A.Compat.Now())
     local live=not p.archive and o.s=='bidding' and remaining>0 and A.Group.ActiveOffer()
@@ -1456,7 +1479,7 @@ function U.RefreshLootView(p,o)
         off=off or o.os and o.os[who]
         if cost==nil and d.classes[who] then
             local full,discount=A.ItemPrice.SessionCosts(o,d.classes[who])
-            if off then cost=discount else cost=full end
+            cost=bidCost(o,bidKind(o,who,off),full,discount)
         end
     end
     local status=bidding and 'Bidding open' or o.s=='awarded' and (o.given==false and 'Awarded / awaiting trade' or 'Awarded / delivered')
@@ -1477,10 +1500,7 @@ function U.RefreshLootView(p,o)
     if bidding then
         action='Your bid'
         if mine then
-            off=o.os and o.os[mine[1]]
-            local kind=o.kinds and o.kinds[mine[1]]
-            local factor=type(kind)=='string' and o[kind..'Factor']
-            if factor and ms then cost=math.floor(ms*factor+.5) elseif off then cost=os else cost=ms end
+            cost=bidCost(o,bidKind(o,mine[1]),ms,os)
             detail=mine[4]=='waiting' and 'Waiting for character verification' or charLabel(mine[1])
         else
             detail=ms and 'No bid placed' or 'No price available for your class'
@@ -1497,16 +1517,18 @@ function U.RefreshLootView(p,o)
         detail=''
     end
     p.action:SetText(action);p.recipient:SetText(detail)
-    local kind=o.kinds and o.kinds[who or mine and mine[1]]
-    p.bidType:SetText((who or bidding and mine) and (kind=='sit' and 'Sit BiS' or kind=='pvp' and 'PvP' or off and 'Offspec' or 'Main Spec') or '')
-    p.bidType:SetTextColor(unpack(off and osColor or msColor))
+    local bidder=who or bidding and mine and mine[1]
+    local selected=bidder and bidKind(o,bidder,off)
+    p.bidType:SetText(bidNames[selected] or '')
+    p.bidType:SetTextColor(unpack(selected=='ms' and msColor or osColor))
     p.cost:SetText((who or bidding and mine) and gpText(cost) or '')
     local function visible(b,on) b:SetShown(not not on);enabled(b,on) end
-    if p.sit then visible(p.sit,bidding and ms and o.sitFactor);visible(p.pvp,bidding and ms and o.pvpFactor) end
-    visible(p.join,bidding and ms~=nil)
-    visible(p.offspec,bidding and os~=nil and A.Group.SupportsOS(o))
-    S.SetButtonState(p.join,bidding and mine and not off,false)
-    S.SetButtonState(p.offspec,bidding and mine and off,false)
+    for kind,b in pairs(p.bidButtons) do
+        local price=bidCost(o,kind,ms,os)
+        b.price:SetText(gpText(price))
+        visible(b,bidding and price~=nil and (kind~='os' or A.Group.SupportsOS(o)))
+        S.SetButtonState(b,bidding and selected==kind,false)
+    end
     visible(p.withdraw,bidding and mine)
     visible(p.confirm,own and who and cost~=nil)
     visible(p.bank,canDispose);visible(p.disenchant,canDispose)
@@ -1611,7 +1633,11 @@ function U.BuildLoot(parent)
             GameTooltip:AddLine(date('%d.%m.%Y %H:%M',self.entry.time)..(self.entry.delta and (' / '..fmt(self.entry.delta)..' GP') or ''),1,.82,.3)
             local price=self.entry.pricing
             if price and price.osFactor~=nil then
-                GameTooltip:AddLine('Offspec: '..price.msCost..' GP x '..price.osFactor..' = '..price.cost..' GP',.5,.75,1)
+                local session=awardSession(self.database,self.entry)
+                local kinds=session and A.Loot.BidKinds(session)
+                local kind=kinds and kinds[session.winner]
+                local title=bidNames[kind] or (session and bidNames.os or 'Discounted GP')
+                GameTooltip:AddLine(title..' / '..price.msCost..' GP x '..price.osFactor..' = '..price.cost..' GP',.5,.75,1)
             elseif price and price.rule=='onyxia' then
                 GameTooltip:AddLine('Head of Onyxia / fixed price: '..price.cost..' GP',.8,.8,.8)
             elseif price and price.rule=='unpriced' then

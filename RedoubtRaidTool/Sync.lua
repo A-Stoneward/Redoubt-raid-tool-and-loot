@@ -465,6 +465,7 @@ local function keepLocalBids(d,localBids)
             end
         else
             s.bids=old.bids;s.bidSnapshot=old.bidSnapshot;s.waitingBids=old.waitingBids;s.osBids=old.osBids
+            s.bidKinds=old.bidKinds;s.minorBids=old.minorBids
         end
     end
 end

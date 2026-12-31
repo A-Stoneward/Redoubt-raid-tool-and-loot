@@ -22,6 +22,9 @@ end
 function V.Allows(name)
     local p=V.Peer(name);return p and not newer(V.historyMin,p.version) and A.Sync.GuildPeer(name)~=nil or false
 end
+function V.MinorBids(name)
+    local p=V.Peer(name);return p and newer(p.version,'1.1.5')
+end
 function V.CompactClose(name)
     local p=V.Peer(name);return p and not newer('1.0.7',p.version)
 end

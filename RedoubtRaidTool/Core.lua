@@ -80,9 +80,9 @@ Within each bid type, higher Prio wins; ties use character name. Guild rank and 
 Officers can remove unused accounts or restore archived profiles under Guild > Show all accounts > Unlinked only.
 Attendance EP is set in Settings (default 10), once per Main per raid. Only Guild Master, Officer and Officer Alt can change EP/GP.
 Loot sessions: Ctrl+Shift+Left Click a bag item. Settings controls bidding time (5-300 seconds; default 15). The ML counts down the last 5 seconds in group chat. The announcement includes the GP price.
-Raid / Active Loot Session shows competitions from this raid only. Type + for main spec, os for offspec or - to withdraw.
-Main spec always outranks offspec. Changing your bid replaces the previous one. Offspec costs 25% by default (Settings: OS factor).
-The announced price is fixed at the start of bidding. Offspec GP is rounded to the nearest whole point.
+Raid / Active Loot Session shows competitions from this raid only. Bid in group chat or use the buttons. Type - to withdraw.
+Bid order is ms (Main Spec) > sit (Situational BiS) > minor (Minor Upgrade) > os (Off Spec) > pvp (PvP). A new bid replaces your previous bid.
+Default GP rates are 100%, 25%, 20%, 10% and 10% respectively. Prices are fixed when bidding opens and rounded to whole GP.
 After End Raid, click an awarded item in Award History to see its session, bidders and winner.
 The timer announces bidding closed. The ML can select a bidder or another eligible raider. Confirm announces the winner and charges GP once.
 Cancel, Reassign and Undo GP are available to the session owner in the tab.

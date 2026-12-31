@@ -78,6 +78,7 @@ local function boolean(v) assert(type(v)=='boolean','Invalid checkbox in backup.
 local function count(t) local n=0;for _ in pairs(t) do n=n+1 end;return n end
 function B.ValidateBidders(d,s)
     if s.osFactor~=nil then A.Rules.OSFactor(s) end
+    if s.minorFactor~=nil then num(s.minorFactor,0,1) end
     if s.bidKinds then
         for name,kind in pairs(tab(s.bidKinds)) do
             assert(s.osBids and s.osBids[name] and (kind==true or kind=='sit' or kind=='pvp'),'Invalid bid category.')
@@ -85,6 +86,11 @@ function B.ValidateBidders(d,s)
                 local factor=s[kind..'Factor']
                 assert(type(factor)=='number' and factor>=0 and factor<=1,'Invalid category price.')
             end
+        end
+    end
+    if s.minorBids~=nil then
+        for name,flag in pairs(tab(s.minorBids)) do
+            assert(flag==true and s.minorFactor~=nil and s.bidKinds and s.bidKinds[name]==true,'Invalid Minor Upgrade bid.')
         end
     end
     if s.osBids then
@@ -115,7 +121,7 @@ end
 local function checkBidPrice(s,who,q)
     local os=s.osBids and s.osBids[who]
     if not os then assert(q.osFactor==nil,'Unexpected offspec discount.');return end
-    local kind=s.bidKinds and s.bidKinds[who]
+    local kind=A.Loot.BidKind(s,who)
     local factor=type(kind)=='string' and s[kind..'Factor'] or s.osFactor
     assert(s.bids[who] and q.osFactor==factor,'Offspec factor changed.')
     for _,price in pairs(s.prices) do

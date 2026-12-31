@@ -425,7 +425,7 @@ function G.Snapshot(d,s)
     end
     return displayFields({id=offerID(s),sid=s.id,guid=s.guid,scope=raidScope(d,s.raid),i=s.item,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,
         w=s.eventID and s.winner or '',r=rows,waiting=A.Loot.WaitingNames(s),gp=s.eventID and s.gp or nil,owner=s.owner,
-        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.originalOS or s.osFactor),kinds=s.bidKinds,sitFactor=s.sitFactor,pvpFactor=s.pvpFactor,os=s.osBids,main=s.main},s)
+        given=s.deliveredAt~=nil,price=A.Rules.PriceText(s.prices,s.originalOS or s.osFactor),kinds=A.Loot.BidKinds(s),sitFactor=s.sitFactor,minorFactor=s.minorFactor,pvpFactor=s.pvpFactor,os=s.osBids,main=s.main},s)
 end
 -- Combine the guild ledger with received bids not yet synchronized to it.
 -- Only index the archive again when its identity, sequence or active raid changes.
@@ -483,10 +483,28 @@ function G.SendCorpse(d,id,r,e)
     if #msg<=255 and sendNow(msg) then return end
     enqueue({t='C7',scope=k,rid=id,name=r.name,row={sourceGUID=e.sourceGUID,item=e.item,quality=e.quality,quantity=e.quantity,time=e.time,source=e.source}},nil)
 end
+-- O7 has a fixed field count on 1.1.5. Its run token is opaque to older
+-- clients. Include exact rates there so buttons work before the full offer
+-- arrives, even when the drop queue is backed up.
+local function rateText(value)
+    local text=tostring(value)
+    if tonumber(text)==value then return text end
+    return string.format('%.17g',value)
+end
 local function fastOpenPacket(d,s)
     local k=raidScope(d,s.raid);if not k or k~=G.CurrentScope() then return end
     local price=A.Rules.PriceText(s.prices,s.osFactor);if not plain(price,180) then return end
-    return table.concat({'O7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),price,G.nonce,s.guid},'|')
+    local fields={'O7',k,whole(s.id),s.startedAt,s.endsAt,s.item:sub(6),price,G.nonce,s.guid}
+    if s.sitFactor and s.minorFactor and s.pvpFactor then
+        local token=G.nonce..'~'..table.concat({rateText(s.sitFactor),rateText(s.minorFactor),rateText(s.pvpFactor)},',')
+        if #token<=80 then
+            fields[8]=token
+            local message=table.concat(fields,'|')
+            if #message<=255 then return message end
+            fields[8]=G.nonce
+        end
+    end
+    return table.concat(fields,'|')
 end
 local function submitOpen(v)
     local s=v.session
@@ -610,13 +628,16 @@ local function fastAccept(p,sender)
         or old.s=='awarded' and (old.w~=p.w or old.gp~=p.gp or old.given or not p.given)) then return end
     local o=old or {id=id,scope=p.scope,sid=p.sid,i=p.i,e=p.e,duration=p.e-p.started,owner=sender,r={},waiting={}}
     o.at=p.at or p.started;o.v=p.v or 0;o.run=p.run
-    if start then o.guid=p.guid;o.s='bidding';o.price=p.price;o.w=''
+    if start then
+        o.guid=p.guid;o.s='bidding';o.price=p.price;o.w=''
+        o.sitFactor=p.sitFactor;o.minorFactor=p.minorFactor;o.pvpFactor=p.pvpFactor
     else o.s='awarded';o.dk=p.dk;o.du=p.du;o.w=p.w;o.gp=p.gp;o.main=p.main;o.given=p.given;o.guid=p.guid end
     G.offers[id]=o
     local m=G.RunMemory(p.scope);if m then m.offers=m.offers or {};m.offers[id]=o end
     if start then openVisible(o);A.Loot.BeginBids(o) end
     refresh()
 end
+local function validRate(v) return number(v) and v>=0 and v<=1 end
 local function fastMessage(msg,sender)
     local f=fields(msg)
     if f[1]=='W7' and #f==3 and f[2]==G.CurrentScope() then
@@ -641,7 +662,14 @@ local function fastMessage(msg,sender)
             if row.time and row.time>=r.start then A.DropDisplay.Accept(d,id,r.name,row,true,true) end
         end
     elseif f[1]=='O7' and (#f==8 or #f==9) then
-        fastAccept({t='O7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],price=f[7],run=f[8],guid=f[9]},sender)
+        local p={t='O7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],price=f[7],run=f[8],guid=f[9]}
+        if p.run:find('~',1,true) then
+            local run,sit,minor,pvp=p.run:match('^([^~]+)~([^,]+),([^,]+),([^,]+)$')
+            if not run or #p.run>80 then return end
+            p.run=run;p.sitFactor=tonumber(sit);p.minorFactor=tonumber(minor);p.pvpFactor=tonumber(pvp)
+            if not validRate(p.sitFactor) or not validRate(p.minorFactor) or not validRate(p.pvpFactor) then return end
+        end
+        fastAccept(p,sender)
     elseif f[1]=='F7' and #f==16 and (f[10]=='0' or f[10]=='1') then
         fastAccept({t='F7',scope=f[2],sid=tonumber(f[3]),started=tonumber(f[4]),e=tonumber(f[5]),i='item:'..f[6],w=f[7],main=f[8],
             gp=tonumber(f[9]),given=f[10]=='1',guid=f[11],dk=f[12]~='' and f[12] or nil,du=tonumber(f[13]),run=f[14],v=tonumber(f[15]),at=tonumber(f[16])},sender)
@@ -689,8 +717,8 @@ function G.Publish(s,replay)
     local rows=bidding and {} or s.finalBids or A.Loot.BidRows(s)
     local _,_,quality=C.ItemDetails(s.link or s.item)
     local state={t='L',scope=k,id=token,i=s.item,q=quality,e=s.endsAt,duration=s.endsAt-s.startedAt,s=s.status,w=s.eventID and s.winner or '',r=rows,waiting=bidding and {} or A.Loot.WaitingNames(s),sid=s.id,dk=s.dropKey,du=s.dropUnit,gp=s.eventID and s.gp or nil,run=G.nonce,price=A.Rules.PriceText(s.prices,s.osFactor),given=s.deliveredAt~=nil}
-    state.sitFactor=s.sitFactor;state.pvpFactor=s.pvpFactor
-    if not bidding then state.kinds=s.bidKinds end
+    state.sitFactor=s.sitFactor;state.minorFactor=s.minorFactor;state.pvpFactor=s.pvpFactor
+    if not bidding then state.kinds=s.bidKinds;state.minorBids=s.minorBids end
     state.guid=s.guid;displayFields(state,s)
     state.source=G.OfferSource(state,s)
     if not bidding then state.specs=specMask(s.osBids,rows,state.waiting) end
@@ -699,6 +727,7 @@ function G.Publish(s,replay)
         if not inGroup or not enqueue(state,token..':full') then return end
         G.published[s]={signature=sig,token=token,sent=G.clock,status=s.status,gp=s.gp,winner=s.winner,selected=state.selected}
         state.os=A.Model.Copy(s.osBids)
+        if not bidding then state.kinds=A.Loot.BidKinds(s);state.minorBids=nil end
         state.owner=C.Actor();state.id=key(state.owner)..':'..token;G.offers[state.id]=state
         if bidding then
             A.Loot.BeginBids(state,s)
@@ -715,11 +744,13 @@ local function sendBid(o,message)
     assert(o and active and o.id==active.id,'This loot competition has closed.')
     local channel=G.Channel();assert(channel,'Join the group first.')
     local send=(C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage;assert(send,'Group chat unavailable.')
+    assert(message=='ms' or message=='sit' or message=='minor' or message=='os' or message=='pvp' or message=='-','Invalid bid.')
     assert(message~='os' or G.SupportsOS(o),'Offspec bidding is unavailable for this session.')
+    assert(message~='minor' or o.minorFactor~=nil,'Minor Upgrade is unavailable for this session.')
     local ok,result=pcall(send,message,channel)
     assert(ok and not (issecretvalue and issecretvalue(result)) and (result==nil or result==true or result==0),'Unable to send bid to group chat.')
 end
-function G.SendBid(o,offspec) return sendBid(o,type(offspec)=='string' and offspec or offspec and 'os' or '+') end
+function G.SendBid(o,offspec) return sendBid(o,type(offspec)=='string' and offspec or offspec and 'os' or 'ms') end
 function G.WithdrawBid(o) return sendBid(o,'-') end
 local statuses={bidding=true,pending=true,review=true,cancelled=true,delivered=true,awarded=true,undone=true}
 -- Only one designated raid announcer forwards the owner's validated result.
@@ -736,12 +767,14 @@ end
 local phases={open=1,close=2,win=3}
 function G.RequestLootWarning(s,phase,text)
     local target=announcer()
-    if not target then A.Loot.Announce(text);return end
+    -- Older relays rebuild the warning locally and would advertise '+'.
+    -- When the relay cannot confirm support, send the ML's own raid message.
+    if not target or (phase=='open' and not A.Versions.MinorBids(target)) then A.Loot.Announce(text);return end
     local id='loot-'..string.format('%.0f',s.id)..'-'..s.startedAt
     local k=id..':'..phase
     G.alerts=G.alerts or {}
     G.alerts[k]={target=target,at=G.clock,session=s,phase=phase,text=text}
-    enqueue({t='W',id=id,phase=phase,target=target,w=phase=='win' and s.winner or nil})
+    enqueue({t='W',id=id,phase=phase,target=target,ms=phase=='open' or nil,w=phase=='win' and s.winner or nil})
 end
 local function warningPacket(p,sender)
     if G.Channel()~='RAID' or not plain(p.id,120) or not phases[p.phase] then return end
@@ -762,7 +795,7 @@ local function warningPacket(p,sender)
     G.relayed=G.relayed or {}
     if (G.relayed[o.id] or 0)<phases[p.phase] then
         local _,link=C.ItemDetails(o.i)
-        A.Loot.Announce(A.Loot.WarningText(p.phase,link,o.price,o.w,o.gp,o.duration));G.relayed[o.id]=phases[p.phase]
+        A.Loot.Announce(A.Loot.WarningText(p.phase,link,o.price,o.w,o.gp,o.duration,not p.ms and not o.minorFactor));G.relayed[o.id]=phases[p.phase]
     end
     enqueue({t='K',id=p.id,phase=p.phase})
 end
@@ -899,8 +932,8 @@ function G.Accept(p,sender)
         if type(p.kinds)~='table' then return end
         for n,v in pairs(p.kinds) do if not seen[n] or (v~=true and v~='sit' and v~='pvp') then return end end
     end
-    for _,field in ipairs({'sitFactor','pvpFactor'}) do
-        if p[field]~=nil and (not number(p[field]) or p[field]<0 or p[field]>1) then return end
+    for _,field in ipairs({'sitFactor','minorFactor','pvpFactor'}) do
+        if p[field]~=nil and not validRate(p[field]) then return end
     end
     local os
     if p.specs~=nil then
@@ -912,6 +945,14 @@ function G.Accept(p,sender)
                 os[n]=true
             end
         end
+    end
+    local kinds=p.kinds
+    if p.minorBids~=nil then
+        if type(p.minorBids)~='table' or p.minorFactor==nil or not kinds or not os then return end
+        for n,v in pairs(p.minorBids) do
+            if v~=true or kinds[n]~=true or not os[n] then return end
+        end
+        kinds=A.Loot.BidKinds({bidKinds=kinds,minorBids=p.minorBids})
     end
     if p.ref~=nil and (not plain(p.ref,512) or itemRef(p.ref,p.i)~=p.ref) then return end
     if p.origin~=nil and not plain(p.origin) or p.source~=nil and not plain(p.source) then return end
@@ -939,7 +980,8 @@ function G.Accept(p,sender)
         -- validated bidder list for this exact session without reopening bidding.
         if (p.s=='review' or p.s=='pending') and old.scope==p.scope and old.i==p.i and old.e==p.e and old.sid==p.sid and (not old.closeV or p.v>old.closeV) then
             old.closeV=p.v
-            old.r=rows;old.os=os;old.kinds=p.kinds;old.waiting=waiting
+            old.r=rows;old.os=os;old.kinds=kinds;old.waiting=waiting
+            old.sitFactor=p.sitFactor;old.minorFactor=p.minorFactor;old.pvpFactor=p.pvpFactor
             old.ref=p.ref or old.ref;old.source=p.source or old.source;old.origin=p.origin or old.origin
             old.price=p.price or old.price;refresh()
         end
@@ -958,7 +1000,7 @@ function G.Accept(p,sender)
     if p.selected~=nil and not plain(p.selected) then return end
     if p.guid and (not plain(p.guid) or not fastSender(sender) or not G.TrackCopy(current,p.guid,p.sid,sender)) then return end
     if G.remoteRaid and G.remoteRaid.scope==current then G.remoteRaid.seen=now() end
-    G.offers[id]={id=id,scope=p.scope,owner=sender,guid=p.guid,selected=p.selected,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,kinds=p.kinds,sitFactor=p.sitFactor,pvpFactor=p.pvpFactor,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
+    G.offers[id]={id=id,scope=p.scope,owner=sender,guid=p.guid,selected=p.selected,dk=p.dk,du=p.du,i=p.i,q=p.q,e=p.e,duration=p.duration,s=p.s,w=(p.s=='awarded' or p.s=='undone') and p.w or '',r=rows,waiting=waiting,os=os,kinds=kinds,sitFactor=p.sitFactor,minorFactor=p.minorFactor,pvpFactor=p.pvpFactor,v=p.v,received=G.clock,sid=p.sid,gp=(p.s=='awarded' or p.s=='undone') and p.gp or nil,at=p.at,run=p.run,price=p.price,given=p.given}
     local display=G.offers[id]
     display.ref,display.source,display.origin=p.ref,p.source,p.origin
     display.pickMain,display.pickGP=p.pickMain,p.pickGP
@@ -1256,7 +1298,7 @@ function G.Tick(dt)
         G.lastPublish=G.clock
         local best=G.ActiveOffer()
         for _,s in pairs(A.Loot.CurrentSessions(db))do
-            -- '+' is group-wide, so simultaneous announcements must settle on
+            -- Chat bids are group-wide, so simultaneous announcements must settle on
             -- one host (earliest deadline, then owner name), never two winners.
             if s.raid==A.Data().activeRaid and s.status=='bidding' and key(s.owner)==key(C.Actor()) and best and key(best.owner)~=key(s.owner) then pcall(A.Loot.Cancel,s) end
             local prev=G.published[s]
