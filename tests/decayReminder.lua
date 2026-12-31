@@ -132,21 +132,55 @@ return function(a,chars,names,main,ranks,clock,ticks,wait,all,make,setClock)
     setClock(reset+3*week)
     ticks(3)
     wait('late skip ignored',function()return sameJournal() and status(a)=='due' and status(b)=='due' end)
-    -- Exercise the real Guild footer, including a reset while it remains open.
+    -- Exercise the real shell while different officers have different tabs open.
     for _,c in ipairs({a,b,member}) do
         assert(loadfile('tests/ui96.lua'))()(c,rid,true)
-        c.UI.Show('Guild')
-        assert(c.UI.decayReminder:IsVisible()==(c~=member))
+        local ui=c.UI
+        local mark=ui.decayReminder
+        assert(mark:GetParent()==ui.frame and mark.mouse==false)
+        assert(mark.command:GetText()=='/rr decay skip' and mark.command.fontSize>=100)
+        assert(mark.command:GetStringWidth()<mark.command:GetWidth())
+        for _,item in ipairs(c.Skin.layout.navigation) do
+            ui.Show(item.id)
+            assert(mark:IsVisible()==(c~=member),item.id)
+            assert(ui.decayFooter:IsVisible()==(c~=member and item.id=='Guild'))
+        end
+        ui.frame:Hide()
+        assert(not mark:IsVisible())
+        ui.Show(c==a and 'Raid' or 'Guild')
+        if c~=member then assert(mark.caption:GetText()=='WEEKLY DECAY DUE') end
     end
+    local wanted=b.HistorySync.loginWanted
+    b.HistorySync.loginWanted=true
+    b.UI.RefreshDecayReminder()
+    assert(not b.UI.decayReminder:IsShown() and b.UI.decayFooter.state=='checking')
+    b.HistorySync.loginWanted=wanted
+    b.UI.RefreshDecayReminder()
+    assert(b.UI.decayReminder:IsVisible())
     command(b,'decay skip')
-    wait('visible Guild footers',function()
+    wait('dismiss across tabs',function()
         return sameJournal() and not a.UI.decayReminder:IsShown() and not b.UI.decayReminder:IsShown()
     end)
     setClock(reset+4*week)
     for _,c in ipairs({a,b,member}) do
-        local page=c.UI.pages.Guild
-        page.scripts.OnUpdate(page,1)
+        local parent=c.UI.frame
+        parent.scripts.OnUpdate(parent,1)
         assert(c.UI.decayReminder:IsVisible()==(c~=member))
     end
-    print('PASS: officer sync, login, reload, duplicate, concurrent skips, rank, malformed decision, raid, manual decay, weekly reset and late delivery')
+    a.Model.StartRaid(a.Data(),'Hyjal Summit',names[1],clock())
+    wait('in-raid wording',function()
+        return status(a)=='raid' and status(b)=='raid' and sameJournal()
+    end)
+    for _,c in ipairs({a,b}) do
+        c.UI.frame.scripts.OnUpdate(c.UI.frame,1)
+        assert(c.UI.decayReminder:IsVisible() and c.UI.decayReminder.caption:GetText()=='DECAY AFTER RAID')
+    end
+    a.Model.EndRaid(a.Data(),names[1],clock())
+    wait('after raid',function()return status(a)=='due' and status(b)=='due' and sameJournal() end)
+    command(a,'decay')
+    wait('decay clears both watermarks',function()
+        return sameJournal() and status(a)=='done' and status(b)=='done'
+            and not a.UI.decayReminder:IsShown() and not b.UI.decayReminder:IsShown()
+    end)
+    print('PASS: officer sync, login, reload, duplicate, concurrent skips, rank, malformed decision, raid, manual decay, weekly reset, late delivery and watermark across tabs')
 end

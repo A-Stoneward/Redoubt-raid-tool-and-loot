@@ -2265,17 +2265,49 @@ local function decayTooltip(self)
     end
     GameTooltip:Show()
 end
+local function buildDecayWatermark(parent)
+    -- Page backgrounds are opaque. Keep the lettering above their rows but
+    -- below detail panels and dialogs, with all input going to the page.
+    local mark=CreateFrame('Frame',nil,parent);U.decayReminder=mark
+    mark:SetFrameLevel(parent:GetFrameLevel()+7)
+    mark:SetSize(PAGE_WIDTH,L.contentHeight)
+    mark:SetPoint('TOPLEFT',L.contentX,-L.contentY)
+    mark:EnableMouse(false);mark:EnableMouseWheel(false)
+    local function line(size,y,alpha)
+        local text=mark:CreateFontString(nil,'BACKGROUND')
+        if not text:SetFont(FONT_TITLE,size,'') then text:SetFont(FONT,size,'') end
+        text:SetSize(PAGE_WIDTH-80,size*1.4);text:SetPoint('CENTER',0,y)
+        text:SetJustifyH('CENTER');text:SetJustifyV('MIDDLE');text:SetWordWrap(false)
+        text:SetTextColor(1,.9,.03,alpha)
+        return text
+    end
+    mark.caption=line(72,70,.25)
+    mark.command=line(120,-47,.30)
+    mark.command:SetText('/rr decay skip')
+    mark:Hide()
+    -- A reset or login sync can complete while any tab is open.
+    local elapsed=0
+    parent:HookScript('OnUpdate',function(_,dt)
+        elapsed=elapsed+dt
+        if elapsed>=1 then elapsed=0;U.RefreshDecayReminder() end
+    end)
+end
 function U.RefreshDecayReminder()
-    local f=U.decayReminder
-    if not f or U.view~='Guild' or not f:GetParent():IsVisible() then return end
+    local mark,footer=U.decayReminder,U.decayFooter
+    if not mark or not mark:GetParent():IsVisible() then return end
     local state=A.db and A.DecayReminder and A.DecayReminder.Status(A.Data())
-    if not decayLabels[state] then f.state=nil;f:Hide();return end
-    if f.state==state then return end
-    f.state=state
-    f.caption:SetText(decayLabels[state])
-    f.caption:SetTextColor(unpack(state=='checking' and C.muted or C.gold))
-    f:Show()
-    if GameTooltip:IsOwned(f) then decayTooltip(f) end
+    if mark.state==state then return end
+    mark.state=state
+    if state=='due' or state=='raid' then
+        mark.caption:SetText(state=='raid' and 'DECAY AFTER RAID' or 'WEEKLY DECAY DUE')
+        mark:Show()
+    else mark:Hide() end
+    footer.state=state
+    if not decayLabels[state] then footer:Hide();return end
+    footer.caption:SetText(decayLabels[state])
+    footer.caption:SetTextColor(unpack(state=='checking' and C.muted or C.gold))
+    footer:Show()
+    if GameTooltip:IsOwned(footer) then decayTooltip(footer) end
 end
 local function guildCharacterTooltip(self)
     local entry=self.character;if not entry then return end
@@ -2355,7 +2387,7 @@ function U.BuildGuild(parent)
     local y=L.contentHeight-38
     local reminderX=PAGE_WIDTH-990
     U.guildCount=label(p,'',20,L.contentHeight-30,reminderX-36,13,C.muted)
-    local reminder=box(p,reminderX,y,330,30,C.bg);U.decayReminder=reminder
+    local reminder=box(p,reminderX,y,330,30,C.bg);U.decayFooter=reminder
     reminder.caption=label(reminder,'',8,4,314,14,C.gold)
     reminder.caption:SetJustifyH('CENTER')
     reminder:EnableMouse(true)
@@ -2363,13 +2395,6 @@ function U.BuildGuild(parent)
     local function hideTip(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
     reminder:SetScript('OnLeave',hideTip);reminder:SetScript('OnHide',hideTip)
     reminder:Hide()
-    -- The page remains visible across reset and login sync completion, even
-    -- while the reminder itself is hidden. No timer runs on other tabs.
-    local elapsed=0
-    p:HookScript('OnUpdate',function(_,dt)
-        elapsed=elapsed+dt
-        if elapsed>=1 then elapsed=0;U.RefreshDecayReminder() end
-    end)
     label(p,'Search',PAGE_WIDTH-640,y+7,68,13,C.muted)
     U.guildSearch=input(p,PAGE_WIDTH-574,y,220,30,'')
     U.guildSearch:SetScript('OnTextChanged',function() U.guildOffset=0;U.RefreshGuild() end)
@@ -2395,7 +2420,6 @@ function U.BuildGuild(parent)
 end
 function U.RefreshGuild()
     if not U.guildRows or not A.db then return end
-    U.RefreshDecayReminder()
     local directory=A.MainDirectory
     local ready=A.guildComplete and A.Sync.bound and not directory.rx and
         (A.Sync.notesScanned or directory.observed or (directory.metrics and (directory.metrics.wait=='complete' or directory.metrics.wait=='same directory')))
@@ -2730,6 +2754,7 @@ function U.Create()
     U.BuildPointSettings(page,debugWidth+12,36,PAGE_WIDTH-debugWidth-22,L.contentHeight-44)
     -- Additional pages can be supplied by navigation entries without editing the shell.
     for _,item in ipairs(L.navigation) do if item.build and not U.pages[item.id] then U.pages[item.id]=item.build(f,L,U) end end
+    buildDecayWatermark(f)
     U.CreateResizeGrip()
     f:SetScript('OnHide',function() U.StopResize(); if U.instancePicker then U.instancePicker:Hide() end; if U.dialog then U.dialog:Hide() end; if U.breakPicker then U.breakPicker:Hide() end; if U.bossPicker then U.bossPicker:Hide() end; if U.attendancePicker then U.attendancePicker:Hide() end; GameTooltip:Hide() end)
     tinsert(UISpecialFrames,'RedoubtRaidToolFrame'); U.ApplyPosition(); f:Hide()
@@ -3047,10 +3072,10 @@ end
 
 function U.JournalChanged(op)
     if not U.frame or not U.frame:IsVisible() then return end
+    if op.decaySkip or op.events or op.profile then U.RefreshDecayReminder() end
     if U.view=='History' then U.RefreshHistory()
     elseif U.view=='Loot' and (op.loot or op.drops) then U.RefreshLoot()
     elseif U.view=='Guild' and (op.events or op.profile) then U.RefreshGuild()
-    elseif U.view=='Guild' and op.decaySkip then U.RefreshDecayReminder()
     elseif U.view=='Raid' then
         if U.lootTabShown then U.RefreshLootTab()
         elseif U.dropShown then U.RefreshDrop()
@@ -3061,6 +3086,7 @@ end
 function U.Refresh()
     if not U.frame or not U.frame:IsVisible() or not A.db then return end
     local d=A.Data(); local raid=currentRaid()
+    U.RefreshDecayReminder()
     U.RefreshBossPicker()
     U.RefreshAttendance()
     if U.instancePicker and (U.view~='Raid' or d.activeRaid or U.instancePicker.database~=d or U.buffShown or U.dropShown or U.lootTabShown) then U.instancePicker:Hide() end
