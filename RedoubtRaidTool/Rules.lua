@@ -4,6 +4,19 @@ R.BossFlags={'bossKill','topDamage','death','majorFuckup','specialAssignment1','
 R.DefaultBossEP={bossKill=5,topDamage=1,death=-1,majorFuckup=-5,specialAssignment1=1,specialAssignment2=2,specialAssignment3=3}
 R.DefaultWipeEP=-10
 R.DefaultAttendanceEP=10
+R.RaidAwards={
+    {command='speed',label='Speed',key='speedEP',default=20},
+    {command='oneshot',label='One Shot',key='oneshotEP',default=20},
+    {command='immortal',label='Immortal',key='immortalEP',default=100},
+}
+R.RaidAwardByCommand={}
+for _,award in ipairs(R.RaidAwards) do R.RaidAwardByCommand[award.command]=award end
+-- Keep the Progress reason required by older journal readers. The optional
+-- command identifies the actual award even when two bonuses grant the same EP.
+function R.EventReason(e)
+    local award=e.raidAward and R.RaidAwardByCommand[e.raidAward]
+    return award and award.label or e.reason
+end
 R.DefaultReferenceGP=100
 R.DefaultOnyxiaGP=30
 R.DefaultOSFactor=.1
@@ -37,6 +50,7 @@ local function finite(value,min,max)
 end
 function R.Defaults()
     local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=100,referenceGP=R.DefaultReferenceGP,onyxiaGP=R.DefaultOnyxiaGP,osFactor=R.DefaultOSFactor,minorFactor=R.DefaultMinorFactor,attendanceEP=R.DefaultAttendanceEP,bidSeconds=R.DefaultBidSeconds,wipeEP=R.DefaultWipeEP}
+    for _,award in ipairs(R.RaidAwards) do rules[award.key]=award.default end
     for key,value in pairs(R.DefaultBossEP) do rules.bossEP[key]=value end
     for _,slot in ipairs(R.Slots) do rules.gpFactors[slot[1]]=slot[3] end
     for k,v in pairs(defaultQuality) do rules.qualityFactors[k]=v end
@@ -50,6 +64,15 @@ function R.SlotFactor(rules,key)
 end
 function R.ValidAttendanceEP(v)
     return finite(v,0,10000) and v%1==0
+end
+function R.ValidRaidAwardEP(value)
+    return finite(value,1,10000) and value%1==0
+end
+function R.RaidAwardEP(rules,award)
+    local value=rules[award.key]
+    if value==nil then return award.default end
+    assert(R.ValidRaidAwardEP(value),'Enter a whole number from 1 to 10000 for '..award.label..' EP.')
+    return value
 end
 local function referenceGP(value)
     if value==nil then return R.DefaultReferenceGP end -- legacy rules and frozen prices
@@ -76,6 +99,7 @@ function R.Validate(rules)
     assert(type(rules)=='table' and type(rules.bossEP)=='table' and type(rules.gpFactors)=='table','Neplatne nastaveni EP / GP.')
     assert(finite(rules.referenceIlvl,1,1000) and rules.referenceIlvl%1==0,'Reference item level: cele cislo 1-1000.')
     assert(rules.attendanceEP==nil or R.ValidAttendanceEP(rules.attendanceEP),'Attendance EP: enter a whole number from 0 to 10000.')
+    for _,award in ipairs(R.RaidAwards) do R.RaidAwardEP(rules,award) end
     referenceGP(rules.referenceGP)
     onyxiaGP(rules.onyxiaGP)
     R.OSFactor(rules)
@@ -111,6 +135,7 @@ function R.Save(database,rules)
     -- Copy only supported settings; validation precedes the single write.
     local result=R.Defaults();result.bidSeconds=rules.bidSeconds or R.DefaultBidSeconds;result.referenceIlvl=rules.referenceIlvl;result.wipeEP=rules.wipeEP or R.DefaultWipeEP
     result.attendanceEP=rules.attendanceEP or R.DefaultAttendanceEP
+    for _,award in ipairs(R.RaidAwards) do result[award.key]=R.RaidAwardEP(rules,award) end
     result.referenceGP=referenceGP(rules.referenceGP)
     result.onyxiaGP=onyxiaGP(rules.onyxiaGP)
     result.osFactor=R.OSFactor(rules)

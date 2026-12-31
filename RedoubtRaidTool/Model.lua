@@ -366,10 +366,14 @@ function M.Checkpoint(d,label,names,actor,stamp)
 end
 -- Freeze the participants at command time. Refresh the actual raid, not the
 -- initial attendance, an instance census, or another group's shared history.
-function M.Progress(d,amount,actor,stamp)
+function M.Progress(d,amount,actor,stamp,command)
     A.Access.RequireRaidControl(d)
     local rid=d.activeRaid
-    assert(rid and d.raids[rid] and not d.raids[rid].finish,'Start a raid before awarding progress EP.')
+    assert(rid and d.raids[rid] and not d.raids[rid].finish,'Start a raid before awarding raid EP.')
+    if command~=nil then
+        local award=assert(A.Rules.RaidAwardByCommand[command],'Unknown raid award.')
+        amount=A.Rules.RaidAwardEP(A.Rules.Get(d),award)
+    end
     amount=number(amount);assert(amount>0,'Progress EP must be positive.')
     local members=A.SyncRaid(false,false,true)
     assert(rid==d.activeRaid and #members>0 and #members<=40 and #members==GetNumGroupMembers(),
@@ -380,7 +384,7 @@ function M.Progress(d,amount,actor,stamp)
         if main and not member.pug and not seen[main] then
             local player=assert(d.players[main],'Missing raid account.')
             local total=number(player.ep)+amount
-            assert(total>player.ep and total<=100000000,'Progress EP out of range for '..main..'.')
+            assert(total>player.ep and total<=100000000,'Raid EP out of range for '..main..'.')
             awards[#awards+1]={main=main,character=member.character,total=total}
             seen[main]=true
         end
@@ -391,7 +395,7 @@ function M.Progress(d,amount,actor,stamp)
     assert(not A.Sync.dirty and d.activeRaid==rid,'Previous guild update pending. Try again.')
     for _,v in ipairs(awards) do
         d.players[v.main].ep=v.total
-        record(d,'points',{raid=rid,character=v.character,main=v.main,progress=true,
+        record(d,'points',{raid=rid,character=v.character,main=v.main,progress=true,raidAward=command,
             currency='ep',delta=amount,reason='Progress'},actor,stamp)
     end
 end

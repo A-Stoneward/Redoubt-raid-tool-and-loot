@@ -1042,7 +1042,11 @@ function U.BuildPointSettings(parent,x,y,w,h)
     for i,key in ipairs(A.Model.BossFlags) do p.ep[key]=field(A.Model.BossLabels[key],i) end
     local epCount=#A.Model.BossFlags
     p.wipe=field('Wipe penalty',epCount+1)
-    p.attendanceEP=field('On-time attendance',epCount+2);afterFields(epCount+2,8)
+    p.attendanceEP=field('On-time attendance',epCount+2)
+    for i,award in ipairs(A.Rules.RaidAwards) do
+        p[award.key]=field(award.label..' (/rr '..award.command..')',epCount+2+i)
+    end
+    afterFields(epCount+2+#A.Rules.RaidAwards,8)
     heading('GP / item factors')
     p.reference=field('Reference item level',1)
     p.referenceGP=field('GP at reference item level',2);afterFields(2,0)
@@ -1066,6 +1070,9 @@ function U.BuildPointSettings(parent,x,y,w,h)
             local function value(edit) return tonumber((edit:GetText():gsub(',','.'))) end
             local rules={bossEP={},gpFactors={},qualityFactors={},referenceIlvl=value(p.reference),wipeEP=value(p.wipe),bidSeconds=assert(value(p.bidSeconds),'Enter a bidding duration in seconds.')}
             rules.attendanceEP=assert(value(p.attendanceEP),'Enter attendance EP.')
+            for _,award in ipairs(A.Rules.RaidAwards) do
+                rules[award.key]=assert(value(p[award.key]),'Enter EP for '..award.label..'.')
+            end
             rules.referenceGP=assert(value(p.referenceGP),'Enter GP at reference item level.')
             rules.sitFactor=assert(value(p.sitFactor),'Enter a Sit factor.')
             rules.minorFactor=assert(value(p.minorFactor),'Enter a Minor Upgrade factor from 0 to 1.')
@@ -1110,6 +1117,9 @@ function U.RefreshPointSettings(force,defaults)
     p.bidSeconds:SetText(tostring(rules.bidSeconds or A.Rules.DefaultBidSeconds))
     p.wipe:SetText(tostring(rules.wipeEP or A.Rules.DefaultWipeEP))
     p.attendanceEP:SetText(tostring(rules.attendanceEP or A.Rules.DefaultAttendanceEP))
+    for _,award in ipairs(A.Rules.RaidAwards) do
+        p[award.key]:SetText(tostring(rules[award.key] or award.default))
+    end
     p.referenceGP:SetText(tostring(rules.referenceGP or A.Rules.DefaultReferenceGP))
     p.osFactor:SetText(tostring(A.Rules.OSFactor(rules)))
     p.sitFactor:SetText(tostring(A.Rules.BidFactor(rules,'sit')))
@@ -2855,7 +2865,7 @@ local function historyEventText(row,authors,db,items)
     local e=row.event;local detail
     if row.kind=='decay' then detail='Decay - all EP and GP lowered by 20%'
     else
-        local reason=e.reason
+        local reason=A.Rules.EventReason(e)
         if e.kind=='loot' and e.item and (e.lootSession or reason:match('^Loot award #%d+$')) then
             local session=e.lootSession and A.Loot.Sessions(db)[e.lootSession]
             local ref=session and session.link or e.item

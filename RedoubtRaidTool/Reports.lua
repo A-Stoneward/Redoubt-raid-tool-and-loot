@@ -104,7 +104,7 @@ function R.Audit(d,days)
         local kind
         if (e.time or 0)<from then kind=nil
         elseif e.kind=='points' and e.manual==1 then kind=type(e.reason)=='string' and e.reason:find('^Standby') and 'standby' or 'manual'
-        elseif e.kind=='points' and e.progress then kind='progress'
+        elseif e.kind=='points' and e.progress then kind=e.raidAward or 'progress'
         elseif e.kind=='points' and e.undoLoot then kind='undo'
         elseif e.kind=='decay' then kind='decay'
         elseif e.kind=='points' and e.reason=='Minimum GP 50' then kind='minimum' end
@@ -147,7 +147,7 @@ function R.AuditText(d,days)
         local e=r.e
         local change=e.kind=='decay' and ('-'..math.floor((e.rate or .2)*100)..'%') or (O.Signed(e.delta or 0)..' '..(e.currency or ''):upper())
         local main=e.kind=='decay' and ((e.playerCount or '?')..' players') or O.MainName(d,e.main)
-        out[#out+1]=O.Pad(O.Clock(e.time),13)..O.Pad(r.kind,9)..O.Pad(r.author,18)..O.Pad(main,18)..O.LPad(change,9)..'  '..tostring(e.reason or '')
+        out[#out+1]=O.Pad(O.Clock(e.time),13)..O.Pad(r.kind,9)..O.Pad(r.author,18)..O.Pad(main,18)..O.LPad(change,9)..'  '..tostring(A.Rules.EventReason(e) or '')
             ..(#r.flags>0 and ('   ['..table.concat(r.flags,', ')..']') or '')
     end
     if #rows==0 then out[#out+1]='  No manual changes in this period.' end

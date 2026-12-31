@@ -60,7 +60,7 @@ local function describe(d,events)
         elseif k=='points' and not e.boss and not e.attendance and not e.decay then
             line=plain(who(d,e))..': **'..plain(e.main)..'** '..amount(e.delta)..' '..e.currency:upper()
                 ..(e.requestedDelta and e.requestedDelta~=e.delta and (' (requested '..amount(e.requestedDelta)..')') or '')
-                ..(e.reason and e.reason~='' and (' - '..plain(e.reason)) or '')
+                ..(e.reason and e.reason~='' and (' - '..plain(A.Rules.EventReason(e))) or '')
         end
         if line then lines[#lines+1]=line end
         ids[#ids+1]=e.id

@@ -119,24 +119,34 @@ local function encodeLive(env,trace,inline)
     local mode=k.progress and b.proto==9 and J.ProgressBatch(es) and 3
         or k.kind=='boss' and 2 or #es==1 and A.Journal.ManualEvent(k) and 1
     if not mode then return end
+    if mode==3 and k.raidAward then
+        -- Legacy readers accept the full tagged Progress events via Wire.
+        if not A.Versions.CompactRaidAwards() then return end
+        mode=4
+    end
     local n,s,h,result=writer();n(mode+(b.proto==9 and 2 or 0));n(b.season);h(env.id);h(b.pk);n(b.seq);n(b.clock);s(trace)
     local ds={};for pk in pairs(b.deps)do ds[#ds+1]=pk end;table.sort(ds);n(#ds)
     for _,pk in ipairs(ds)do n(pk==b.pk and 0 or 1);if pk~=b.pk then h(pk)end;h(b.deps[pk])end
     common(k,n,s)
-    if mode==3 then
+    if mode==3 or mode==4 then
         -- Actor, raid, timestamp, amount and reason are common to the entire award.
+        if mode==4 then s(k.raidAward) end
         s(('%.17g'):format(k.delta));n(#es)
         for _,e in ipairs(es) do s(e.character);s(e.main) end
     elseif mode==1 then manual(k,n,s) else compactBoss(es,n,s,h,inline) end
     return result()
 end
 function Q.Read(raw,scope)
-    local n,s,h,done=reader(raw);local mode=n(5);assert(mode>0);local proto=mode>2 and 9 or nil;if proto then mode=mode-2 end;local season=n();assert(season==A.season)
+    local n,s,h,done=reader(raw);local mode=n(6);assert(mode>0);local proto=mode>2 and 9 or nil;if proto then mode=mode-2 end;local season=n();assert(season==A.season)
     local id=h();local pk=h();local body={proto=proto,v=3,g=scope,season=season,pk=pk,seq=n(),clock=n(),deps={}};local trace=s()
     for i=1,n(500)do local key=n(1)==0 and pk or h();assert(not body.deps[key]);body.deps[key]=h()end
     local k=readCommon(season,n,s);body.by=A.Compat.FullNameKey(k.actor)
     local es
-    if mode==3 then
+    if mode==3 or mode==4 then
+        if mode==4 then
+            k.raidAward=s()
+            assert(A.Rules.RaidAwardByCommand[k.raidAward],'Unknown raid award.')
+        end
         local delta=assert(tonumber(s()));es={}
         for i=1,n(40) do
             local e=M.Copy(k);e.kind='points';e.progress=true;e.reason='Progress';e.currency='ep';e.delta=delta

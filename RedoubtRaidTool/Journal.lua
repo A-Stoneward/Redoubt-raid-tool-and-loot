@@ -363,9 +363,10 @@ function J.ProgressBatch(rows)
     local n=arraySize(rows,40);local first=n and rows[1]
     if type(first)~='table' or type(first.raid)~='number' or type(first.delta)~='number'
         or not (first.delta>0 and first.delta<=100000000) then return end
+    if first.raidAward~=nil and (not A.Rules.RaidAwardByCommand[first.raidAward] or not A.Rules.ValidRaidAwardEP(first.delta)) then return end
     local mains,characters={},{}
     for _,e in ipairs(rows) do
-        if type(e)~='table' or e.progress~=true or e.kind~='points' or e.reason~='Progress'
+        if type(e)~='table' or e.raidAward~=first.raidAward or e.progress~=true or e.kind~='points' or e.reason~='Progress'
             or e.currency~='ep' or e.delta~=first.delta or e.raid~=first.raid or e.actor~=first.actor
             or e.time~=first.time or not name(e.main) or not name(e.character) or mains[e.main] or characters[e.character]
             or e.manual or e.attendance or e.boss or e.decay or e.undoLoot or e.lootSession then return end
@@ -509,7 +510,7 @@ function J.Project(entries,start,step)
         local progress=o.events and o.events[1] and o.events[1].progress
         if progress then assert(J.ProgressBatch(o.events),'Invalid progress awards.') end
         for _,src in ipairs(o.events or {})do if step then step() end;
-            assert(not src.progress or progress,'Unexpected progress award.')
+            assert((not src.progress and src.raidAward==nil) or progress,'Unexpected progress award.')
             local e=M.Copy(src,step);local k=e.kind
             assert(not ids[e.id],'Duplicate event ID from distinct transactions.');ids[e.id]=true
             local r=e.raid and d.raids[e.raid]

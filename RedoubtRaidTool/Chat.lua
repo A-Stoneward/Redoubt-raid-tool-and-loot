@@ -28,7 +28,7 @@ end
 -- One announcement for the whole transaction, after applying the points.
 function H.Progress(d,rows)
     local first=rows[1]
-    once(d,first.id,('Progress: +%s EP for %d %s.'):format(first.delta,#rows,#rows==1 and 'player' or 'players'))
+    once(d,first.id,('%s: +%s EP for %d %s.'):format(A.Rules.EventReason(first),first.delta,#rows,#rows==1 and 'player' or 'players'))
 end
 function H.Applied(d,transactions,first)
     local wanted,dropRaids={},{}
@@ -93,7 +93,7 @@ function H.Applied(d,transactions,first)
 end
 function H.PointLine(d,e)
     return ('%s / %s / %s %s%.2f / %s'):format(author(d,e),A.Model.DisplayMain(d,e.main),e.currency:upper(),
-        (e.undoLoot or e.delta<0) and '-' or '+',math.abs(e.delta),e.reason)
+        (e.undoLoot or e.delta<0) and '-' or '+',math.abs(e.delta),A.Rules.EventReason(e))
 end
 function H.Manual(d,e)
     local line=H.PointLine(d,e)

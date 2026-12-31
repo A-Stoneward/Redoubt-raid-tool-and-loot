@@ -25,6 +25,20 @@ end
 function V.MinorBids(name)
     local p=V.Peer(name);return p and newer(p.version,'1.1.5')
 end
+-- A named raid award is broadcast to the guild. Use the compact form only
+-- with a complete roster and confirmed support from every online receiver.
+function V.CompactRaidAwards()
+    local rows=A.Sync.members
+    if not A.guildComplete or not rows or #rows==0 then return false end
+    local me=C.RosterNameKey(C.Actor())
+    for _,row in ipairs(rows) do
+        if row.online~=false and C.RosterNameKey(row.name)~=me then
+            local peer=V.Peer(row.name)
+            if not peer or not newer(peer.version,'1.1.5') then return false end
+        end
+    end
+    return true
+end
 function V.CompactClose(name)
     local p=V.Peer(name);return p and not newer('1.0.7',p.version)
 end

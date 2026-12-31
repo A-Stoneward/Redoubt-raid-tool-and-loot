@@ -40,6 +40,10 @@ OFFICER TOOLS (Tools page, /rr tools)
 /rr decay           between raids: reduce every Main's EP and GP by 20%; GP minimum 50
 /rr boss Bandalar
 /rr progress 50     award 50 EP per participating player in your current raid (raid leader only)
+/rr speed           Speed bonus (default 20 EP)
+/rr oneshot         One Shot bonus (default 20 EP)
+/rr immortal        Immortal bonus (default 100 EP)
+These bonuses use the same roster and permissions as /rr progress. Set each amount under Settings > EP values.
 
 Use the mouse wheel to scroll lists.
 History groups expand in place; multiple raids can stay open. Search finds matching groups and events.
@@ -237,6 +241,10 @@ function A.Command(raw)
             local amount=rest:match('^%+?(%d+%.?%d*)$')
             assert(amount and tonumber(amount)>0,'Use /rr progress <positive EP>, e.g. /rr progress 50.')
             M.Progress(d,tonumber(amount),actor,stamp)
+            handlesOwnConfirmation=true
+        elseif A.Rules.RaidAwardByCommand[cmd] then
+            assert(rest=='','Use /rr '..cmd..' without an amount. Change the reward in Settings.')
+            M.Progress(d,nil,actor,stamp,cmd)
             handlesOwnConfirmation=true
         elseif cmd=='decay' then
             assert(rest=='','Pouzij /rr decay bez dalsich parametru.')
