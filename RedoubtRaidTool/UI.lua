@@ -13,7 +13,7 @@ local BOSS_MATRIX_ROW_HEIGHT=28
 local BOSS_MATRIX_VISIBLE_ROWS=20
 local BOSS_MATRIX_VIEW_HEIGHT=BOSS_MATRIX_ROW_HEIGHT*BOSS_MATRIX_VISIBLE_ROWS
 local PAGE_WIDTH=WINDOW_WIDTH-L.contentX-22
-local C={bg={.035,.039,.049,1},panel={.065,.071,.086,1},row={.08,.087,.102,1},line={.16,.17,.19,1},red={.60,.15,.17,1},gold={216/255,189/255,131/255,1},text={231/255,225/255,215/255,1},muted={206/255,198/255,186/255,1}}
+local C={bg={.045,.027,.018,1},panel={.095,.055,.033,1},row={.135,.078,.046,1},line={.29,.18,.105,1},red={.53,.16,.105,1},gold={.86,.66,.34,1},text={.94,.875,.75,1},muted={.72,.62,.49,1}}
 local FONT='Fonts\\FRIZQT__.TTF'
 local FONT_TITLE='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-SemiBold.ttf'
 local FONT_SECTION='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-Medium.ttf'
@@ -76,7 +76,7 @@ local function button(parent,text,x,y,w,h,fn,accent,size,stripTab)
     size=size or 16
     b.caption=label(b,text,inset,((h or 30)-size-8)/2,w-inset*2,size,{240/255,233/255,223/255,1})
     b.caption:SetJustifyH('CENTER'); b:SetScript('OnClick',fn)
-    b:SetScript('OnEnter',function(self) self.bg:SetVertexColor(.26,.18,.19,1) end)
+    b:SetScript('OnEnter',function(self) self.bg:SetVertexColor(.31,.19,.115,1) end)
     b:SetScript('OnLeave',function(self) self.bg:SetVertexColor(unpack(self.active and C.red or self.base)) end)
     if stripTab then
         b.bg:SetAlpha(0)
@@ -110,7 +110,7 @@ local function imageButton(parent,asset,title,y,fn)
         local t=b:CreateTexture(nil,layer or 'BORDER');t:SetTexture(path)
         t:SetTexCoord(r[1]/2048,r[3]/2048,r[2]/1024,r[4]/1024);t:SetVertexColor(1,1,1,1);return t
     end
-    local borderTint=({StartRaid={.32,.85,.30,1},BreakTime={1,.68,.20,1},RaidMonitor={.22,.60,1,1},EndRaid={.82,.87,.94,1}})[asset]
+    local borderTint=({StartRaid={.62,.72,.34,1},BreakTime={.86,.62,.28,1},RaidMonitor={.62,.68,.58,1},EndRaid={.78,.69,.52,1}})[asset]
     local edge=8;local w,h=b:GetWidth(),b:GetHeight()
     b.art=piece(source.blank,'BACKGROUND');b.art:SetAllPoints()
     b.border={}
@@ -1450,7 +1450,7 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         row.cells[#row.cells]:SetWidth(row.lastWidth-(won and row.winnerBadge:GetWidth()+6 or 0))
         row.pick:SetShown(not not (r and picking and r[4]~='waiting' and r[4]~='manual'))
         row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
-        row.bg:SetVertexColor(unpack(won and {.08,.20,.13,1} or selected and {.24,.19,.09,1} or i%2==0 and C.bg or C.row))
+        row.bg:SetVertexColor(unpack(won and {.12,.20,.105,1} or selected and {.27,.17,.065,1} or i%2==0 and C.bg or C.row))
         if r then
             local kind=bidKind(o,r[1])
             local spec=bidNames[kind]
@@ -2084,7 +2084,7 @@ function U.BuildConsumables(parent)
                 b.note:SetText(note)
                 b.count:SetText(o.item.itemID and (o.count or '?') or '-')
                 b.line:SetShown(fav)
-                b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.13,.115,.085,1} or i%2==0 and C.panel or C.row))
+                b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.19,.12,.055,1} or i%2==0 and C.panel or C.row))
             end
         end
     end
@@ -2266,7 +2266,7 @@ local GUILD_PAGE_SIZE=17
 local guildWidth=PAGE_WIDTH-64
 local guildColumns={{'Class',0,64},{'Player',64,280},{'Rank',344,200},{'Alts',544,guildWidth-874},{'EP',guildWidth-330,80},{'GP',guildWidth-250,80},{'Prio',guildWidth-170,84},{'Addon',guildWidth-86,86}}
 local guildSortKeys={'class','main','rank','alts','ep','gp','pr','addon'}
-local rosterRowColors={{.065,.067,.072,1},{.043,.044,.048,1}}
+local rosterRowColors={{.12,.071,.042,1},{.085,.048,.029,1}}
 local function guildSortValue(row,key)
     if key=='class' then return row.mainCharacter and row.mainCharacter.class or 'ZZZZ'
     elseif key=='rank' then return row.rankIndex or 999
@@ -2919,7 +2919,7 @@ function U.RefreshTable()
     for i,b in ipairs(U.rows) do
         local r=i<=U.pageSize and rows[U.offset+i] or nil; b.row=r
         if r then
-            b:Show(); b.bg:SetVertexColor(unpack(r.character==U.selected and {.025,.13,.21,1} or rosterRowColors[(i-1)%2+1]))
+            b:Show(); b.bg:SetVertexColor(unpack(r.character==U.selected and {.22,.125,.055,1} or rosterRowColors[(i-1)%2+1]))
             local class=classes[A.Compat.NameKey(r.character)] or r.class; r.class=class
             b.iconSource=A.Compat.ApplyClassIcon(b.icon,class)
             local vals={charLabel(r.character),r.player,r.pug and '—' or fmt(r.ep),r.pug and '—' or fmt(r.gp),r.pug and '—' or fmt(r.pr)}
@@ -3175,7 +3175,7 @@ function U.PaintHistory()
         typography(row,12,'helper')
         if band.decay then row:SetFont(FONT_TITLE,12,'OUTLINE') end
         row:SetTextColor(unpack(band.decay and {1,.22,.22,1} or (band.folderID and C.gold or C.text)))
-        band.bg:SetVertexColor(unpack(band.folderID and {.10,.125,.16,1} or (index%2==0 and {.13,.17,.22,1} or {.04,.05,.065,1})))
+        band.bg:SetVertexColor(unpack(band.folderID and {.19,.115,.065,1} or (index%2==0 and {.14,.085,.05,1} or {.075,.045,.028,1})))
     end
     U.updatingHistorySlider=true
     U.historySlider:SetMinMaxValues(0,math.max(0,#list-HISTORY_ROWS));U.historySlider:SetValue(U.historyOffset)
