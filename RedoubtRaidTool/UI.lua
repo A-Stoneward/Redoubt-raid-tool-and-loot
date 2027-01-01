@@ -13,7 +13,7 @@ local BOSS_MATRIX_ROW_HEIGHT=28
 local BOSS_MATRIX_VISIBLE_ROWS=20
 local BOSS_MATRIX_VIEW_HEIGHT=BOSS_MATRIX_ROW_HEIGHT*BOSS_MATRIX_VISIBLE_ROWS
 local PAGE_WIDTH=WINDOW_WIDTH-L.contentX-22
-local C={bg={.045,.027,.018,1},panel={.095,.055,.033,1},row={.135,.078,.046,1},line={.29,.18,.105,1},red={.53,.16,.105,1},gold={.86,.66,.34,1},text={.94,.875,.75,1},muted={.72,.62,.49,1}}
+local C={bg={.092,.056,.034,1},panel={.135,.083,.051,1},row={.175,.108,.066,1},line={.34,.225,.135,1},red={.58,.19,.12,1},gold={.89,.70,.39,1},text={.96,.91,.81,1},muted={.77,.68,.55,1}}
 local FONT='Fonts\\FRIZQT__.TTF'
 local FONT_TITLE='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-SemiBold.ttf'
 local FONT_SECTION='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-Medium.ttf'
@@ -150,7 +150,7 @@ local function enabled(b,on)
     if on then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(.35) end
 end
 local function input(parent,x,y,w,h,value,multi)
-    local p=box(parent,x,y,w,h or 30,{.075,.045,.028,1})
+    local p=box(parent,x,y,w,h or 30,{.115,.07,.042,1})
     S.CreateInset(p)
     local e=CreateFrame('EditBox',nil,p); e:SetPoint('TOPLEFT',8,-5); e:SetPoint('BOTTOMRIGHT',-8,5)
     typography(e,14,'body'); e:SetAutoFocus(false); e:SetMaxLetters(200); e:SetMultiLine(multi or false)
@@ -1023,7 +1023,7 @@ function U.BuildTable(parent)
         b.cells[5]:SetWidth(48)
         b.prioTrack=b:CreateTexture(nil,'ARTWORK')
         b.prioTrack:SetSize(prioBarWidth,6);b.prioTrack:SetPoint('RIGHT',-8,0)
-        b.prioTrack:SetColorTexture(.22,.135,.075,1)
+        b.prioTrack:SetColorTexture(.27,.17,.10,1)
         b.prioFill=b:CreateTexture(nil,'OVERLAY')
         b.prioFill:SetPoint('LEFT',b.prioTrack,'LEFT');b.prioFill:SetHeight(6)
         b.prioFill:SetColorTexture(unpack(C.gold))
@@ -1450,7 +1450,7 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         row.cells[#row.cells]:SetWidth(row.lastWidth-(won and row.winnerBadge:GetWidth()+6 or 0))
         row.pick:SetShown(not not (r and picking and r[4]~='waiting' and r[4]~='manual'))
         row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
-        row.bg:SetVertexColor(unpack(won and {.12,.20,.105,1} or selected and {.27,.17,.065,1} or i%2==0 and C.bg or C.row))
+        row.bg:SetVertexColor(unpack(won and {.16,.24,.12,1} or selected and {.27,.17,.065,1} or i%2==0 and C.bg or C.row))
         if r then
             local kind=bidKind(o,r[1])
             local spec=bidNames[kind]
@@ -1694,7 +1694,7 @@ function U.BuildLoot(parent)
     p:SetScript('OnHide',function() if p.detail then p.detail:Hide() end end)
     local slider=CreateFrame('Slider',nil,p);U.lootSlider=slider
     slider:SetSize(18,15*40);slider:SetPoint('TOPRIGHT',-19,-126);slider:SetOrientation('VERTICAL')
-    fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
+    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
     local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
     thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
@@ -1789,7 +1789,7 @@ function U.BuildDrop(parent)
     U.dropEmpty=label(p,'',30,140,L.contentWidth-60,14,C.muted);U.dropEmpty:SetJustifyH('CENTER')
     U.dropCount=label(p,'',20,662,L.contentWidth-40,12,C.muted)
     local slider=CreateFrame('Slider',nil,p);U.dropSlider=slider;slider:SetSize(16,DROP_ROWS*28);slider:SetPoint('TOPRIGHT',-14,-82);slider:SetOrientation('VERTICAL')
-    fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
+    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
     local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(14,36);thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)if not U.updatingDropSlider then U.dropOffset=math.floor(value+.5);U.RefreshDrop()end end)
@@ -1857,7 +1857,7 @@ end
 function U.BuildConsumables(parent)
     local p=CreateFrame('Frame',nil,parent);p:SetPoint('TOPLEFT',L.contentX,-L.contentY);p:SetSize(PAGE_WIDTH,L.contentHeight)
     local top=box(p,0,0,PAGE_WIDTH,98)
-    local footer=box(p,0,733,PAGE_WIDTH,71)
+    local footer=box(p,0,L.contentHeight-71,PAGE_WIDTH,71)
     label(footer,'Raid alerts',23,22,166,19,C.gold,'section')
     local D=A.Consumables
     local ci,si=1,2
@@ -1935,7 +1935,7 @@ function U.BuildConsumables(parent)
     end
     for i,c in ipairs(D.classes) do choice(classes[i],c[1],c[1]) end
     local colors={ready={.53,.85,.52,1},partial={1,.8,.41,1},missing={1,.45,.43,1},unknown={.62,.63,.66,1},na=C.muted}
-    local highlight={.08,.18,.25,1}
+    local highlight={.25,.16,.075,1}
     local function text(frame,str,x,y,w,size,color,align,role)
         local f=label(frame,str,x,y,w,size,color,role)
         if align then f:SetJustifyH(align) end
@@ -1954,7 +1954,7 @@ function U.BuildConsumables(parent)
                 t:SetShown(i<=total)
                 if i<=total then
                     t:ClearAllPoints();t:SetPoint('TOPLEFT',x+(i-1)*unit,-y);t:SetSize(unit-3,h)
-                    t:SetVertexColor(unpack(i<=n and color or {.24,.15,.085,1}))
+                    t:SetVertexColor(unpack(i<=n and color or {.29,.18,.105,1}))
                 end
             end
         end
@@ -2084,7 +2084,7 @@ function U.BuildConsumables(parent)
                 b.note:SetText(note)
                 b.count:SetText(o.item.itemID and (o.count or '?') or '-')
                 b.line:SetShown(fav)
-                b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.19,.12,.055,1} or i%2==0 and C.panel or C.row))
+                b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.25,.155,.075,1} or i%2==0 and C.panel or C.row))
             end
         end
     end
@@ -2266,7 +2266,7 @@ local GUILD_PAGE_SIZE=17
 local guildWidth=PAGE_WIDTH-64
 local guildColumns={{'Class',0,64},{'Player',64,280},{'Rank',344,200},{'Alts',544,guildWidth-874},{'EP',guildWidth-330,80},{'GP',guildWidth-250,80},{'Prio',guildWidth-170,84},{'Addon',guildWidth-86,86}}
 local guildSortKeys={'class','main','rank','alts','ep','gp','pr','addon'}
-local rosterRowColors={{.12,.071,.042,1},{.085,.048,.029,1}}
+local rosterRowColors={{.17,.105,.064,1},{.125,.075,.045,1}}
 local function guildSortValue(row,key)
     if key=='class' then return row.mainCharacter and row.mainCharacter.class or 'ZZZZ'
     elseif key=='rank' then return row.rankIndex or 999
@@ -2430,7 +2430,7 @@ function U.BuildGuild(parent)
     U.guildUnlinked:Hide()
     local slider=CreateFrame('Slider',nil,p);U.guildSlider=slider
     slider:SetSize(18,GUILD_PAGE_SIZE*42);slider:SetPoint('TOPRIGHT',-20,-48);slider:SetOrientation('VERTICAL')
-    fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
+    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
     local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
     thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
@@ -2609,14 +2609,14 @@ function U.Create()
     raids:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
     raids:SetScript('OnClick',function() U.Show('History') end)
     U.headerClose=S.CreateHeaderClose(header,function() f:Hide() end)
-    local sidebar=box(f,0,110,L.sidebarWidth,814,C.bg)
+    local sidebar=box(f,0,110,L.sidebarWidth,L.sidebarHeight,C.bg)
     U.nav=S.CreateSidebar(sidebar,L.navigation,button,function(view) U.Show(view) end)
-    label(sidebar,'Made by Stoneward',18,712,L.sidebarWidth-36,14,C.text,'helper')
-    label(sidebar,'Guild Artificial Intelligence',18,734,L.sidebarWidth-36,13,C.muted,'helper')
-    label(sidebar,'EU Horde-PvP',18,755,L.sidebarWidth-36,13,C.muted,'helper')
-    label(sidebar,(A.version:gsub('-alpha','')),18,788,190,12,C.muted)
+    label(sidebar,'Made by Stoneward',18,L.sidebarHeight-112,L.sidebarWidth-36,14,C.text,'helper')
+    label(sidebar,'Guild Artificial Intelligence',18,L.sidebarHeight-90,L.sidebarWidth-36,13,C.muted,'helper')
+    label(sidebar,'EU Horde-PvP',18,L.sidebarHeight-69,L.sidebarWidth-36,13,C.muted,'helper')
+    label(sidebar,(A.version:gsub('-alpha','')),18,L.sidebarHeight-36,190,12,C.muted)
     U.title=label(f,'Raid management',L.contentX,122,780,18,C.gold,'section'); U.subtitle=label(f,'',L.contentX+1,151,960,12,C.muted); U.title:Hide(); U.subtitle:Hide()
-    box(f,L.sidebarWidth,110,1,814,C.line)
+    box(f,L.sidebarWidth,110,1,L.sidebarHeight,C.line)
     U.pages={}
     -- Raid roster is independent from the loot history page.
     local shared=box(f,L.contentX,L.contentY,L.contentWidth,L.contentHeight,C.bg); U.shared=shared
@@ -2679,7 +2679,7 @@ function U.Create()
     end
     local slider=CreateFrame('Slider',nil,hist);U.historySlider=slider
     slider:SetSize(18,HISTORY_ROWS*HISTORY_ROW_HEIGHT);slider:SetPoint('TOPRIGHT',-20,-98);slider:SetOrientation('VERTICAL')
-    fill(slider,{.025,.03,.04,1});S.CreateInset(slider)
+    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
     local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
     thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
@@ -2919,7 +2919,7 @@ function U.RefreshTable()
     for i,b in ipairs(U.rows) do
         local r=i<=U.pageSize and rows[U.offset+i] or nil; b.row=r
         if r then
-            b:Show(); b.bg:SetVertexColor(unpack(r.character==U.selected and {.22,.125,.055,1} or rosterRowColors[(i-1)%2+1]))
+            b:Show(); b.bg:SetVertexColor(unpack(r.character==U.selected and {.29,.18,.085,1} or rosterRowColors[(i-1)%2+1]))
             local class=classes[A.Compat.NameKey(r.character)] or r.class; r.class=class
             b.iconSource=A.Compat.ApplyClassIcon(b.icon,class)
             local vals={charLabel(r.character),r.player,r.pug and '—' or fmt(r.ep),r.pug and '—' or fmt(r.gp),r.pug and '—' or fmt(r.pr)}
@@ -3175,7 +3175,7 @@ function U.PaintHistory()
         typography(row,12,'helper')
         if band.decay then row:SetFont(FONT_TITLE,12,'OUTLINE') end
         row:SetTextColor(unpack(band.decay and {1,.22,.22,1} or (band.folderID and C.gold or C.text)))
-        band.bg:SetVertexColor(unpack(band.folderID and {.19,.115,.065,1} or (index%2==0 and {.14,.085,.05,1} or {.075,.045,.028,1})))
+        band.bg:SetVertexColor(unpack(band.folderID and {.23,.145,.085,1} or (index%2==0 and {.16,.098,.06,1} or {.115,.07,.042,1})))
     end
     U.updatingHistorySlider=true
     U.historySlider:SetMinMaxValues(0,math.max(0,#list-HISTORY_ROWS));U.historySlider:SetValue(U.historyOffset)
