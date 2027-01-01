@@ -13,7 +13,7 @@ local regions={
 local function texture(parent,region,layer)
     local t=parent:CreateTexture(nil,layer or 'BACKGROUND'); t:SetTexture(atlas)
     local r=regions[region]; t:SetTexCoord(r[1]/1024,r[3]/1024,r[2]/512,r[4]/512)
-    t:SetVertexColor(.72,.72,.72,1); return t
+    t:SetVertexColor(.88,.76,.61,1); return t
 end
 local function rect(t,parent,a,x,y,b,xx,yy)
     t:SetPoint(a,parent,a,x,y); t:SetPoint(b,parent,b,xx,yy)
@@ -22,6 +22,7 @@ local function headerTexture(parent,r,layer,flipY,flipX)
     local t=parent:CreateTexture(nil,layer or 'BACKGROUND')
     t:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\HeaderReference.tga')
     t:SetTexCoord((flipX and r[3] or r[1])/2048,(flipX and r[1] or r[3])/2048,(flipY and r[4] or r[2])/256,(flipY and r[2] or r[4])/256)
+    t:SetVertexColor(.92,.79,.62,1)
     return t
 end
 -- The approved header provides every frame edge. Bottom edges mirror the top;
@@ -70,11 +71,11 @@ end
 function S.CreateContentPanel(parent)
     local parts=S.CreateHeaderBorder(parent,6,16,12)
     local bg=texture(parent,'center','BACKGROUND')
-    bg:SetVertexColor(.24,.235,.23,1);rect(bg,parent,'TOPLEFT',5,-5,'BOTTOMRIGHT',-5,5)
+    bg:SetVertexColor(.31,.205,.125,1);rect(bg,parent,'TOPLEFT',5,-5,'BOTTOMRIGHT',-5,5)
     parts.center=bg;parent.contentSkin=parts;return parts
 end
 function S.CreateInset(parent)
-    local line={.24,.23,.19,1}
+    local line={.34,.235,.145,1}
     -- Keep all four edges inside the frame and above its fill/selection art.
     -- Two UI pixels remain visible when the addon is scaled down.
     local edges={{'TOPLEFT','TOPRIGHT',true},{'BOTTOMLEFT','BOTTOMRIGHT',true},{'TOPLEFT','BOTTOMLEFT',false},{'TOPRIGHT','BOTTOMRIGHT',false}}
@@ -92,22 +93,22 @@ function S.CreateRosterPanel(parent)
 end
 function S.CreateRosterHeading(b)
     local bg=headerTexture(b,{620,44,890,106}); bg:SetAllPoints()
-    solid(b,0,0,b:GetWidth(),1,{.52,.51,.48,1})
-    solid(b,b:GetWidth()-1,0,1,b:GetHeight(),{.04,.04,.04,1})
-    solid(b,0,b:GetHeight()-1,b:GetWidth(),1,{.15,.15,.16,1})
+    solid(b,0,0,b:GetWidth(),1,{.55,.39,.22,1})
+    solid(b,b:GetWidth()-1,0,1,b:GetHeight(),{.075,.045,.026,1})
+    solid(b,0,b:GetHeight()-1,b:GetWidth(),1,{.24,.145,.075,1})
 end
 function S.CreateRosterRow(b,columns)
     for _,col in ipairs(columns) do
-        local t=solid(b,col[2]+col[3]-1,0,1,1,{.11,.115,.12,1})
+        local t=solid(b,col[2]+col[3]-1,0,1,1,{.20,.125,.072,1})
         t:SetPoint('BOTTOMLEFT',b,'BOTTOMLEFT',col[2]+col[3]-1,0)
     end
-    local line=solid(b,0,0,b:GetWidth(),1,{.1,.105,.11,1})
+    local line=solid(b,0,0,b:GetWidth(),1,{.25,.16,.095,1})
     line:ClearAllPoints(); line:SetPoint('BOTTOMLEFT',0,0)
 end
 function S.CreateNineSlicePanel(parent)
     local e=S.theme.borderSize
     local f=S.CreateHeaderBorder(parent,e,S.theme.cornerSize,20)
-    f.center=texture(parent,'center');f.center:SetVertexColor(.32,.31,.30,1)
+    f.center=texture(parent,'center');f.center:SetVertexColor(.34,.225,.14,1)
     rect(f.center,parent,'TOPLEFT',e,-e,'BOTTOMRIGHT',-e,e)
     parent.skin=f;return f
 end
@@ -129,7 +130,7 @@ end
 function S.SetButtonState(b,active,hover)
     b.active=active
     if b.quietSkin then
-        b.bg:SetVertexColor(unpack(active and {.16,.12,.055,1} or (hover and {.11,.11,.12,1} or {.065,.066,.07,1})))
+        b.bg:SetVertexColor(unpack(active and {.24,.145,.055,1} or (hover and {.20,.125,.075,1} or {.095,.055,.033,1})))
         b.quietSkin:SetShown(active); return
     end
     if b.skinNormal then for _,t in ipairs(b.skinNormal) do t:SetShown(not active) end end
@@ -142,7 +143,7 @@ function S.SetButtonState(b,active,hover)
 end
 function S.CreateTab(b)
     b.insetSkin=S.CreateInset(b)
-    b.quietSkin=solid(b,1,b:GetHeight()-2,b:GetWidth()-2,2,{.78,.55,.14,1})
+    b.quietSkin=solid(b,1,b:GetHeight()-2,b:GetWidth()-2,2,{.84,.61,.27,1})
     S.SetButtonState(b,false,false)
     b:SetScript('OnEnter',function(self) S.SetButtonState(self,self.active,true) end)
     b:SetScript('OnLeave',function(self) S.SetButtonState(self,self.active,false) end)
@@ -161,7 +162,7 @@ local function sizeSidebarRow(parts,w,h)
 end
 local function sidebarRow(b,active)
     -- A single uninterrupted fill covers the entire button; no opaque end caps.
-    local parts={}; local color=active and {.72,.51,.20,1} or {.28,.29,.30,1}
+    local parts={}; local color=active and {.68,.43,.18,1} or {.24,.145,.09,1}
     parts[1]=texture(b,active and 'activeTab' or 'tab','BACKGROUND');parts[1]:SetPoint('TOPLEFT',0,0)
     parts[1]:SetTexCoord(450/1024,607/1024,(active and 90 or 16)/512,(active and 126 or 53)/512)
     parts[2]=solid(b,0,0,1,1,color)
@@ -204,7 +205,7 @@ function S.CreateSection(parent,title,x,y,w,h,label,icon)
     local p=CreateFrame('Frame',nil,parent); p:SetSize(w,h); p:SetPoint('TOPLEFT',x,-y); S.CreateContentPanel(p)
     local head=CreateFrame('Frame',nil,p); head:SetPoint('TOPLEFT',4,-4); head:SetPoint('TOPRIGHT',-4,-4); head:SetHeight(32)
     local bg=headerTexture(head,{620,44,890,106});bg:SetAllPoints()
-    local line=solid(head,0,31,w-8,1,{.3,.25,.16,1})
+    local line=solid(head,0,31,w-8,1,{.40,.27,.13,1})
     if icon then
         p.headerIcon=head:CreateTexture(nil,'ARTWORK')
         p.headerIcon:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\'..(S.sectionIcons[icon] or S.sectionIcons.control)..'.tga')
