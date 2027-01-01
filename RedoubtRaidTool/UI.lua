@@ -124,7 +124,7 @@ local function imageButton(parent,asset,title,y,fn)
     end end end
     local r=source.icon;local iw,ih=r[3]-r[1],r[4]-r[2];local scale=32/math.max(iw,ih)
     b.icon=piece(r,'ARTWORK');b.icon:SetSize(iw*scale,ih*scale);b.icon:SetPoint('CENTER',b,'LEFT',34,0)
-    if asset=='RaidMonitor' then b.icon:SetDesaturated(true);b.icon:SetVertexColor(.26,.68,1,1) end
+    if asset=='RaidMonitor' then b.icon:SetDesaturated(true);b.icon:SetVertexColor(.78,.68,.49,1) end
     b.caption=label(b,title,62,11,w-80,20,C.text);b.caption:SetJustifyH('LEFT');b.actionTitle=title
     -- Fine inner bevel and restrained hover/press feedback, shared by all actions.
     b.innerLight=b:CreateTexture(nil,'ARTWORK');b.innerLight:SetTexture('Interface\\Buttons\\WHITE8X8')
@@ -150,7 +150,7 @@ local function enabled(b,on)
     if on then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(.35) end
 end
 local function input(parent,x,y,w,h,value,multi)
-    local p=box(parent,x,y,w,h or 30,{.035,.039,.05,1})
+    local p=box(parent,x,y,w,h or 30,{.075,.045,.028,1})
     S.CreateInset(p)
     local e=CreateFrame('EditBox',nil,p); e:SetPoint('TOPLEFT',8,-5); e:SetPoint('BOTTOMRIGHT',-8,5)
     typography(e,14,'body'); e:SetAutoFocus(false); e:SetMaxLetters(200); e:SetMultiLine(multi or false)
@@ -1023,7 +1023,7 @@ function U.BuildTable(parent)
         b.cells[5]:SetWidth(48)
         b.prioTrack=b:CreateTexture(nil,'ARTWORK')
         b.prioTrack:SetSize(prioBarWidth,6);b.prioTrack:SetPoint('RIGHT',-8,0)
-        b.prioTrack:SetColorTexture(.16,.15,.13,1)
+        b.prioTrack:SetColorTexture(.22,.135,.075,1)
         b.prioFill=b:CreateTexture(nil,'OVERLAY')
         b.prioFill:SetPoint('LEFT',b.prioTrack,'LEFT');b.prioFill:SetHeight(6)
         b.prioFill:SetColorTexture(unpack(C.gold))
@@ -1954,7 +1954,7 @@ function U.BuildConsumables(parent)
                 t:SetShown(i<=total)
                 if i<=total then
                     t:ClearAllPoints();t:SetPoint('TOPLEFT',x+(i-1)*unit,-y);t:SetSize(unit-3,h)
-                    t:SetVertexColor(unpack(i<=n and color or {.22,.20,.18,1}))
+                    t:SetVertexColor(unpack(i<=n and color or {.24,.15,.085,1}))
                 end
             end
         end
