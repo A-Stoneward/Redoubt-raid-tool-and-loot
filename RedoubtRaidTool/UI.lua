@@ -93,6 +93,13 @@ local function tableHeading(parent,x,y,w,h,columns)
     S.CreateRosterHeading(head,columns)
     return head
 end
+local function tableRow(parent,kind,x,y,w,h,index,columns,selectable)
+    local row=CreateFrame(kind,nil,parent)
+    row:SetPoint('TOPLEFT',x,-y);row:SetSize(w,h)
+    S.CreateRosterRow(row,index,columns,selectable)
+    if kind=='Button' then S.CreateHighlight(row) end
+    return row
+end
 -- Preserve the raid action symbols independently from the button material.
 local actionIcons={
     StartRaid={4,217,280,549},BreakTime={288,217,569,521},
@@ -705,11 +712,10 @@ function U.RefreshBossMatrix()
         end
         local row=p.matrixRows[i]
         if not row then
-            row=box(p.matrixBody,0,(i-1)*BOSS_MATRIX_ROW_HEIGHT,1076,BOSS_MATRIX_ROW_HEIGHT,i%2==0 and {.043,.044,.048,1} or {.065,.067,.072,1})
+            row=tableRow(p.matrixBody,'Frame',0,(i-1)*rh,1076,rh,i,p.matrixColumns)
             row.name=label(row,'',12,3,240,14,C.text,'helper');row.checks={}
-            local x=0;local borders={}
+            local x=0
             for _,col in ipairs(bossMatrixColumns) do
-                borders[#borders+1]={'',x,col[2]}
                 if col[3] then
                     local key=col[3]
                     local b=CreateFrame('Button',nil,row);b:SetSize(col[2],BOSS_MATRIX_ROW_HEIGHT);b:SetPoint('TOPLEFT',x,0)
@@ -732,7 +738,7 @@ function U.RefreshBossMatrix()
                 end
                 x=x+col[2]
             end
-            S.CreateRosterRow(row,borders);p.matrixRows[i]=row
+            p.matrixRows[i]=row
         end
         row:ClearAllPoints();row:SetPoint('TOPLEFT',0,-(i-1)*rh);row:SetHeight(rh)
         row.name:ClearAllPoints();row.name:SetPoint('LEFT',12,0)
@@ -758,8 +764,9 @@ local function buildBossMatrix(p)
         head.caption:SetHeight(20);head.caption:SetJustifyH(left and 'LEFT' or 'CENTER')
         return head
     end
-    local x=0;p.matrixHeaders={}
+    local x=0;p.matrixHeaders={};p.matrixColumns={}
     for i,col in ipairs(bossMatrixColumns) do
+        p.matrixColumns[i]={col[1],x,col[2]}
         if i==6 then p.assignmentHeader=heading('Special assignments',x,0,col[2]*3,24,false) end
         p.matrixHeaders[i]=heading(col[1],x,i>=6 and 24 or 0,col[2],i>=6 and 24 or 48,i==1)
         x=x+col[2]
@@ -905,7 +912,7 @@ function U.RefreshAttendance()
         reviewed[#reviewed+1]=member.character..'|'..tostring(member.pug and 'PUG' or main or false)
         local row=p.rows[i]
         if not row then
-            row=box(p.body,0,0,530,rh,i%2==0 and C.bg or C.row)
+            row=tableRow(p.body,'Frame',0,0,530,rh,i,{{'',0,270},{'',270,184},{'',454,76}})
             row.name=label(row,'',10,3,250,13,C.text,'helper')
             row.main=label(row,'',280,3,164,13,C.muted,'helper')
             local b=CreateFrame('Button',nil,row);row.checkbox=b;b:SetSize(76,rh);b:SetPoint('TOPLEFT',454,0)
@@ -915,7 +922,7 @@ function U.RefreshAttendance()
                 if not p:IsShown() or p.database~=A.Data() or p.raidID~=A.Data().activeRaid or p.completed then return end
                 p.draft[row.character]=not p.draft[row.character];U.RefreshAttendance()
             end)
-            S.CreateRosterRow(row,{{'',0,270},{'',270,184},{'',454,76}});p.rows[i]=row
+            p.rows[i]=row
         end
         row:ClearAllPoints();row:SetPoint('TOPLEFT',math.floor((i-1)/20)*546,-((i-1)%20)*rh);row:SetHeight(rh);row.checkbox:SetHeight(rh)
         row.character=member.character;row.name:SetText(charLabel(member.character));row.main:SetText(member.pug and 'PUG' or A.Model.DisplayMain(A.Data(),main) or 'No Main')
@@ -1005,9 +1012,7 @@ function U.BuildTable(parent)
     end
     U.rows={}
     for i=1,U.pageSize do
-        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12,-(80+(i-1)*rowHeight)); b:SetSize(rosterWidth,rowHeight)
-        b.bg=fill(b,C.row);S.CreateHighlight(b)
-        S.CreateRosterRow(b,columns)
+        local b=tableRow(p,'Button',12,80+(i-1)*rowHeight,rosterWidth,rowHeight,i,columns,true)
         b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(30,30); b.icon:SetPoint('LEFT',5,0)
         b.cells={}
         for j,v in ipairs(columns) do
@@ -1376,13 +1381,11 @@ local function buildCompetition(p,width,height)
     local badgeWidth=86
     p.rows={}
     for i=1,visibleRows do
-        local row=box(panel,16,rowY+(i-1)*rowHeight,tableWidth,rowHeight,i%2==0 and C.bg or C.row)
-        S.CreateRosterRow(row,columns);row.cells={}
+        local row=tableRow(panel,'Frame',16,rowY+(i-1)*rowHeight,tableWidth,rowHeight,i,columns,true)
+        row.cells={}
         for j,c in ipairs(columns)do row.cells[j]=label(row,'',c[2]+10,4,c[3]-20,15,C.text,'helper') end
         row.winnerBadge=right(label(row,'|TInterface\\RaidFrame\\ReadyCheck-Ready:16:16|t Winner',tableWidth-badgeWidth,4,badgeWidth-8,14,green,'helper'))
         row.lastWidth=columns[#columns][3]-20
-        row.mark=row:CreateTexture(nil,'ARTWORK');row.mark:SetTexture(FLAT)
-        row.mark:SetSize(3,rowHeight-1);row.mark:SetPoint('TOPLEFT')
         row.pick=CreateFrame('Button',nil,row);row.pick:SetAllPoints(row)
         S.CreateHighlight(row.pick)
         row.pick:SetScript('OnClick',function()
@@ -1443,9 +1446,7 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         row.winnerBadge:SetShown(won)
         row.cells[#row.cells]:SetWidth(row.lastWidth-(won and row.winnerBadge:GetWidth()+6 or 0))
         row.pick:SetShown(not not (r and picking and r[4]~='waiting' and r[4]~='manual'))
-        row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
-        row.bg:SetVertexColor(unpack(won and {.16,.24,.12,1} or selected and {.27,.17,.065,1} or i%2==0 and C.bg or C.row))
-        row.bg:SetAlpha((won or selected) and .95 or .60)
+        S.SetRowState(row,i,won and 'winner' or selected and 'selected')
         if r then
             local kind=bidKind(o,r[1])
             local spec=bidNames[kind]
@@ -1640,9 +1641,7 @@ function U.BuildLoot(parent)
     for _,col in ipairs(lootColumns) do label(head,col[1],col[2]+10,6,col[3]-20,14,C.heading) end
     U.lootRows={}
     for i=1,15 do
-        local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-58,40);row:SetPoint('TOPLEFT',18,-(126+(i-1)*40))
-        fill(row,i%2==0 and C.bg or C.row):SetAlpha(.66);S.CreateRosterRow(row,lootColumns)
-        S.CreateHighlight(row)
+        local row=tableRow(p,'Button',18,126+(i-1)*40,PAGE_WIDTH-58,40,i,lootColumns)
         row.cells={}
         for j,col in ipairs(lootColumns) do
             local inset=j==4 and 44 or 10
@@ -1761,9 +1760,7 @@ function U.BuildDrop(parent)
     for _,col in ipairs(columns)do label(header,col[1],col[2]+8,6,col[3]-16,13,C.heading)end
     U.dropRows={}
     for i=1,DROP_ROWS do
-        local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',12,-(82+(i-1)*28));row:SetSize(w,28)
-        fill(row,i%2==0 and C.bg or C.row):SetAlpha(.66);S.CreateRosterRow(row,columns);row.cells={}
-        S.CreateHighlight(row)
+        local row=tableRow(p,'Button',12,82+(i-1)*28,w,28,i,columns);row.cells={}
         for j,col in ipairs(columns)do row.cells[j]=label(row,'',col[2]+8,3,col[3]-16,12,C.text,'helper')end
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(22,22);row.icon:SetPoint('TOPLEFT',300,-3)
         row.bossIcon=row:CreateTexture(nil,'ARTWORK');row.bossIcon:SetSize(22,22);row.bossIcon:SetPoint('TOPLEFT',90,-3)
@@ -1932,7 +1929,6 @@ function U.BuildConsumables(parent)
     end
     for i,c in ipairs(D.classes) do choice(classes[i],c[1],c[1]) end
     local colors={ready={.53,.85,.52,1},partial={1,.8,.41,1},missing={1,.45,.43,1},unknown={.62,.63,.66,1},na=C.muted}
-    local highlight={.25,.16,.075,1}
     local function text(frame,str,x,y,w,size,color,align,role)
         local f=label(frame,str,x,y,w,size,color,role)
         if align then f:SetJustifyH(align) end
@@ -1977,18 +1973,6 @@ function U.BuildConsumables(parent)
             icon:SetTexture(texture or 'Interface\\Icons\\INV_Misc_QuestionMark')
         end
     end
-    local function row(parent,x,y,w,h)
-        local b=CreateFrame('Button',nil,parent);b:SetSize(w,h-1);b:SetPoint('TOPLEFT',x,-y);b.bg=fill(b,C.row)
-        S.CreateHighlight(b)
-        b.line=b:CreateTexture(nil,'ARTWORK');b.line:SetTexture('Interface\\Buttons\\WHITE8X8')
-        b.line:SetVertexColor(unpack(C.gold));b.line:SetPoint('TOPLEFT',0,0);b.line:SetSize(3,h-1);b.line:Hide()
-        return b
-    end
-    local function selectRow(b,selected,i)
-        b.bg:SetVertexColor(unpack(selected and highlight or i%2==0 and C.panel or C.row))
-        b.bg:SetAlpha(selected and .94 or .56)
-        b.line:SetShown(selected)
-    end
     local function quantity(r)
         if r.status=='na' then return 'Spell','-' end
         if r.status=='unknown' then return '? / '..r.target,'?' end
@@ -2017,7 +2001,7 @@ function U.BuildConsumables(parent)
     wheel(left,'offset');wheel(right,'optOffset')
     local function choose(r) p.selected=r.index;p.optOffset=0;draw() end
     for i=1,13 do
-        local b=row(left,8,43+(i-1)*43,858,43);canvas[i]=b
+        local b=tableRow(left,'Button',8,43+(i-1)*43,858,42,i,nil,true);canvas[i]=b
         b.cat=text(b,'',8,9,142,15,C.gold);b.effect=text(b,'',155,9,151,15)
         b.icon=itemCell(b,313,7,28);b.title=text(b,'',348,9,227,15)
         b.options=text(b,'',580,9,77,15,C.gold,'CENTER')
@@ -2046,7 +2030,7 @@ function U.BuildConsumables(parent)
     text(accepted,'Click to toggle favourite',168,9,191,13,C.muted)
     text(accepted,'In bags',363,8,90,15,C.heading,'RIGHT')
     for i=1,7 do
-        local b=row(right,14,237+(i-1)*49,459,49);options[i]=b
+        local b=tableRow(right,'Button',14,237+(i-1)*49,459,48,i,nil,true);options[i]=b
         b.icon=itemCell(b,6,6,36);b.title=text(b,'',54,11,330,16)
         b.note=text(b,'',54,23,330,13,C.gold);b.count=text(b,'',385,11,62,17,C.text,'RIGHT')
         b:SetScript('OnClick',function()
@@ -2081,9 +2065,7 @@ function U.BuildConsumables(parent)
                 b.icon(o.item);b.title:SetText(o.item.name);b.title:ClearAllPoints();b.title:SetPoint('TOPLEFT',54,note~='' and -1 or -11)
                 b.note:SetText(note)
                 b.count:SetText(o.item.itemID and (o.count or '?') or '-')
-                b.line:SetShown(fav)
-                b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.25,.155,.075,1} or i%2==0 and C.panel or C.row))
-                b.bg:SetAlpha(fav and .94 or .56)
+                S.SetRowState(b,i,fav and 'selected' or #links>0 and 'related')
             end
         end
     end
@@ -2106,7 +2088,7 @@ function U.BuildConsumables(parent)
                 b.options:SetText(#r.items>1 and #r.items..'  >' or '1')
                 local have,need=quantity(r);b.stock:SetText(have);b.add:SetText(need)
                 b.stock:SetTextColor(unpack(colors[r.status]));b.add:SetTextColor(unpack(colors[r.status]))
-                selectRow(b,r==chosen,i)
+                S.SetRowState(b,i,r==chosen and 'selected')
             end
         end
         present(chosen)
@@ -2202,8 +2184,7 @@ function U.BuildBuffCheck(parent)
         U.buffHeaders[i]=b
     end
     for i=1,BUFF_ROWS do
-        local row=box(p,12,126+(i-1)*26,L.contentWidth-24,26,i%2==0 and C.row or C.bg)
-        row.bg:SetAlpha(.58)
+        local row=tableRow(p,'Frame',12,126+(i-1)*26,L.contentWidth-24,26,i)
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(20,20);row.icon:SetPoint('LEFT',4,0)
         row.name=label(row,'',30,3,startX-48,13,C.text);row.cells={}
         for j,col in ipairs(A.Buffs.columns) do
@@ -2275,7 +2256,6 @@ local GUILD_PAGE_SIZE=17
 local guildWidth=PAGE_WIDTH-64
 local guildColumns={{'Class',0,64},{'Player',64,280},{'Rank',344,200},{'Alts',544,guildWidth-874},{'EP',guildWidth-330,80},{'GP',guildWidth-250,80},{'Prio',guildWidth-170,84},{'Addon',guildWidth-86,86}}
 local guildSortKeys={'class','main','rank','alts','ep','gp','pr','addon'}
-local rosterRowColors={{.17,.105,.064,1},{.125,.075,.045,1}}
 local function guildSortValue(row,key)
     if key=='class' then return row.mainCharacter and row.mainCharacter.class or 'ZZZZ'
     elseif key=='rank' then return row.rankIndex or 999
@@ -2386,9 +2366,7 @@ function U.BuildGuild(parent)
         U.guildHeaders[i]=b
     end
     for i=1,GUILD_PAGE_SIZE do
-        local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',18,-(48+(i-1)*42));row:SetSize(guildWidth,42)
-        row.bg=fill(row,rosterRowColors[(i-1)%2+1]);row.bg:SetAlpha(.48);S.CreateRosterRow(row,guildColumns)
-        S.CreateHighlight(row)
+        local row=tableRow(p,'Button',18,48+(i-1)*42,guildWidth,42,i,guildColumns)
         row.cells={};row.altIcons={}
         for _,j in ipairs({2,3,5,6,7,8}) do
             local col=guildColumns[j];row.cells[j]=label(row,'',col[2]+10,10,col[3]-20,15,C.text,'helper')
@@ -2683,15 +2661,14 @@ function U.Create()
     button(hist,'Full history sync',PAGE_WIDTH-206,50,182,32,function() A.Print(A.Sync.RefreshHistory()) end)
     U.historyRows={};U.historyBands={}
     for i=1,HISTORY_ROWS do
-        local row=CreateFrame('Button',nil,hist);row:SetPoint('TOPLEFT',18,-(98+(i-1)*HISTORY_ROW_HEIGHT));row:SetSize(PAGE_WIDTH-64,HISTORY_ROW_HEIGHT);row.bg=fill(row,C.bg);U.historyBands[i]=row
-        S.CreateHighlight(row)
+        local row=tableRow(hist,'Button',18,98+(i-1)*HISTORY_ROW_HEIGHT,PAGE_WIDTH-64,HISTORY_ROW_HEIGHT,i)
+        U.historyBands[i]=row
         row:SetScript('OnClick',function(self) if self.folderID then U.ToggleHistoryGroup(self.folderID) end end)
         row:SetScript('OnEnter',function(self)
             if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');A.ItemPrice.Hyperlink(GameTooltip,self.item);GameTooltip:Show() end
         end)
         row:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
         row.open=label(row,'+',PAGE_WIDTH-116,4,36,18,C.gold);row.open:SetJustifyH('RIGHT')
-        S.CreateRosterRow(row,{{'',0,PAGE_WIDTH-64}})
         U.historyRows[i]=label(row,'',12,10,PAGE_WIDTH-156,12,C.text,'helper')
     end
     local slider=CreateFrame('Slider',nil,hist);U.historySlider=slider
@@ -2938,8 +2915,7 @@ function U.RefreshTable()
     for i,b in ipairs(U.rows) do
         local r=i<=U.pageSize and rows[U.offset+i] or nil; b.row=r
         if r then
-            b:Show(); b.bg:SetVertexColor(unpack(r.character==U.selected and {.29,.18,.085,1} or rosterRowColors[(i-1)%2+1]))
-            b.bg:SetAlpha(r.character==U.selected and .96 or .54)
+            b:Show();S.SetRowState(b,i,r.character==U.selected and 'selected')
             local class=classes[A.Compat.NameKey(r.character)] or r.class; r.class=class
             b.iconSource=A.Compat.ApplyClassIcon(b.icon,class)
             local vals={charLabel(r.character),r.player,r.pug and '—' or fmt(r.ep),r.pug and '—' or fmt(r.gp),r.pug and '—' or fmt(r.pr)}
@@ -3195,8 +3171,7 @@ function U.PaintHistory()
         typography(row,12,'helper')
         if band.decay then row:SetFont(FONT_TITLE,12,'OUTLINE') end
         row:SetTextColor(unpack(band.decay and {1,.22,.22,1} or (band.folderID and C.gold or C.text)))
-        band.bg:SetVertexColor(unpack(band.folderID and {.23,.145,.085,1} or (index%2==0 and {.16,.098,.06,1} or {.115,.07,.042,1})))
-        band.bg:SetAlpha(band.folderID and .72 or .52)
+        S.SetRowState(band,index,entry and entry.month and 'month' or band.folderID and 'folder')
     end
     U.updatingHistorySlider=true
     U.historySlider:SetMinMaxValues(0,math.max(0,#list-HISTORY_ROWS));U.historySlider:SetValue(U.historyOffset)

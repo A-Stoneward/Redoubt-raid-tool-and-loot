@@ -237,13 +237,67 @@ function S.CreateSortHighlight(b)
     rect(t,b,'TOPLEFT',0,-1,'BOTTOMRIGHT',-1,1)
     t:SetVertexColor(1,.68,.26,.12)
 end
-function S.CreateRosterRow(b,columns)
-    for _,col in ipairs(columns) do
-        local t=solid(b,col[2]+col[3]-1,0,1,1,{.29,.18,.11,1})
-        t:SetPoint('BOTTOMLEFT',b,'BOTTOMLEFT',col[2]+col[3]-1,0)
+-- Rows are recycled while scrolling. Keep the texture and lines on the frame
+-- and change only their appearance when a different state occupies that slot.
+local rowStyles={
+    odd={art='Walnut',tint={.96,.97,1,.76}},
+    even={art='Walnut',tint={.53,.61,.72,.80}},
+    selected={art='History',tint={.83,.81,.72,.96},accent={1,.74,.29}},
+    winner={art='History',tint={.54,.92,.45,.96},accent={.55,.91,.42}},
+    related={art='Standings',tint={.85,.89,.86,.76}},
+    folder={art='Standings',tint={.81,.90,.94,.82}},
+    folderEven={art='Standings',tint={.63,.70,.79,.84}},
+    month={art='History',tint={.92,.94,.90,.92}},
+}
+local seam={.43,.27,.14,.56}
+local monthEdge={.76,.50,.23,.84}
+function S.SetRowState(b,index,state)
+    local skin=b.rowSkin
+    state=state or (index%2==1 and 'odd' or 'even')
+    local style=state=='folder' and index%2==0 and rowStyles.folderEven or rowStyles[state]
+    if skin.style==style then return end
+    if skin.art~=style.art then
+        b.bg:SetTexture(surfacePath..style.art..'.tga')
+        b.bg:SetTexCoord(.065,.935,skin.top,skin.top+.072)
+        skin.art=style.art
     end
-    local line=solid(b,0,0,b:GetWidth(),1,{.34,.22,.135,1})
-    line:ClearAllPoints(); line:SetPoint('BOTTOMLEFT',0,0)
+    if skin.state=='winner' or state=='winner' then b.bg:SetDesaturated(state=='winner') end
+    b.bg:SetVertexColor(unpack(style.tint))
+    local accent=style.accent
+    if skin.mark then
+        skin.mark:SetShown(accent~=nil);skin.cap:SetShown(accent~=nil)
+        if accent then
+            skin.mark:SetVertexColor(unpack(accent))
+            skin.cap:SetVertexColor(accent[1],accent[2],accent[3],.72)
+        end
+    end
+    if accent then skin.edge:SetVertexColor(accent[1],accent[2],accent[3],.62)
+    else skin.edge:SetVertexColor(unpack(state=='month' and monthEdge or seam)) end
+    skin.state,skin.style=state,style
+end
+function S.CreateRosterRow(b,index,columns,selectable)
+    -- Sample a different strip of grain per visible slot instead of stretching
+    -- the whole panel into every row. Anchor edges to the scaled row height.
+    b.bg=b:CreateTexture(nil,'BACKGROUND');b.bg:SetAllPoints()
+    local skin={top=.20+((index-1)%8)*.07}
+    b.rowSkin=skin
+    if columns then
+        for _,col in ipairs(columns) do
+            local x=col[2]+col[3]-1
+            local t=b:CreateTexture(nil,'BORDER');t:SetTexture(white);t:SetWidth(1)
+            rect(t,b,'TOPLEFT',x,0,'BOTTOMLEFT',x,1)
+            t:SetVertexColor(.41,.25,.12,.48)
+        end
+    end
+    skin.edge=b:CreateTexture(nil,'BORDER');skin.edge:SetTexture(white)
+    rect(skin.edge,b,'BOTTOMLEFT',0,0,'BOTTOMRIGHT',0,0);skin.edge:SetHeight(1)
+    if selectable then
+        skin.cap=b:CreateTexture(nil,'BORDER');skin.cap:SetTexture(white)
+        rect(skin.cap,b,'TOPLEFT',0,0,'TOPRIGHT',0,0);skin.cap:SetHeight(1)
+        skin.mark=b:CreateTexture(nil,'ARTWORK');skin.mark:SetTexture(white)
+        rect(skin.mark,b,'TOPLEFT',0,0,'BOTTOMLEFT',0,0);skin.mark:SetWidth(4)
+    end
+    S.SetRowState(b,index)
 end
 function S.CreateNineSlicePanel(parent,art)
     local e=S.theme.borderSize

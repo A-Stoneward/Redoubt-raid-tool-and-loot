@@ -65,6 +65,45 @@ return function(a)
         assert(b.controlSkin and b.scripts.OnClick and b.bg.texture:find('Media\\Surfaces\\',1,true),
             'Missing themed action '..b.caption:GetText())
     end
+    local function rowState(row,want)
+        local skin=assert(row.rowSkin,'Missing table row skin')
+        assert(row:IsVisible() and skin.state==want,'Expected '..want..', got '..tostring(skin.state))
+        local marked=want=='selected' or want=='winner'
+        if marked then assert(skin.mark:IsVisible() and skin.cap:IsVisible())
+        elseif skin.mark then assert(not skin.mark:IsShown() and not skin.cap:IsShown(),'Stale row marker') end
+        if want=='selected' then surface(row.bg,'History')
+        elseif want=='odd' or want=='even' then surface(row.bg,'Walnut') end
+    end
+    local function standingsRows()
+        local original,classColors=a.currentRaidMembers,a.env.RAID_CLASS_COLORS
+        a.env.RAID_CLASS_COLORS={MAGE={r=.25,g=.78,b=.92}}
+        a.currentRaidMembers={}
+        for i=1,ui.pageSize+3 do
+            local name=('Raider%02d'):format(i)
+            a.currentRaidMembers[i]={character=name,main=name,class='MAGE'}
+        end
+        local second=ui.rows[2]
+        local colors,cell=nil,second.cells[1]
+        function cell:SetTextColor(...) colors={...} end
+        click(ui.columnHeaders[1])
+        rowState(ui.rows[1],'odd');rowState(second,'even')
+        click(second);rowState(second,'selected')
+        assert(ui.selected=='Raider02' and colors[1]==.25 and colors[2]==.78 and colors[3]==.92)
+        cell.SetTextColor=nil
+        -- Reversing the sort pushes the character off the first page. Their
+        -- marker must follow them to the new slot, not stick to the old slot.
+        click(ui.columnHeaders[1]);rowState(second,'even')
+        ui.tablePanel.scripts.OnMouseWheel(ui.tablePanel,-1)
+        local moved=ui.rows[ui.pageSize-1]
+        assert(moved.row.character==ui.selected)
+        rowState(moved,'selected')
+        local regions=#frames
+        ui.RefreshTable()
+        assert(#frames==regions,'Repaint allocated new UI objects')
+        ui.tablePanel.scripts.OnMouseWheel(ui.tablePanel,1)
+        assert(not moved.rowSkin.mark:IsShown())
+        a.currentRaidMembers=original;a.env.RAID_CLASS_COLORS=classColors;ui.selected=nil
+    end
     local function controls()
         control(ui.headerClose);control(ui.instancePicker.close)
         control(ui.startButton);control(ui.breakButton);control(ui.monitorButton);control(ui.endButton)
@@ -115,6 +154,9 @@ return function(a)
         s.GetVerticalScroll,s.SetVerticalScroll,bar.SetValue=nil,nil,nil
     end
     ui.Show('Raid')
+    for _,rows in ipairs({ui.buffRows,ui.dropRows,ui.lootRows}) do
+        assert(rows[1].rowSkin.state=='odd' and rows[2].rowSkin.state=='even')
+    end
     surface(ui.frame.skin.center,'Walnut')
     surface(ui.header.headerSkin.center,'Walnut')
     local side,footer=ui.sidebar,ui.sidebarFooter
@@ -142,6 +184,7 @@ return function(a)
     click(ui.instancePicker.close)
     surface(ui.tablePanel.contentSkin.center,'Standings')
     tabs(ui.standingsTab);headings(ui.tablePanel)
+    standingsRows()
     click(ui.columnHeaders[3])
     assert(ui.sort=='ep' and ui.descending and ui.columnHeaders[3].arrow:GetText()=='v')
     click(ui.columnHeaders[3])
@@ -179,6 +222,18 @@ return function(a)
             surface(b.bg,id==kind and 'History' or 'Standings')
         end
     end
+    local bidder=card.rows[1]
+    function bidder.bg:SetDesaturated(enabled) self.desaturated=enabled end
+    offer.s='pending';offer.selected=me;offer.pickGP=8
+    ui.RefreshLootView(card,offer)
+    rowState(bidder,'selected');assert(not bidder.winnerBadge:IsShown())
+    offer.s='awarded';offer.w=me;offer.gp=8
+    ui.RefreshLootView(card,offer)
+    rowState(bidder,'winner');assert(bidder.winnerBadge:IsVisible() and bidder.bg.desaturated)
+    offer.id='next';offer.s='bidding';offer.selected=nil;offer.w=''
+    ui.RefreshLootView(card,offer)
+    rowState(bidder,'odd');assert(not bidder.winnerBadge:IsShown() and not bidder.bg.desaturated)
+    bidder.bg.SetDesaturated=nil
     a.Group.ActiveOffer=activeOffer;card:Hide()
     click(ui.standingsTab)
     tabs(ui.standingsTab)
@@ -203,11 +258,21 @@ return function(a)
                 ui.guildList[i]={main='Player '..i,primary={},alts={},rank='Member',ep=1,gp=1,pr=1}
             end
             ui.PaintGuild()
+            rowState(ui.guildRows[1],'odd');rowState(ui.guildRows[2],'even')
             bar.scripts.OnValueChanged(bar,1)
             assert(ui.guildOffset==1 and ui.guildRows[1].data==ui.guildList[2])
             bar.scripts.OnMouseWheel(bar,1)
             assert(ui.guildOffset==0 and bar.val==0)
             ui.guildList=original;ui.PaintGuild()
+        elseif id=='History' then
+            local original=ui.historyList
+            ui.historyList={{folderID='m',month=true},{folderID='r'},{text='EP'},{text='GP'}}
+            ui.PaintHistory()
+            rowState(ui.historyBands[1],'month');rowState(ui.historyBands[2],'folder')
+            rowState(ui.historyBands[3],'odd');rowState(ui.historyBands[4],'even')
+            ui.historyList[1]={text='Event'}
+            ui.PaintHistory();rowState(ui.historyBands[1],'odd')
+            ui.historyList=original;ui.PaintHistory()
         elseif id=='Consumables' then
             local size=page.iconSize
             size.scripts.OnValueChanged(size,48)
@@ -237,7 +302,7 @@ return function(a)
         if f.parent==ui.sidebarFooter and f:IsVisible() and f:GetText()==version then
             local _,_,y=f:GetPoint()
             assert(y<=0 and -y+f:GetHeight()<=ui.sidebarFooter:GetHeight())
-            print('PASS: ten artwork files, raid tabs, table headings, sorting, sidebar, buttons, sliders and text editors')
+            print('PASS: Cozy artwork, tabs, row selection and reuse, winner reset, history, sorting, sidebar, buttons, sliders and text editors')
             return
         end
     end
