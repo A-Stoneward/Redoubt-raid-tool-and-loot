@@ -21,14 +21,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^## Version: *//p' RedoubtRaidTool/RedoubtRaidTool.toc | tr -d '\\r')
-          [[ "$version" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]
+          version=$(sed -n 's/^## Version: *//p' RedoubtRaidTool/RedoubtRaidTool.toc | tr -d '\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           asset="RedoubtRaidTool-${version}-Forever.zip"
           python3 - "dist/$asset" <<'PY'
           import pathlib, subprocess, sys, zipfile
           target = pathlib.Path(sys.argv[1])
           target.parent.mkdir(parents=True, exist_ok=True)
-          names = subprocess.check_output(['git', 'ls-files', '-z', 'RedoubtRaidTool/']).decode().split('\\0')[:-1]
+          names = subprocess.check_output(['git', 'ls-files', '-z', 'RedoubtRaidTool/']).decode().split('\0')[:-1]
           with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for name in sorted(names):
                   z.write(name, name)
@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^## Version: *//p' RedoubtRaidTool/RedoubtRaidTool.toc | tr -d '\\r')
+          version=$(sed -n 's/^## Version: *//p' RedoubtRaidTool/RedoubtRaidTool.toc | tr -d '\r')
           asset="RedoubtRaidTool-${version}-Forever.zip"
           tag="v$version"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
