@@ -27,8 +27,11 @@ local function fill(parent,c)
     local t=parent:CreateTexture(nil,'BACKGROUND'); t:SetAllPoints()
     t:SetTexture('Interface\\Buttons\\WHITE8X8'); t:SetVertexColor(unpack(c)); return t
 end
-local function box(parent,x,y,w,h,color)
-    local f=CreateFrame('Frame',nil,parent); f:SetSize(w,h); f:SetPoint('TOPLEFT',x,-y); f.bg=fill(f,color or C.panel); if not color or color==C.panel then f.bg:SetAlpha(0); S.CreateContentPanel(f) end; return f
+local function box(parent,x,y,w,h,color,art)
+    local f=CreateFrame('Frame',nil,parent); f:SetSize(w,h); f:SetPoint('TOPLEFT',x,-y)
+    if not color or color==C.panel then f.bg=S.CreateContentPanel(f,art).center
+    else f.bg=fill(f,color) end
+    return f
 end
 local function label(parent,text,x,y,w,size,color,role)
     local f=parent:CreateFontString(nil,'OVERLAY'); size=size or 14
@@ -160,6 +163,7 @@ local function input(parent,x,y,w,h,value,multi)
 end
 local function scrollText(parent,x,y,w,h)
     local p=box(parent,x,y,w,h,C.panel)
+    p.bg:SetAlpha(.48)
     local s=CreateFrame('ScrollFrame',nil,p,'UIPanelScrollFrameTemplate'); s:SetPoint('TOPLEFT',12,-12); s:SetPoint('BOTTOMRIGHT',-30,12)
     local e=CreateFrame('EditBox',nil,s); e:SetMultiLine(true); e:SetAutoFocus(false); typography(e,14,'body')
     e:SetWidth(w-50); e:SetHeight(h-24); e:SetMaxLetters(0); e:SetScript('OnEscapePressed',function(self) self:ClearFocus() end)
@@ -874,6 +878,7 @@ function U.Boss(name)
 end
 local function attendanceStatus(parent,x,y,w,h)
     local f=box(parent,x,y,w,h,C.bg)
+    f.bg:SetAlpha(.46)
     f.cross=label(f,'X',12,8,30,26,{1,.22,.18,1});f.cross:SetJustifyH('CENTER')
     local base,check=S.CreateBossCheck(f);base:Hide();f.check=check
     check:ClearAllPoints();check:SetPoint('TOPLEFT',12,-10);check:SetSize(28,28)
@@ -992,7 +997,7 @@ local sortKeys={'character','player','ep','gp','prio'}
 function U.BuildTable(parent)
     local top,rowHeight=46,38
     local height=L.contentHeight-top-14
-    local p=box(parent,0,top,L.contentWidth,height,C.bg); S.CreateRosterPanel(p); U.tablePanel=p
+    local p=box(parent,0,top,L.contentWidth,height,C.panel,'Standings'); U.tablePanel=p
     U.pageSize=math.floor((height-80-30)/rowHeight)
     U.rosterTitle=label(p,'Current Raid Roster',20,12,L.contentWidth-50,20,C.gold,'section')
     U.columnHeaders={}
@@ -1012,7 +1017,7 @@ function U.BuildTable(parent)
     U.rows={}
     for i=1,U.pageSize do
         local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12,-(80+(i-1)*rowHeight)); b:SetSize(rosterWidth,rowHeight)
-        b.bg=fill(b,{.055,.055,.06,1})
+        b.bg=fill(b,C.row)
         S.CreateRosterRow(b,columns)
         b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(30,30); b.icon:SetPoint('LEFT',5,0)
         b.cells={}
@@ -1044,6 +1049,7 @@ function U.LayoutTable()
 end
 function U.BuildPointSettings(parent,x,y,w,h)
     local p=box(parent,x,y,w,h,C.panel);U.pointSettings=p
+    p.bg:SetAlpha(.42)
     p.ep={};p.gp={};p.quality={};p.fields={}
     local colWidth=math.floor((w-54)/2);local right=36+colWidth
     local y,rowHeight,rowStep=10,22,25
@@ -1190,6 +1196,7 @@ local function line(parent,x,y,w)
 end
 local function buildItem(p,w,h)
     local left=box(p,0,46,w,h,C.panel);p.left=left
+    left.bg:SetAlpha(.42)
     local rim=box(left,18,16,66,66,C.bg);S.CreateInset(rim)
     p.icon=rim:CreateTexture(nil,'ARTWORK');p.icon:SetSize(58,58);p.icon:SetPoint('CENTER')
     p.item=label(left,'',98,14,w-118,21);p.item:SetHeight(68);p.item:SetWordWrap(true)
@@ -1356,6 +1363,7 @@ local function buildCompetition(p,width,height)
     buildItem(p,leftWidth,h)
     local x=leftWidth+12;local w=width-x
     local panel=box(p,x,46,w,h,C.panel);p.right=panel
+    panel.bg:SetAlpha(.42)
     p.status=label(panel,'',20,13,w-206,21,C.gold,'section')
     p.timer=right(label(panel,'',w-188,11,166,23,msColor))
     local track=box(panel,20,51,w-40,4,C.line)
@@ -1451,6 +1459,7 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
         row.pick:SetShown(not not (r and picking and r[4]~='waiting' and r[4]~='manual'))
         row.mark:SetShown(selected);row.mark:SetVertexColor(unpack(won and green or msColor))
         row.bg:SetVertexColor(unpack(won and {.16,.24,.12,1} or selected and {.27,.17,.065,1} or i%2==0 and C.bg or C.row))
+        row.bg:SetAlpha((won or selected) and .95 or .60)
         if r then
             local kind=bidKind(o,r[1])
             local spec=bidNames[kind]
@@ -1571,6 +1580,7 @@ end
 function U.BuildLootTab(parent)
     local height=L.contentHeight-46
     local p=box(parent,0,46,PAGE_WIDTH,height,C.bg);U.lootTabPanel=p
+    S.SetSurface(p.bg,'Loot')
     p.title=label(p,'Active Loot Session',20,16,PAGE_WIDTH-40,20,C.gold,'section')
     p.empty=label(p,'No loot competition has been announced yet.',20,82,PAGE_WIDTH-40,16,C.muted)
     local card=CreateFrame('Frame',nil,p);p.card=card
@@ -1618,6 +1628,7 @@ end
 local function showArchive(p,s)
     if not p.detail then
         local overlay=box(p,4,4,PAGE_WIDTH-8,L.contentHeight-8,C.bg);p.detail=overlay
+        S.SetSurface(overlay.bg,'Loot')
         overlay:SetFrameLevel(p:GetFrameLevel()+8);overlay:EnableMouse(true)
         overlay.title=label(overlay,'',18,12,PAGE_WIDTH-280,18,C.gold,'section')
         local card=CreateFrame('Frame',nil,overlay);overlay.card=card;card.archive=true;card:SetAllPoints(overlay)
@@ -1631,7 +1642,7 @@ local function showArchive(p,s)
     overlay:Show();U.RefreshLootView(overlay.card,A.Group.Snapshot(d,s))
 end
 function U.BuildLoot(parent)
-    local p=S.CreateSection(parent,'Award History',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label)
+    local p=S.CreateSection(parent,'Award History',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label,nil,'Loot')
     U.pages.Loot=p;U.lootOffset=0
     local sessionX=PAGE_WIDTH-18-188
     local searchWidth=sessionX-18-10
@@ -1644,7 +1655,7 @@ function U.BuildLoot(parent)
     U.lootRows={}
     for i=1,15 do
         local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-58,40);row:SetPoint('TOPLEFT',18,-(126+(i-1)*40))
-        fill(row,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,lootColumns)
+        fill(row,i%2==0 and C.bg or C.row):SetAlpha(.66);S.CreateRosterRow(row,lootColumns)
         row.cells={}
         for j,col in ipairs(lootColumns) do
             local inset=j==4 and 44 or 10
@@ -1756,7 +1767,7 @@ local bossIcons={
 local DROP_ROWS=20
 local dropColors={[3]={0,.44,.87,1},[4]={.64,.21,.93,1},[5]={1,.5,0,1}}
 function U.BuildDrop(parent)
-    local p=box(parent,0,86,L.contentWidth,704,C.bg);S.CreateRosterPanel(p);U.dropPanel=p;U.dropOffset=0
+    local p=box(parent,0,86,L.contentWidth,704,C.panel,'Loot');U.dropPanel=p;U.dropOffset=0
     label(p,'Drop',20,10,160,20,C.gold,'section')
     U.dropSummary=label(p,'',190,14,L.contentWidth-220,13,C.muted);U.dropSummary:SetJustifyH('RIGHT')
     local w=L.contentWidth-52
@@ -1766,7 +1777,7 @@ function U.BuildDrop(parent)
     U.dropRows={}
     for i=1,DROP_ROWS do
         local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',12,-(82+(i-1)*28));row:SetSize(w,28)
-        fill(row,i%2==0 and C.bg or C.row);S.CreateRosterRow(row,columns);row.cells={}
+        fill(row,i%2==0 and C.bg or C.row):SetAlpha(.66);S.CreateRosterRow(row,columns);row.cells={}
         for j,col in ipairs(columns)do row.cells[j]=label(row,'',col[2]+8,3,col[3]-16,12,C.text,'helper')end
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(22,22);row.icon:SetPoint('TOPLEFT',300,-3)
         row.bossIcon=row:CreateTexture(nil,'ARTWORK');row.bossIcon:SetSize(22,22);row.bossIcon:SetPoint('TOPLEFT',90,-3)
@@ -1856,8 +1867,11 @@ local function preparationRaid()
 end
 function U.BuildConsumables(parent)
     local p=CreateFrame('Frame',nil,parent);p:SetPoint('TOPLEFT',L.contentX,-L.contentY);p:SetSize(PAGE_WIDTH,L.contentHeight)
+    -- One alchemy scene spans the page, including the gaps between its four panels.
+    p.surface=S.SetSurface(p:CreateTexture(nil,'BACKGROUND'),'Consumes');p.surface:SetAllPoints()
     local top=box(p,0,0,PAGE_WIDTH,98)
     local footer=box(p,0,L.contentHeight-71,PAGE_WIDTH,71)
+    top.bg:SetAlpha(.30);footer.bg:SetAlpha(.30)
     label(footer,'Raid alerts',23,22,166,19,C.gold,'section')
     local D=A.Consumables
     local ci,si=1,2
@@ -1988,6 +2002,7 @@ function U.BuildConsumables(parent)
     end
     local function selectRow(b,selected,i)
         b.bg:SetVertexColor(unpack(selected and highlight or i%2==0 and C.panel or C.row))
+        b.bg:SetAlpha(selected and .94 or .56)
         b.line:SetShown(selected)
     end
     local function quantity(r)
@@ -2006,6 +2021,7 @@ function U.BuildConsumables(parent)
     local draw
     local left=box(p,0,112,874,608)
     local right=box(p,887,112,PAGE_WIDTH-887,608)
+    left.bg:SetAlpha(.26);right.bg:SetAlpha(.26)
     local heads={{'Category',16,139},{'Requirement',163,152},{'Example item',322,260},{'Options',588,77},{'In bags',667,96},{'To add',764,89}}
     for j,h in ipairs(heads) do text(left,h[1],h[2],11,h[3],15,C.gold,j>=4 and 'CENTER' or 'LEFT') end
     local empty=text(left,'',22,83,824,19,C.muted,'CENTER')
@@ -2085,6 +2101,7 @@ function U.BuildConsumables(parent)
                 b.count:SetText(o.item.itemID and (o.count or '?') or '-')
                 b.line:SetShown(fav)
                 b.bg:SetVertexColor(unpack(fav and highlight or #links>0 and {.25,.155,.075,1} or i%2==0 and C.panel or C.row))
+                b.bg:SetAlpha(fav and .94 or .56)
             end
         end
     end
@@ -2169,7 +2186,7 @@ function U.BuildConsumables(parent)
     return p
 end
 function U.BuildBuffCheck(parent)
-    local p=box(parent,0,86,L.contentWidth,704,C.bg);S.CreateRosterPanel(p);U.buffPanel=p
+    local p=box(parent,0,86,L.contentWidth,704,C.panel,'Consumes');U.buffPanel=p
     U.buffOffset=0;U.buffRows={};U.buffHeaders={}
     label(p,'Buff Check',20,10,210,20,C.gold,'section')
     U.buffAnnouncements={
@@ -2194,7 +2211,8 @@ function U.BuildBuffCheck(parent)
         U.buffHeaders[i]=b
     end
     for i=1,BUFF_ROWS do
-        local row=box(p,12,126+(i-1)*26,L.contentWidth-24,26,i%2==0 and {.08,.11,.15,1} or C.bg)
+        local row=box(p,12,126+(i-1)*26,L.contentWidth-24,26,i%2==0 and C.row or C.bg)
+        row.bg:SetAlpha(.58)
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(20,20);row.icon:SetPoint('LEFT',4,0)
         row.name=label(row,'',30,3,startX-48,13,C.text);row.cells={}
         for j,col in ipairs(A.Buffs.columns) do
@@ -2360,7 +2378,7 @@ local function manageProfile(row)
     end)
 end
 function U.BuildGuild(parent)
-    local p=box(parent,L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,C.panel);U.pages.Guild=p
+    local p=box(parent,L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,C.panel,'Guild');U.pages.Guild=p
     U.guildOffset=0;U.guildRows={};U.guildHeaders={};U.guildSort='rank';U.guildDescending=false
     local head=box(p,18,12,guildWidth,36,C.bg);S.CreateRosterHeading(head)
     for i,col in ipairs(guildColumns) do
@@ -2377,7 +2395,7 @@ function U.BuildGuild(parent)
     end
     for i=1,GUILD_PAGE_SIZE do
         local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',18,-(48+(i-1)*42));row:SetSize(guildWidth,42)
-        row.bg=fill(row,rosterRowColors[(i-1)%2+1]);S.CreateRosterRow(row,guildColumns)
+        row.bg=fill(row,rosterRowColors[(i-1)%2+1]);row.bg:SetAlpha(.48);S.CreateRosterRow(row,guildColumns)
         row.cells={};row.altIcons={}
         for _,j in ipairs({2,3,5,6,7,8}) do
             local col=guildColumns[j];row.cells[j]=label(row,'',col[2]+10,10,col[3]-20,15,C.text,'helper')
@@ -2610,18 +2628,19 @@ function U.Create()
     raids:SetScript('OnClick',function() U.Show('History') end)
     U.headerClose=S.CreateHeaderClose(header,function() f:Hide() end)
     local sidebar=box(f,0,110,L.sidebarWidth,L.sidebarHeight,C.bg)
-    U.nav=S.CreateSidebar(sidebar,L.navigation,button,function(view) U.Show(view) end)
-    -- Fixed footer content is centered inside the dedicated lower band.
-    label(sidebar,'Made by Stoneward',18,L.sidebarHeight-112,L.sidebarWidth-36,14,C.text,'helper')
-    label(sidebar,'Guild Artificial Intelligence',18,L.sidebarHeight-90,L.sidebarWidth-36,13,C.muted,'helper')
-    label(sidebar,'EU Horde-PvP',18,L.sidebarHeight-69,L.sidebarWidth-36,13,C.muted,'helper')
-    label(sidebar,(A.version:gsub('-alpha','')),18,L.sidebarHeight-36,190,12,C.muted)
+    U.nav,U.sidebarFooter=S.CreateSidebar(sidebar,L.navigation,button,function(view) U.Show(view) end)
+    -- Keep labels on the same frame as the footer art, above its background.
+    label(U.sidebarFooter,'Made by Stoneward',8,25,L.sidebarWidth-36,14,C.text,'helper')
+    label(U.sidebarFooter,'Guild Artificial Intelligence',8,47,L.sidebarWidth-36,13,C.muted,'helper')
+    label(U.sidebarFooter,'EU Horde-PvP',8,68,L.sidebarWidth-36,13,C.muted,'helper')
+    label(U.sidebarFooter,(A.version:gsub('-alpha','')),8,101,190,12,C.muted)
     U.title=label(f,'Raid management',L.contentX,122,780,18,C.gold,'section'); U.subtitle=label(f,'',L.contentX+1,151,960,12,C.muted); U.title:Hide(); U.subtitle:Hide()
     box(f,L.sidebarWidth,110,1,L.sidebarHeight,C.line)
     U.pages={}
     -- Raid roster is independent from the loot history page.
     local shared=box(f,L.contentX,L.contentY,L.contentWidth,L.contentHeight,C.bg); U.shared=shared
     U.rosterTabs=box(shared,0,0,L.contentWidth,38,C.bg)
+    shared.bg:Hide();U.rosterTabs.bg:Hide()
     U.standingsTab=button(U.rosterTabs,'Standings',0,0,150,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
     U.buffTab=button(U.rosterTabs,'Buff Check',154,0,150,38,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
     U.dropTab=button(U.rosterTabs,'Drop',308,0,150,38,function() U.buffShown=false;U.dropShown=true;U.lootTabShown=false;U.Refresh() end,nil,nil,true)
@@ -2632,6 +2651,7 @@ function U.Create()
     U.BuildTable(shared)
     U.pages.Raid=box(f,L.utilityX,L.contentY,L.utilityWidth,L.contentHeight,C.bg)
     local raid=U.pages.Raid
+    raid.bg:Hide()
     U.instance=1
     U.utilitySections=S.StackSections(raid,L.sections,{
       control=function(parent,y,h)
@@ -2663,7 +2683,7 @@ function U.Create()
     U.BuildGuild(f)
     U.BuildLoot(f)
     -- History page: the same dark frame and alternating rows as Standings.
-    local hist=S.CreateSection(f,'Activity History',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.History=hist
+    local hist=S.CreateSection(f,'Activity History',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label,nil,'History'); U.pages.History=hist
     U.historySearch=input(hist,18,50,PAGE_WIDTH-244,32,''); U.historySearch:SetScript('OnTextChanged',function() U.historyOffset=0; U.historySearchCollapsed={}; U.RefreshHistory() end)
     button(hist,'Full history sync',PAGE_WIDTH-206,50,182,32,function() A.Print(A.Sync.RefreshHistory()) end)
     U.historyRows={};U.historyBands={}
@@ -2693,7 +2713,7 @@ function U.Create()
     hist:EnableMouseWheel(true); hist:SetScript('OnMouseWheel',function(_,delta) U.ScrollHistory(-delta*3) end)
     U.pages.Consumables=U.BuildConsumables(f)
     -- Import and Export remain separate editors so refresh never erases drafts.
-    local exp=S.CreateSection(f,'Guild Backup / Export',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Export=exp
+    local exp=S.CreateSection(f,'Guild Backup / Export',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label,nil,'Study'); U.pages.Export=exp
     label(exp,'Full guild snapshot, Main / alt links, EP / GP, all raids, attendance, bosses and loot history.',20,48,PAGE_WIDTH-40,14,C.text)
     label(exp,'1. Generate backup   2. Select text + Ctrl+C   3. Open the included BackupTool.html, paste and Save TXT.',20,76,PAGE_WIDTH-40,13,C.muted)
     U.exportSummary=label(exp,'Generate a snapshot of the current profile. WoW uses copy / paste for file transfer.',20,108,PAGE_WIDTH-40,13,C.gold)
@@ -2766,7 +2786,7 @@ function U.Create()
             U.exportSummary:SetText(string.format('%s  /  %s  /  %d guild characters  /  %d player accounts  /  %d events  /  %d raids',profile,dateText(summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids))
         end)
     end,true)
-    local imp=S.CreateSection(f,'Guild Backup / Import',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Import=imp
+    local imp=S.CreateSection(f,'Guild Backup / Import',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label,nil,'Study'); U.pages.Import=imp
     label(imp,'Restore the entire guild state and history from a Redoubt backup TXT file.',20,48,PAGE_WIDTH-40,14,C.text)
     label(imp,'1. Open TXT in BackupTool.html   2. Copy its text here   3. Review backup and confirm restoration.',20,76,PAGE_WIDTH-40,13,C.muted)
     label(imp,'Replaces the current profile after confirmation. GP below 50 is raised to 50 and recorded in history.',20,108,PAGE_WIDTH-40,13,C.gold)
@@ -2781,7 +2801,7 @@ function U.Create()
             end,string.format('Source: %s / %s\n%d guild characters / %d player accounts\n%d history events / %d raids\nReplaces %s with this snapshot.',bundle.profile,date('%Y-%m-%d %H:%M',summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids,A.Group.LocalStore().profile),4)
         end)
     end,true)
-    local page=S.CreateSection(f,'Display & Tools',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label); U.pages.Settings=page
+    local page=S.CreateSection(f,'Display & Tools',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label,nil,'Walnut'); U.pages.Settings=page
     local debugWidth=math.floor(PAGE_WIDTH*.44)
     local settings=CreateFrame('Frame',nil,page);settings:SetSize(debugWidth,L.contentHeight);settings:SetPoint('TOPLEFT');U.debugPanel=settings
     local toolWidth=math.floor((debugWidth-46)/2)
@@ -2921,6 +2941,7 @@ function U.RefreshTable()
         local r=i<=U.pageSize and rows[U.offset+i] or nil; b.row=r
         if r then
             b:Show(); b.bg:SetVertexColor(unpack(r.character==U.selected and {.29,.18,.085,1} or rosterRowColors[(i-1)%2+1]))
+            b.bg:SetAlpha(r.character==U.selected and .96 or .54)
             local class=classes[A.Compat.NameKey(r.character)] or r.class; r.class=class
             b.iconSource=A.Compat.ApplyClassIcon(b.icon,class)
             local vals={charLabel(r.character),r.player,r.pug and '—' or fmt(r.ep),r.pug and '—' or fmt(r.gp),r.pug and '—' or fmt(r.pr)}
@@ -3177,6 +3198,7 @@ function U.PaintHistory()
         if band.decay then row:SetFont(FONT_TITLE,12,'OUTLINE') end
         row:SetTextColor(unpack(band.decay and {1,.22,.22,1} or (band.folderID and C.gold or C.text)))
         band.bg:SetVertexColor(unpack(band.folderID and {.23,.145,.085,1} or (index%2==0 and {.16,.098,.06,1} or {.115,.07,.042,1})))
+        band.bg:SetAlpha(band.folderID and .72 or .52)
     end
     U.updatingHistorySlider=true
     U.historySlider:SetMinMaxValues(0,math.max(0,#list-HISTORY_ROWS));U.historySlider:SetValue(U.historyOffset)

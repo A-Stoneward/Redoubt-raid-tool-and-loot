@@ -253,6 +253,10 @@ wait('guild setup',function()return all(function(c)
     end
     return true
 end) end)
+if arg[1]=='artwork' then
+ assert(loadfile('tests/artwork.lua'))()(a)
+ return
+end
 if arg[1]=='raidpicker' then
  assert(loadfile('tests/raidPicker.lua'))()(a,chars[2],names[1],clock,wait)
  return

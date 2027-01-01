@@ -18,6 +18,20 @@ end
 local function rect(t,parent,a,x,y,b,xx,yy)
     t:SetPoint(a,parent,a,x,y); t:SetPoint(b,parent,b,xx,yy)
 end
+-- Paint the center only. Frame edges, icons and interactive controls stay independent.
+-- Reuse each file across panels; apply brightness and cropping only at creation time.
+local surfacePath='Interface\\AddOns\\RedoubtRaidTool\\Media\\Surfaces\\'
+local light={Shell=.88,Standings=.84,Control=1,Progress=1,Guild=.76,Loot=.86,History=.75,Consumes=.61,Study=.91,Walnut=1}
+function S.SetSurface(t,name,top,bottom)
+    local v=light[name]
+    t:SetTexture(surfacePath..name..'.tga')
+    t:SetTexCoord(0,1,top or 0,bottom or 1)
+    t:SetVertexColor(v,v,v,1)
+    return t
+end
+local function surface(parent,name,top,bottom)
+    return S.SetSurface(parent:CreateTexture(nil,'BACKGROUND'),name,top,bottom)
+end
 local function headerTexture(parent,r,layer,flipY,flipX)
     local t=parent:CreateTexture(nil,layer or 'BACKGROUND')
     t:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\HeaderReference.tga')
@@ -42,7 +56,7 @@ function S.CreateHeaderBorder(parent,edge,cornerWidth,cornerHeight)
 end
 function S.CreateHeader(parent)
     local parts=S.CreateHeaderBorder(parent)
-    parts.center=headerTexture(parent,{620,44,890,106});rect(parts.center,parent,'TOPLEFT',12,-10,'BOTTOMRIGHT',-12,10)
+    parts.center=surface(parent,'Walnut',.39,.46);rect(parts.center,parent,'TOPLEFT',12,-10,'BOTTOMRIGHT',-12,10)
     parent.headerSkin=parts;return parts
 end
 function S.CreateHeaderClose(parent,onClick)
@@ -68,10 +82,11 @@ local function panelTexture(parent,r,layer)
     t:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\PanelReference.tga')
     t:SetTexCoord(r[1]/512,r[3]/512,r[2]/1024,r[4]/1024); return t
 end
-function S.CreateContentPanel(parent)
+function S.CreateContentPanel(parent,art)
     local parts=S.CreateHeaderBorder(parent,6,16,12)
-    local bg=texture(parent,'center','BACKGROUND')
-    bg:SetVertexColor(.40,.27,.165,1);rect(bg,parent,'TOPLEFT',5,-5,'BOTTOMRIGHT',-5,5)
+    local bg=art and surface(parent,art) or texture(parent,'center','BACKGROUND')
+    if not art then bg:SetVertexColor(.40,.27,.165,1) end
+    rect(bg,parent,'TOPLEFT',5,-5,'BOTTOMRIGHT',-5,5)
     parts.center=bg;parent.contentSkin=parts;return parts
 end
 function S.CreateInset(parent)
@@ -87,9 +102,6 @@ function S.CreateInset(parent)
         parts[i]=t
     end
     return parts
-end
-function S.CreateRosterPanel(parent)
-    return S.CreateContentPanel(parent)
 end
 function S.CreateRosterHeading(b)
     local bg=headerTexture(b,{620,44,890,106}); bg:SetAllPoints()
@@ -108,7 +120,7 @@ end
 function S.CreateNineSlicePanel(parent)
     local e=S.theme.borderSize
     local f=S.CreateHeaderBorder(parent,e,S.theme.cornerSize,20)
-    f.center=texture(parent,'center');f.center:SetVertexColor(.41,.275,.17,1)
+    f.center=surface(parent,'Shell')
     rect(f.center,parent,'TOPLEFT',e,-e,'BOTTOMRIGHT',-e,e)
     parent.skin=f;return f
 end
@@ -201,10 +213,12 @@ function S.CreateSidebarItem(b,id)
 end
 
 S.sectionIcons={control='RaidControlIcon',bosses='BossProgressIcon',attendance='AttendanceSnapshotIcon'}
-function S.CreateSection(parent,title,x,y,w,h,label,icon)
-    local p=CreateFrame('Frame',nil,parent); p:SetSize(w,h); p:SetPoint('TOPLEFT',x,-y); S.CreateContentPanel(p)
+local sectionArt={control='Control',bosses='Progress',attendance='Walnut'}
+function S.CreateSection(parent,title,x,y,w,h,label,icon,art)
+    local p=CreateFrame('Frame',nil,parent); p:SetSize(w,h); p:SetPoint('TOPLEFT',x,-y)
+    S.CreateContentPanel(p,art or sectionArt[icon])
     local head=CreateFrame('Frame',nil,p); head:SetPoint('TOPLEFT',4,-4); head:SetPoint('TOPRIGHT',-4,-4); head:SetHeight(32)
-    local bg=headerTexture(head,{620,44,890,106});bg:SetAllPoints()
+    local bg=surface(head,'Walnut',.56,.64);bg:SetAllPoints()
     local line=solid(head,0,31,w-8,1,{.40,.27,.13,1})
     if icon then
         p.headerIcon=head:CreateTexture(nil,'ARTWORK')
@@ -229,8 +243,7 @@ function S.CreateSidebar(parent,items,button,onSelect)
     local right=headerTexture(parent,{9,48,40,104},'BORDER',false,true);rect(right,parent,'TOPRIGHT',0,0,'BOTTOMRIGHT',0,0);right:SetWidth(12)
     local footerHeight=132
     local footer=CreateFrame('Frame',nil,parent);footer:SetPoint('BOTTOMLEFT',10,5);footer:SetPoint('BOTTOMRIGHT',-10,5);footer:SetHeight(footerHeight)
-    footer.bg=footer:CreateTexture(nil,'BACKGROUND');footer.bg:SetAllPoints();footer.bg:SetTexture('Interface\\Buttons\\WHITE8X8')
-    footer.bg:SetVertexColor(.12,.075,.045,.92)
+    footer.bg=surface(footer,'Walnut',.25,.84);footer.bg:SetAllPoints()
     local separator=footer:CreateTexture(nil,'BORDER');separator:SetTexture('Interface\\Buttons\\WHITE8X8')
     separator:SetPoint('TOPLEFT',0,0);separator:SetPoint('TOPRIGHT',0,0);separator:SetHeight(2);separator:SetVertexColor(.48,.32,.17,1)
     local available=math.max(1,parent:GetHeight()-footerHeight-26)
@@ -240,7 +253,7 @@ function S.CreateSidebar(parent,items,button,onSelect)
     scroll:SetScrollChild(body); local out={}
     for i,item in ipairs(items) do local id=item.id; out[id]=S.CreateSidebarItem(button(body,item.caption or item.title,0,(i-1)*h,body:GetWidth(),h,function() onSelect(id) end,false,S.theme.sidebarFontSize),id) end
     scroll:EnableMouseWheel(true); scroll:SetScript('OnMouseWheel',function(self,delta) self:SetVerticalScroll(math.max(0,math.min(math.max(0,body:GetHeight()-available),self:GetVerticalScroll()-delta*36))) end)
-    return out
+    return out,footer
 end
 function S.StackSections(parent,spec,builders)
     local out={}; local y=0

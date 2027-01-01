@@ -65,7 +65,7 @@ function T.ShowAudit(days) T.auditDays=days;T.Select('audit') end
 function T.Build(f,L,U)
     local W=U.W;T.W=W;local S=A.Skin
     local width=L.width-L.contentX-22;local height=L.contentHeight
-    local page=S.CreateSection(f,'Officer Tools',L.contentX,L.contentY,width,height,W.label);T.page=page
+    local page=S.CreateSection(f,'Officer Tools',L.contentX,L.contentY,width,height,W.label,nil,'Study');T.page=page
     -- Keep tool controls together in their own coordinate space under the full-size heading.
     local scale=1.65
     local body=CreateFrame('Frame',nil,page);body:SetScale(scale);body:SetPoint('TOPLEFT')
