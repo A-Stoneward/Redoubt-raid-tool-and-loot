@@ -23,6 +23,8 @@ jobs:
           set -euo pipefail
           version=$(sed -n 's/^## Version: *//p' RedoubtRaidTool/RedoubtRaidTool.toc | tr -d '\r')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          core_version=$(sed -n "s/^A.version='\([^']*\)'$/\1/p" RedoubtRaidTool/Core.lua | head -n 1)
+          [[ "$core_version" == "$version" ]] || { echo "TOC/Core version mismatch: $version / $core_version"; exit 1; }
           asset="RedoubtRaidTool-${version}-Forever.zip"
           python3 - "dist/$asset" <<'PY'
           import pathlib, subprocess, sys, zipfile
