@@ -13,7 +13,7 @@ local BOSS_MATRIX_ROW_HEIGHT=28
 local BOSS_MATRIX_VISIBLE_ROWS=20
 local BOSS_MATRIX_VIEW_HEIGHT=BOSS_MATRIX_ROW_HEIGHT*BOSS_MATRIX_VISIBLE_ROWS
 local PAGE_WIDTH=WINDOW_WIDTH-L.contentX-22
-local C={bg={.092,.056,.034,1},panel={.135,.083,.051,1},row={.175,.108,.066,1},line={.34,.225,.135,1},red={.58,.19,.12,1},gold={.89,.70,.39,1},text={.96,.91,.81,1},muted={.77,.68,.55,1}}
+local C={bg={.092,.056,.034,1},panel={.135,.083,.051,1},row={.175,.108,.066,1},line={.34,.225,.135,1},gold={.89,.70,.39,1},text={.96,.91,.81,1},muted={.77,.68,.55,1}}
 C.heading={.97,.84,.64,1}
 C.sorted={1,.75,.30,1}
 local FONT='Fonts\\FRIZQT__.TTF'
@@ -74,18 +74,16 @@ function U.MainWarning(names,stacked)
     else f:SetPoint('TOP',UIParent,'CENTER',0,168) end
     f:Show()
 end
-local function button(parent,text,x,y,w,h,fn,accent,size,raidTab)
+local function button(parent,text,x,y,w,h,fn,accent,size,style)
     local b=CreateFrame('Button',nil,parent); b:SetSize(w,h or 30); b:SetPoint('TOPLEFT',x,-y)
-    b.base=accent and C.red or C.row; b.bg=fill(b,b.base)
     local inset=w<50 and 2 or 10
     size=size or 16
-    b.caption=label(b,text,inset,((h or 30)-size-8)/2,w-inset*2,size,{240/255,233/255,223/255,1})
+    b.caption=label(b,text,inset,((h or 30)-size-8)/2,w-inset*2,size,C.text)
     b.caption:SetJustifyH('CENTER'); b:SetScript('OnClick',fn)
-    if raidTab then S.CreateRaidTab(b)
-    elseif (h or 30)>=24 then S.CreateTab(b)
-    else
-        b:SetScript('OnEnter',function(self) self.bg:SetVertexColor(.31,.19,.115,1) end)
-        b:SetScript('OnLeave',function(self) self.bg:SetVertexColor(unpack(self.active and C.red or self.base)) end)
+    if style=='raid' then
+        b.bg=fill(b,C.row);S.CreateRaidTab(b)
+    elseif style~='sidebar' then
+        S.CreateControl(b,accent and 'primary')
     end
     return b
 end
@@ -95,68 +93,22 @@ local function tableHeading(parent,x,y,w,h,columns)
     S.CreateRosterHeading(head,columns)
     return head
 end
--- Slice the supplied art: borders, icons and live text scale independently.
-local actionArt={
-    StartRaid={icon={4,217,280,549},blank={4,560,144,820}},
-    BreakTime={icon={288,217,569,521},blank={152,560,242,820}},
-    RaidMonitor={icon={577,217,879,459},blank={250,560,360,800}},
-    EndRaid={icon={887,217,1159,485},blank={368,560,558,840}},
-}
-local actionEdges={
-    [1]={1167,217,1267,317},
-    [2]={4,4,1797,104},
-    [3]={1275,217,1375,317},
-    [4]={1383,217,1483,541},
-    [6]={1491,217,1591,541},
-    [7]={1599,217,1699,317},
-    [8]={4,110,1797,210},
-    [9]={1707,217,1807,317},
+-- Preserve the raid action symbols independently from the button material.
+local actionIcons={
+    StartRaid={4,217,280,549},BreakTime={288,217,569,521},
+    RaidMonitor={577,217,879,459},EndRaid={887,217,1159,485},
 }
 local function imageButton(parent,asset,title,y,fn)
-    local b=CreateFrame('Button',nil,parent); b:SetSize(L.utilityWidth-28,50); b:SetPoint('TOPLEFT',14,-y)
-    local source=actionArt[asset];local path='Interface\\AddOns\\RedoubtRaidTool\\Media\\ActionAtlas.tga'
-    local function piece(r,layer)
-        local t=b:CreateTexture(nil,layer or 'BORDER');t:SetTexture(path)
-        t:SetTexCoord(r[1]/2048,r[3]/2048,r[2]/1024,r[4]/1024);t:SetVertexColor(1,1,1,1);return t
-    end
-    local borderTint=({StartRaid={.62,.72,.34,1},BreakTime={.86,.62,.28,1},RaidMonitor={.62,.68,.58,1},EndRaid={.78,.69,.52,1}})[asset]
-    local edge=8;local w,h=b:GetWidth(),b:GetHeight()
-    b.art=piece(source.blank,'BACKGROUND');b.art:SetAllPoints()
-    b.border={}
-    local dx={0,edge,w-edge,w};local dy={0,edge,h-edge,h}
-    for row=1,3 do for col=1,3 do if row~=2 or col~=2 then
-        -- One shared bevel gives every color exactly the same frame geometry.
-        local t=piece(actionEdges[(row-1)*3+col],'BORDER')
-        t:SetDesaturated(true);t:SetVertexColor(unpack(borderTint))
-        t:SetPoint('TOPLEFT',dx[col],-dy[row]);t:SetSize(dx[col+1]-dx[col],dy[row+1]-dy[row])
-        b.border[#b.border+1]=t
-    end end end
-    local r=source.icon;local iw,ih=r[3]-r[1],r[4]-r[2];local scale=32/math.max(iw,ih)
-    b.icon=piece(r,'ARTWORK');b.icon:SetSize(iw*scale,ih*scale);b.icon:SetPoint('CENTER',b,'LEFT',34,0)
-    if asset=='RaidMonitor' then b.icon:SetDesaturated(true);b.icon:SetVertexColor(.78,.68,.49,1) end
-    b.caption=label(b,title,62,11,w-80,20,C.text);b.caption:SetJustifyH('LEFT');b.actionTitle=title
-    -- Fine inner bevel and restrained hover/press feedback, shared by all actions.
-    b.innerLight=b:CreateTexture(nil,'ARTWORK');b.innerLight:SetTexture('Interface\\Buttons\\WHITE8X8')
-    b.innerLight:SetPoint('TOPLEFT',10,-9);b.innerLight:SetSize(w-20,1);b.innerLight:SetVertexColor(unpack(borderTint));b.innerLight:SetAlpha(.35)
-    b.innerShadow=b:CreateTexture(nil,'ARTWORK');b.innerShadow:SetTexture('Interface\\Buttons\\WHITE8X8')
-    b.innerShadow:SetPoint('BOTTOMLEFT',10,9);b.innerShadow:SetSize(w-20,1);b.innerShadow:SetVertexColor(0,0,0,.55)
-    b.highlight=b:CreateTexture(nil,'ARTWORK');b.highlight:SetTexture('Interface\\Buttons\\WHITE8X8')
-    b.highlight:SetPoint('TOPLEFT',9,-10);b.highlight:SetPoint('BOTTOMRIGHT',-9,10)
-    b.highlight:SetVertexColor(borderTint[1],borderTint[2],borderTint[3],.10);b.highlight:Hide()
-    local function release(self)
-        self.art:SetVertexColor(1,1,1,1)
-        self.caption:ClearAllPoints();self.caption:SetPoint('TOPLEFT',62,-11)
-    end
-    b:SetScript('OnEnter',function(self) self.highlight:Show();self.caption:SetTextColor(1,.96,.86,1) end)
-    b:SetScript('OnLeave',function(self) self.highlight:Hide();self.caption:SetTextColor(unpack(C.text));release(self) end)
-    b:SetScript('OnMouseDown',function(self) self.art:SetVertexColor(.7,.7,.7,1);self.caption:ClearAllPoints();self.caption:SetPoint('TOPLEFT',63,-12) end)
-    b:SetScript('OnMouseUp',release)
-    b:SetScript('OnHide',function(self) self.highlight:Hide();self.caption:SetTextColor(unpack(C.text));release(self) end)
+    local b=CreateFrame('Button',nil,parent)
+    b:SetSize(L.utilityWidth-28,50);b:SetPoint('TOPLEFT',14,-y)
+    b.caption=label(b,title,66,11,b:GetWidth()-84,20,C.text);b.actionTitle=title
+    S.CreateControl(b,asset)
+    S.CreateActionIcon(b,actionIcons[asset])
     b:SetScript('OnClick',fn)
     return b
 end
 local function enabled(b,on)
-    if on then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(.35) end
+    if on then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(b.controlSkin and .52 or .35) end
 end
 local function input(parent,x,y,w,h,value,multi)
     local p=box(parent,x,y,w,h or 30,{.115,.07,.042,1})
@@ -167,10 +119,42 @@ local function input(parent,x,y,w,h,value,multi)
     e:SetScript('OnEnterPressed',function(self) self:ClearFocus() end)
     return e,p
 end
+-- Text editors can scroll from the caret as well as the wheel, arrows or thumb.
+-- Keep one source of truth for the viewport and never feed a thumb update back.
+local function textScrollBar(s,p)
+    local bar=CreateFrame('Slider',nil,p);s.cozyBar=bar
+    bar:SetPoint('TOPRIGHT',-9,-30);bar:SetSize(18,p:GetHeight()-60)
+    bar:SetOrientation('VERTICAL');S.CreateSlider(bar,16,36)
+    local maximum,mirroring=0,false
+    local function move(y)
+        y=math.max(0,math.min(y,maximum))
+        if y~=s:GetVerticalScroll() then s:SetVerticalScroll(y) end
+    end
+    local function wheel(_,delta) move(s:GetVerticalScroll()-delta*42) end
+    local up=S.CreateScrollArrow(p,true,function() move(s:GetVerticalScroll()-14) end)
+    local down=S.CreateScrollArrow(p,false,function() move(s:GetVerticalScroll()+14) end)
+    for _,f in ipairs({s,bar,up,down}) do
+        f:EnableMouseWheel(true);f:SetScript('OnMouseWheel',wheel)
+    end
+    local function mirror(_,y)
+        mirroring=true;bar:SetValue(y);mirroring=false
+        enabled(up,y>0);enabled(down,y<maximum)
+    end
+    local function range(_,x,y)
+        maximum=math.max(0,y or 0)
+        mirroring=true;bar:SetMinMaxValues(0,maximum);mirroring=false
+        bar:EnableMouse(maximum>0);bar:SetAlpha(maximum>0 and 1 or .35)
+        move(s:GetVerticalScroll());mirror(s,s:GetVerticalScroll())
+    end
+    bar:SetScript('OnValueChanged',function(_,y) if not mirroring then move(y) end end)
+    s:SetScript('OnVerticalScroll',mirror);s:SetScript('OnScrollRangeChanged',range)
+    range(s,0,0)
+end
 local function scrollText(parent,x,y,w,h)
     local p=box(parent,x,y,w,h,C.panel)
     p.bg:SetAlpha(.48)
-    local s=CreateFrame('ScrollFrame',nil,p,'UIPanelScrollFrameTemplate'); s:SetPoint('TOPLEFT',12,-12); s:SetPoint('BOTTOMRIGHT',-30,12)
+    local s=CreateFrame('ScrollFrame',nil,p);s:SetPoint('TOPLEFT',12,-12);s:SetPoint('BOTTOMRIGHT',-30,12)
+    textScrollBar(s,p)
     local e=CreateFrame('EditBox',nil,s); e:SetMultiLine(true); e:SetAutoFocus(false); typography(e,14,'body')
     e:SetWidth(w-50); e:SetHeight(h-24); e:SetMaxLetters(0); e:SetScript('OnEscapePressed',function(self) self:ClearFocus() end)
     e:SetScript('OnTextChanged',function(self) s:UpdateScrollChildRect() end)
@@ -430,7 +414,7 @@ function U.CreateMonitor()
     druidDrag:SetScript('OnDragStart',drag:GetScript('OnDragStart'));druidDrag:SetScript('OnDragStop',drag:GetScript('OnDragStop'))
     druidDrag:SetScript('OnMouseUp',restyle)
     local grip=monitorFrame('Button',f);f.grip=grip;grip:SetSize(10,10);grip:SetPoint('BOTTOMLEFT')
-    grip.art=grip:CreateTexture(nil,'ARTWORK');grip.art:SetAllPoints();grip.art:SetTexture('Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up');grip.art:SetTexCoord(1,0,0,1);grip.art:SetVertexColor(unpack(C.gold));grip.art:SetAlpha(.5)
+    grip.art=S.CreateGrip(grip,true);grip.art:SetAlpha(.5)
     grip:RegisterForDrag('LeftButton')
     grip:SetScript('OnDragStart',function()
         local x,y=GetCursorPosition();local scale=f:GetScale();local unit=UIParent:GetEffectiveScale()
@@ -486,6 +470,7 @@ function U.CreateMinimapButton()
     b:SetFrameLevel(Minimap:GetFrameLevel()+8)
     b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetPoint('TOPLEFT',3,-3);b.icon:SetPoint('BOTTOMRIGHT',-3,3)
     b.icon:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\RedoubtEmblem.tga')
+    S.CreateIconGlow(b,b.icon,'Interface\\AddOns\\RedoubtRaidTool\\Media\\RedoubtEmblem.tga')
     b:SetScript('OnClick',function() U.Toggle() end)
     b:SetScript('OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Redoubt Raid Tool')
@@ -520,8 +505,7 @@ end
 function U.CreateResizeGrip()
     local b=CreateFrame('Button',nil,U.frame);U.resizeGrip=b
     b:SetSize(24,24);b:SetPoint('BOTTOMRIGHT',-4,4);b:SetFrameLevel(U.frame:GetFrameLevel()+5)
-    b.art=b:CreateTexture(nil,'ARTWORK');b.art:SetAllPoints()
-    b.art:SetTexture('Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up')
+    b.art=S.CreateGrip(b)
     b:RegisterForDrag('LeftButton');b:SetScript('OnDragStart',U.BeginResize)
     b:SetScript('OnDragStop',function() U.ResizeAtCursor();U.StopResize() end)
     b:SetScript('OnMouseUp',function() U.ResizeAtCursor();U.StopResize() end)
@@ -593,8 +577,7 @@ local function buildRaidChoice(panel,index,instance,x,width)
     local path='Interface\\AddOns\\RedoubtRaidTool\\Media\\Raids\\'..instance.icon..'.tga'
     b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetTexture(path)
     b.icon:SetSize(304,304);b.icon:SetPoint('TOP',0,0)
-    local glow=b:CreateTexture(nil,'HIGHLIGHT')
-    glow:SetTexture(path);glow:SetAllPoints(b.icon);glow:SetBlendMode('ADD');glow:SetAlpha(.18)
+    S.CreateIconGlow(b,b.icon,path)
     b.caption=label(b,instance.name,0,310,width,23,C.gold,'section')
     b.caption:SetJustifyH('CENTER')
     label(b,instance.size..' players',0,346,width,16,C.muted):SetJustifyH('CENTER')
@@ -886,7 +869,7 @@ local function attendanceStatus(parent,x,y,w,h)
     local f=box(parent,x,y,w,h,C.bg)
     f.bg:SetAlpha(.46)
     f.cross=label(f,'X',12,8,30,26,{1,.22,.18,1});f.cross:SetJustifyH('CENTER')
-    local base,check=S.CreateBossCheck(f);base:Hide();f.check=check
+    local base,check=S.CreateBossCheck(f,true);base:Hide();f.check=check
     check:ClearAllPoints();check:SetPoint('TOPLEFT',12,-10);check:SetSize(28,28)
     f.title=label(f,'',50,h<60 and 2 or 10,w-62,14,C.text,'helper')
     f.details=label(f,'',50,h<60 and 26 or 38,w-62,12,C.muted);f.details:SetHeight(math.max(20,h-40));f.details:SetWordWrap(true)
@@ -1023,7 +1006,7 @@ function U.BuildTable(parent)
     U.rows={}
     for i=1,U.pageSize do
         local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12,-(80+(i-1)*rowHeight)); b:SetSize(rosterWidth,rowHeight)
-        b.bg=fill(b,C.row)
+        b.bg=fill(b,C.row);S.CreateHighlight(b)
         S.CreateRosterRow(b,columns)
         b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(30,30); b.icon:SetPoint('LEFT',5,0)
         b.cells={}
@@ -1401,8 +1384,7 @@ local function buildCompetition(p,width,height)
         row.mark=row:CreateTexture(nil,'ARTWORK');row.mark:SetTexture(FLAT)
         row.mark:SetSize(3,rowHeight-1);row.mark:SetPoint('TOPLEFT')
         row.pick=CreateFrame('Button',nil,row);row.pick:SetAllPoints(row)
-        local hover=row.pick:CreateTexture(nil,'HIGHLIGHT');hover:SetAllPoints();hover:SetTexture(FLAT)
-        hover:SetVertexColor(1,.83,.5,.1)
+        S.CreateHighlight(row.pick)
         row.pick:SetScript('OnClick',function()
             if row.character then A.Safe(function() A.Loot.Assign(assert(p.manageSession()),row.character) end) end
         end)
@@ -1412,9 +1394,7 @@ local function buildCompetition(p,width,height)
     p.noBids:SetJustifyH('CENTER')
     p.slider=CreateFrame('Slider',nil,panel);p.slider:SetSize(14,visibleRows*rowHeight)
     p.slider:SetPoint('TOPRIGHT',-16,-rowY);p.slider:SetOrientation('VERTICAL')
-    fill(p.slider,C.bg);S.CreateInset(p.slider)
-    local thumb=p.slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(12,32)
-    thumb:SetTexture(FLAT);thumb:SetVertexColor(.55,.47,.30,1);p.slider:SetThumbTexture(thumb)
+    S.CreateSlider(p.slider,12,32)
     p.slider:SetMinMaxValues(0,0);p.slider:SetValueStep(1);p.slider:SetObeyStepOnDrag(true)
     p.slider:SetScript('OnValueChanged',function(_,v)
         if not p.updating then p.offset=math.floor(v+.5);U.RefreshLootView(p,p.offer) end
@@ -1662,6 +1642,7 @@ function U.BuildLoot(parent)
     for i=1,15 do
         local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-58,40);row:SetPoint('TOPLEFT',18,-(126+(i-1)*40))
         fill(row,i%2==0 and C.bg or C.row):SetAlpha(.66);S.CreateRosterRow(row,lootColumns)
+        S.CreateHighlight(row)
         row.cells={}
         for j,col in ipairs(lootColumns) do
             local inset=j==4 and 44 or 10
@@ -1711,9 +1692,7 @@ function U.BuildLoot(parent)
     p:SetScript('OnHide',function() if p.detail then p.detail:Hide() end end)
     local slider=CreateFrame('Slider',nil,p);U.lootSlider=slider
     slider:SetSize(18,15*40);slider:SetPoint('TOPRIGHT',-19,-126);slider:SetOrientation('VERTICAL')
-    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
-    thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
+    S.CreateSlider(slider,16,42)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
         if U.updatingLootSlider then return end
@@ -1784,6 +1763,7 @@ function U.BuildDrop(parent)
     for i=1,DROP_ROWS do
         local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',12,-(82+(i-1)*28));row:SetSize(w,28)
         fill(row,i%2==0 and C.bg or C.row):SetAlpha(.66);S.CreateRosterRow(row,columns);row.cells={}
+        S.CreateHighlight(row)
         for j,col in ipairs(columns)do row.cells[j]=label(row,'',col[2]+8,3,col[3]-16,12,C.text,'helper')end
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(22,22);row.icon:SetPoint('TOPLEFT',300,-3)
         row.bossIcon=row:CreateTexture(nil,'ARTWORK');row.bossIcon:SetSize(22,22);row.bossIcon:SetPoint('TOPLEFT',90,-3)
@@ -1806,8 +1786,7 @@ function U.BuildDrop(parent)
     U.dropEmpty=label(p,'',30,140,L.contentWidth-60,14,C.muted);U.dropEmpty:SetJustifyH('CENTER')
     U.dropCount=label(p,'',20,662,L.contentWidth-40,12,C.muted)
     local slider=CreateFrame('Slider',nil,p);U.dropSlider=slider;slider:SetSize(16,DROP_ROWS*28);slider:SetPoint('TOPRIGHT',-14,-82);slider:SetOrientation('VERTICAL')
-    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(14,36);thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
+    S.CreateSlider(slider,14,36)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)if not U.updatingDropSlider then U.dropOffset=math.floor(value+.5);U.RefreshDrop()end end)
     local function scroll(_,delta)U.dropOffset=math.max(0,math.min(math.max(0,(U.dropTotal or 0)-DROP_ROWS),U.dropOffset-delta*3));U.RefreshDrop()end
@@ -1915,10 +1894,8 @@ function U.BuildConsumables(parent)
     local caption=label(footer,'',524,24,177,14,C.muted)
     local slider=CreateFrame('Slider',nil,footer);p.iconSize=slider
     slider:SetSize(242,16);slider:SetPoint('TOPLEFT',697,-28);slider:SetOrientation('HORIZONTAL')
-    fill(slider,C.bg);S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(12,20)
-    thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.85,.72,.44,1)
-    slider:SetThumbTexture(thumb);slider:SetMinMaxValues(alerts.MinIconSize,alerts.MaxIconSize)
+    S.CreateSlider(slider,12,20,true)
+    slider:SetMinMaxValues(alerts.MinIconSize,alerts.MaxIconSize)
     slider:SetValueStep(1);slider:SetObeyStepOnDrag(true)
     local function refreshSize()
         caption:SetText('Icon size: '..alerts.IconSize()..' px')
@@ -1928,7 +1905,7 @@ function U.BuildConsumables(parent)
     local hint=label(footer,'Drag icons',969,24,110,14,C.gold,'helper');hint:Hide()
     local function edit(on)
         alerts.SetEditing(on);hint:SetShown(on)
-        p.moveIcons.caption:SetText(on and 'Lock icons' or 'Move icons')
+        S.SetToggle(p.moveIcons,on,'Lock icons','Move icons')
     end
     p.moveIcons=button(footer,'Move icons',1080,16,150,39,function() edit(not alerts.Editing()) end,false,14)
     p.resetIcons=button(footer,'Reset',1242,16,113,39,function()
@@ -2002,6 +1979,7 @@ function U.BuildConsumables(parent)
     end
     local function row(parent,x,y,w,h)
         local b=CreateFrame('Button',nil,parent);b:SetSize(w,h-1);b:SetPoint('TOPLEFT',x,-y);b.bg=fill(b,C.row)
+        S.CreateHighlight(b)
         b.line=b:CreateTexture(nil,'ARTWORK');b.line:SetTexture('Interface\\Buttons\\WHITE8X8')
         b.line:SetVertexColor(unpack(C.gold));b.line:SetPoint('TOPLEFT',0,0);b.line:SetSize(3,h-1);b.line:Hide()
         return b
@@ -2047,14 +2025,10 @@ function U.BuildConsumables(parent)
         b:SetScript('OnClick',function()choose(b.r)end)
     end
     local function pager(f)
-        local bar=f:CreateTexture(nil,'OVERLAY');bar:SetTexture('Interface\\Buttons\\WHITE8X8')
-        bar:SetVertexColor(unpack(C.gold))
+        local indicator=S.CreatePageIndicator(f)
         return function(start,height,field,n,limit)
             local pos=math.max(0,math.min(p[field] or 0,n-limit));p[field]=pos
-            bar:SetShown(n>limit)
-            if n>limit then
-                bar:ClearAllPoints();bar:SetPoint('TOPRIGHT',-6,-start-height*pos/n);bar:SetSize(4,height*limit/n)
-            end
+            indicator(start,height,pos,n,limit)
             return pos
         end
     end
@@ -2156,7 +2130,11 @@ function U.BuildConsumables(parent)
         local c=D.classes[ci];local sp=c[si]
         choice(classBtn,c[1],c[1]);choice(specBtn,sp[1],nil,sp)
         specMenu:SetHeight((#c-1)*specBtn:GetHeight())
-        for i,b in ipairs(specs) do local entry=c[i+1];b:SetShown(entry~=nil);if entry then choice(b,entry[1],nil,entry) end end
+        for i,b in ipairs(classes) do S.SetButtonState(b,i==ci) end
+        for i,b in ipairs(specs) do
+            local entry=c[i+1];b:SetShown(entry~=nil)
+            if entry then choice(b,entry[1],nil,entry);S.SetButtonState(b,i+1==si) end
+        end
         p.zone=preparationRaid()
         local staff
         if c[1]=='Mage' then staff=A.Compat.PlayerHasStaff() end
@@ -2219,6 +2197,7 @@ function U.BuildBuffCheck(parent)
         b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(20,20);b.icon:SetPoint('TOP',0,-2);b.icon:SetTexture(col.icon)
         local t=label(b,col.short,0,21,cellWidth,10,C.heading);t:SetHeight(26);t:SetJustifyH('CENTER')
         b.activeCount=label(b,'',0,46,cellWidth,11,C.gold);b.activeCount:SetHeight(17);b.activeCount:SetJustifyH('CENTER')
+        S.CreateHighlight(b)
         b.tipTitle=col.title;b:SetScript('OnEnter',buffTooltip);b:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.buffHeaders[i]=b
     end
@@ -2409,6 +2388,7 @@ function U.BuildGuild(parent)
     for i=1,GUILD_PAGE_SIZE do
         local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',18,-(48+(i-1)*42));row:SetSize(guildWidth,42)
         row.bg=fill(row,rosterRowColors[(i-1)%2+1]);row.bg:SetAlpha(.48);S.CreateRosterRow(row,guildColumns)
+        S.CreateHighlight(row)
         row.cells={};row.altIcons={}
         for _,j in ipairs({2,3,5,6,7,8}) do
             local col=guildColumns[j];row.cells[j]=label(row,'',col[2]+10,10,col[3]-20,15,C.text,'helper')
@@ -2416,6 +2396,7 @@ function U.BuildGuild(parent)
         end
         row.primary=CreateFrame('Button',nil,row);row.primary:SetSize(32,32);row.primary:SetPoint('LEFT',16,0)
         row.primary.icon=row.primary:CreateTexture(nil,'ARTWORK');row.primary.icon:SetAllPoints()
+        S.CreateHighlight(row.primary)
         row.primary:SetScript('OnEnter',guildCharacterTooltip);row.primary:SetScript('OnLeave',function() GameTooltip:Hide() end)
         row.manage=button(row,'Remove profile',guildColumns[4][2]+8,6,152,30,function() manageProfile(row) end,nil,13)
         row.manage:Hide()
@@ -2461,9 +2442,7 @@ function U.BuildGuild(parent)
     U.guildUnlinked:Hide()
     local slider=CreateFrame('Slider',nil,p);U.guildSlider=slider
     slider:SetSize(18,GUILD_PAGE_SIZE*42);slider:SetPoint('TOPRIGHT',-20,-48);slider:SetOrientation('VERTICAL')
-    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
-    thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
+    S.CreateSlider(slider,16,42)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
         if U.updatingGuildSlider then return end
@@ -2479,9 +2458,9 @@ function U.RefreshGuild()
         (A.Sync.notesScanned or directory.observed or (directory.metrics and (directory.metrics.wait=='complete' or directory.metrics.wait=='same directory')))
     local rows=A.Model.AccountRows(A.Data(),A.GuildMembers(),U.accountView,U.guildSearch:GetText(),ready)
     local manage=U.accountView=='unlinked' and ready and A.Access.CanEdit(A.Data())
-    U.guildAccounts.caption:SetText(U.accountView and 'Guild members' or 'Show all accounts')
+    S.SetToggle(U.guildAccounts,U.accountView~=nil,'Guild members','Show all accounts')
     U.guildUnlinked:SetShown(U.accountView~=nil)
-    U.guildUnlinked.caption:SetText(U.accountView=='unlinked' and 'All accounts' or 'Unlinked only')
+    S.SetToggle(U.guildUnlinked,U.accountView=='unlinked','All accounts','Unlinked only')
     for _,row in ipairs(rows) do row.addon=A.Versions.Status(row) end
     table.sort(rows,function(a,b)
         local av,bv=guildSortValue(a,U.guildSort),guildSortValue(b,U.guildSort)
@@ -2514,6 +2493,7 @@ function U.PaintGuild()
                 local b=row.altIcons[j]
                 if not b then
                     b=CreateFrame('Button',nil,row);b:SetSize(32,32);b:SetPoint('TOPLEFT',guildColumns[4][2]+10+(j-1)*36,-5)
+                    S.CreateHighlight(b)
                     b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetAllPoints()
                     b:SetScript('OnEnter',guildCharacterTooltip);b:SetScript('OnLeave',function() GameTooltip:Hide() end)
                     row.altIcons[j]=b
@@ -2579,8 +2559,7 @@ local function buildBossProgress(parent,y,h)
         local b=CreateFrame('Button',nil,panel)
         b:SetSize(BOSS_SIZE,BOSS_SIZE)
         b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetAllPoints()
-        b.highlight=b:CreateTexture(nil,'HIGHLIGHT');b.highlight:SetAllPoints()
-        b.highlight:SetBlendMode('ADD');b.highlight:SetAlpha(.2)
+        b.highlight=S.CreateIconGlow(b,b.icon)
         -- Keep the outline and green tick independent of the darkened portrait.
         b.outline=b:CreateTexture(nil,'ARTWORK',nil,1);b.outline:SetTexture(tick)
         b.outline:SetSize(46,46);b.outline:SetPoint('CENTER',0,-14);b.outline:SetVertexColor(0,0,0,1)
@@ -2631,6 +2610,7 @@ function U.Create()
     U.activeRaidLabel=label(header,'Active raid:',L.utilityX-145,44,100,16,C.text,'helper')
     U.activeRaidName=label(header,'None',L.utilityX-35,44,WINDOW_WIDTH-L.utilityX-22,16,{1,.65,.12,1},'body')
     local raids=CreateFrame('Button',nil,header);raids:SetPoint('LEFT',U.activeRaidLabel,'LEFT');raids:SetSize(216,28)
+    S.CreateHighlight(raids)
     raids:SetScript('OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_BOTTOM');GameTooltip:SetText('Open guild raids')
         local folders=A.Model.HistoryFolders(A.Data());local n=0
@@ -2656,10 +2636,10 @@ function U.Create()
     local shared=box(f,L.contentX,L.contentY,L.contentWidth,L.contentHeight,C.bg); U.shared=shared
     U.rosterTabs=box(shared,0,0,L.contentWidth,38,C.bg)
     shared.bg:Hide();U.rosterTabs.bg:Hide()
-    U.standingsTab=button(U.rosterTabs,'Standings',0,0,150,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
-    U.buffTab=button(U.rosterTabs,'Buff Check',154,0,150,38,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
-    U.dropTab=button(U.rosterTabs,'Drop',308,0,150,38,function() U.buffShown=false;U.dropShown=true;U.lootTabShown=false;U.Refresh() end,nil,nil,true)
-    U.lootTab=button(U.rosterTabs,'Active Loot Session',462,0,226,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=true;U.Refresh() end,nil,nil,true)
+    U.standingsTab=button(U.rosterTabs,'Standings',0,0,150,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,'raid')
+    U.buffTab=button(U.rosterTabs,'Buff Check',154,0,150,38,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,'raid')
+    U.dropTab=button(U.rosterTabs,'Drop',308,0,150,38,function() U.buffShown=false;U.dropShown=true;U.lootTabShown=false;U.Refresh() end,nil,nil,'raid')
+    U.lootTab=button(U.rosterTabs,'Active Loot Session',462,0,226,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=true;U.Refresh() end,nil,nil,'raid')
     U.BuildLootTab(shared)
     U.BuildDrop(shared)
     U.BuildBuffCheck(shared)
@@ -2704,6 +2684,7 @@ function U.Create()
     U.historyRows={};U.historyBands={}
     for i=1,HISTORY_ROWS do
         local row=CreateFrame('Button',nil,hist);row:SetPoint('TOPLEFT',18,-(98+(i-1)*HISTORY_ROW_HEIGHT));row:SetSize(PAGE_WIDTH-64,HISTORY_ROW_HEIGHT);row.bg=fill(row,C.bg);U.historyBands[i]=row
+        S.CreateHighlight(row)
         row:SetScript('OnClick',function(self) if self.folderID then U.ToggleHistoryGroup(self.folderID) end end)
         row:SetScript('OnEnter',function(self)
             if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');A.ItemPrice.Hyperlink(GameTooltip,self.item);GameTooltip:Show() end
@@ -2715,9 +2696,7 @@ function U.Create()
     end
     local slider=CreateFrame('Slider',nil,hist);U.historySlider=slider
     slider:SetSize(18,HISTORY_ROWS*HISTORY_ROW_HEIGHT);slider:SetPoint('TOPRIGHT',-20,-98);slider:SetOrientation('VERTICAL')
-    fill(slider,{.11,.067,.041,1});S.CreateInset(slider)
-    local thumb=slider:CreateTexture(nil,'OVERLAY');thumb:SetSize(16,42)
-    thumb:SetTexture('Interface\\Buttons\\WHITE8X8');thumb:SetVertexColor(.55,.47,.30,1);slider:SetThumbTexture(thumb)
+    S.CreateSlider(slider,16,42)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)
         if U.updatingHistorySlider then return end
@@ -2826,7 +2805,7 @@ function U.Create()
         if A.Sync then A.Print(A.Sync.MainStatus());A.Print(A.Sync.HistoryStatus());A.Print(A.Gossip.Status()) end
     end)
     U.measureButton=button(settings,'Measure sync: off',18,96,toolWidth,30,function()
-        A.HistorySync.Toggle();U.measureButton.caption:SetText(A.HistorySync.Enabled() and 'Measure sync: on' or 'Measure sync: off')
+        A.HistorySync.Toggle();S.SetToggle(U.measureButton,A.HistorySync.Enabled(),'Measure sync: on','Measure sync: off')
     end)
     button(settings,'Sync measurements',28+toolWidth,96,toolWidth,30,function()
         local h=A.HistorySync
@@ -2834,7 +2813,7 @@ function U.Create()
         U.helpEdit:SetText(txt);U.helpEdit:SetFocus();U.helpEdit:HighlightText()
     end)
     U.syncDebug=button(settings,'Sync debug: off',18,134,toolWidth,30,function()
-        A.SyncDebug.Toggle();U.syncDebug.caption:SetText(A.SyncDebug.Enabled() and 'Sync debug: on' or 'Sync debug: off')
+        A.SyncDebug.Toggle();S.SetToggle(U.syncDebug,A.SyncDebug.Enabled(),'Sync debug: on','Sync debug: off')
     end)
     button(settings,'Copy debug report',28+toolWidth,134,toolWidth,30,function()
         U.helpEdit:SetText(A.SyncDebug.Text());U.helpEdit:SetFocus();U.helpEdit:HighlightText()
@@ -3258,8 +3237,8 @@ function U.Refresh()
     local _,_,localRaid,remote=A.Drops.View(d)
     local activeRaid=localRaid or remote
     U.activeRaidName:SetText(activeRaid and activeRaid.name or 'None')
-    U.measureButton.caption:SetText(A.HistorySync.Enabled() and 'Measure sync: on' or 'Measure sync: off')
-    U.syncDebug.caption:SetText(A.SyncDebug.Enabled() and 'Sync debug: on' or 'Sync debug: off')
+    S.SetToggle(U.measureButton,A.HistorySync.Enabled(),'Measure sync: on','Measure sync: off')
+    S.SetToggle(U.syncDebug,A.SyncDebug.Enabled(),'Sync debug: on','Sync debug: off')
     if hasTable and U.tablePanel:IsShown() then U.RefreshTable() end
     if U.view=='Raid' then
         if U.lootTabShown then U.RefreshLootTab()

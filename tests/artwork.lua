@@ -61,6 +61,59 @@ return function(a)
             if active then surface(skin.selected,'History') else surface(b.bg,'Walnut') end
         end
     end
+    local function control(b)
+        assert(b.controlSkin and b.scripts.OnClick and b.bg.texture:find('Media\\Surfaces\\',1,true),
+            'Missing themed action '..b.caption:GetText())
+    end
+    local function controls()
+        control(ui.headerClose);control(ui.instancePicker.close)
+        control(ui.startButton);control(ui.breakButton);control(ui.monitorButton);control(ui.endButton)
+        for _,f in ipairs(frames) do
+            if f.kind=='Slider' then
+                local thumb=assert(f.sliderSkin and f.sliderSkin.thumb,'Missing Cozy thumb')
+                assert(thumb:GetParent()==f and thumb.texture and f.scripts.OnValueChanged)
+                assert(thumb:GetWidth()>0 and thumb:GetHeight()>0)
+                local value=f.val
+                f.scripts.OnEnter(f);f.scripts.OnLeave(f)
+                assert(f.val==value and f.sliderSkin.thumb==thumb)
+            elseif f.kind=='Button' and f.caption and f.bg and not f.tabSkin and not f.skinNormal then
+                -- Includes the small Tools commands, drop actions and inactive bid buttons.
+                control(f)
+            end
+        end
+    end
+    local function textScroll(edit)
+        local s=edit:GetParent()
+        local bar=assert(s.cozyBar,'No scrollbar on text editor')
+        assert(bar.kind=='Slider' and bar.sliderSkin and bar:IsVisible())
+        local up,down
+        for _,f in ipairs(frames) do
+            if f.kind=='Button' and f:GetParent()==bar:GetParent() then
+                if f:GetPoint()=='TOPRIGHT' then up=f end
+                if f:GetPoint()=='BOTTOMRIGHT' then down=f end
+            end
+        end
+        assert(up.controlSkin and down.controlSkin)
+        -- Reproduce the two native event callbacks omitted by the generic stub.
+        local pos=0
+        function s:GetVerticalScroll() return pos end
+        function s:SetVerticalScroll(y) pos=y;self.scripts.OnVerticalScroll(self,y) end
+        function bar:SetValue(y) self.val=y;self.scripts.OnValueChanged(self,y) end
+        s.scripts.OnScrollRangeChanged(s,0,180)
+        assert(not up:IsEnabled() and down:IsEnabled())
+        click(down);assert(pos>0 and pos==bar.val)
+        click(up);assert(pos==0 and pos==bar.val)
+        s.scripts.OnMouseWheel(s,-1);assert(pos>0 and pos==bar.val)
+        bar:SetValue(100);assert(pos==100)
+        edit.scripts.OnCursorChanged(edit,0,-20,1,14);assert(pos==20 and pos==bar.val)
+        edit.scripts.OnCursorChanged(edit,0,-s:GetHeight()-100,1,14)
+        assert(math.abs(pos-114)<.01 and pos==bar.val)
+        s.scripts.OnScrollRangeChanged(s,0,30)
+        assert(pos==30 and pos==bar.val and not down:IsEnabled())
+        s.scripts.OnScrollRangeChanged(s,0,0)
+        assert(pos==0 and bar.val==0 and not bar.mouse and not up:IsEnabled())
+        s.GetVerticalScroll,s.SetVerticalScroll,bar.SetValue=nil,nil,nil
+    end
     ui.Show('Raid')
     surface(ui.frame.skin.center,'Walnut')
     surface(ui.header.headerSkin.center,'Walnut')
@@ -106,28 +159,75 @@ return function(a)
     tabs(ui.lootTab)
     surface(ui.lootTabPanel.bg,'Loot')
     assert(not ui.bossPanel:IsVisible() and not ui.tablePanel:IsVisible())
-    -- The empty-session fixture normally hides the bidder table.
     local card=ui.lootTabPanel.card
-    card:Show();headings(card.right);card:Hide()
+    card:Show();headings(card.right)
+    -- Switch bids without sending anything. The current price and selection
+    -- must survive refreshing the offer and repainting all five buttons.
+    local me=a.Compat.Actor()
+    local offer={id='artwork',scope=a.Group.CurrentScope(),r={{me,'Main',1,'main',2}},kinds={},
+        s='bidding',i='item:16868',w='',e=a.Compat.Now()+10,owner=me,
+        price='80 GP MS / 8 GP OS',sitFactor=.25,pvpFactor=.1,minorFactor=.2}
+    -- This UI fixture has no active group. Supply the offer a group would select.
+    local activeOffer=a.Group.ActiveOffer
+    a.Group.ActiveOffer=function() return offer end
+    for _,kind in ipairs({'ms','sit','minor','os','pvp'}) do
+        offer.kinds[me]=kind
+        ui.RefreshLootView(card,offer)
+        for id,price in pairs({ms=80,sit=20,minor=16,os=8,pvp=8}) do
+            local b=card.bidButtons[id]
+            assert(b:IsVisible() and b.active==(id==kind) and b.price:GetText()==price..' GP',id)
+            surface(b.bg,id==kind and 'History' or 'Standings')
+        end
+    end
+    a.Group.ActiveOffer=activeOffer;card:Hide()
     click(ui.standingsTab)
     tabs(ui.standingsTab)
     assert(ui.bossPanel:IsVisible() and ui.tablePanel:IsVisible())
 
     local names={Guild='Guild',Loot='Loot',History='History',Tools='Study',Export='Study',Import='Study',Settings='Walnut'}
+    local editors={Tools=a.ToolsUI.output,Export=ui.exportEdit,Import=ui.importEdit,Settings=ui.helpEdit}
     for _,id in ipairs({'Guild','Loot','History','Consumables','Tools','Export','Import','Settings','Raid'}) do
         click(ui.nav[id])
         assert(ui.view==id and ui.nav[id].active and ui.pages[id]:IsVisible(),id)
         for other,page in pairs(ui.pages) do assert(page:IsVisible()==(other==id),other) end
         local page=ui.pages[id]
+        if editors[id] then textScroll(editors[id]) end
         if id=='Guild' or id=='Loot' or id=='Consumables' then headings(page) end
         if id=='Guild' then
             click(ui.guildHeaders[5]);assert(ui.guildSort=='ep' and ui.guildDescending)
             click(ui.guildHeaders[5]);assert(not ui.guildDescending)
+            -- Force an overflow even when the simulated guild has no linked accounts.
+            local bar,original=ui.guildSlider,ui.guildList
+            ui.guildList={}
+            for i=1,#ui.guildRows+2 do
+                ui.guildList[i]={main='Player '..i,primary={},alts={},rank='Member',ep=1,gp=1,pr=1}
+            end
+            ui.PaintGuild()
+            bar.scripts.OnValueChanged(bar,1)
+            assert(ui.guildOffset==1 and ui.guildRows[1].data==ui.guildList[2])
+            bar.scripts.OnMouseWheel(bar,1)
+            assert(ui.guildOffset==0 and bar.val==0)
+            ui.guildList=original;ui.PaintGuild()
+        elseif id=='Consumables' then
+            local size=page.iconSize
+            size.scripts.OnValueChanged(size,48)
+            assert(a.BuffAlert.IconSize()==48)
+            click(page.resetIcons)
+            assert(size.val==a.BuffAlert.IconSize() and size.val~=48)
+        elseif id=='Tools' then
+            local t=a.ToolsUI
+            click(t.tabs.ready)
+            assert(t.tabs.ready.active and t.panels.ready:IsVisible())
+            surface(t.tabs.ready.bg,'History');surface(t.tabs.standby.bg,'Standings')
+            click(t.tabs.standby)
+            assert(not t.tabs.ready.active and t.autoButton:IsVisible())
+            surface(t.tabs.standby.bg,'History');surface(t.tabs.ready.bg,'Standings')
         end
         if id=='Raid' then surface(ui.tablePanel.contentSkin.center,'Standings')
         elseif id=='Consumables' then surface(page.surface,'Consumes')
         else surface(page.contentSkin.center,names[id]) end
     end
+    controls()
 
     local toc=assert(io.open('RedoubtRaidTool/RedoubtRaidTool.toc'))
     local version=toc:read('*a'):match('## Version: ([^%s]+)')
@@ -137,7 +237,7 @@ return function(a)
         if f.parent==ui.sidebarFooter and f:IsVisible() and f:GetText()==version then
             local _,_,y=f:GetPoint()
             assert(y<=0 and -y+f:GetHeight()<=ui.sidebarFooter:GetHeight())
-            print('PASS: ten artwork files, raid tab selection and hover, table headings, sorting, sidebar rail and version footer')
+            print('PASS: ten artwork files, raid tabs, table headings, sorting, sidebar, buttons, sliders and text editors')
             return
         end
     end

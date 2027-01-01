@@ -52,13 +52,10 @@ function S.CreateHeader(parent)
 end
 function S.CreateHeaderClose(parent,onClick)
     local b=CreateFrame('Button',nil,parent);b:SetSize(32,32);b:SetPoint('TOPRIGHT',-14,-14)
-    b.headerSkin=S.CreateHeaderBorder(b,4,8,8)
-    b.headerSkin.center=headerTexture(b,{620,44,890,106});rect(b.headerSkin.center,b,'TOPLEFT',4,-4,'BOTTOMRIGHT',-4,4)
     b.caption=b:CreateFontString(nil,'OVERLAY');b.caption:SetFont('Fonts\\FRIZQT__.TTF',20,'OUTLINE')
-    b.caption:SetSize(26,26);b.caption:SetJustifyH('CENTER');b.caption:SetPoint('CENTER',0,0);b.caption:SetText('×');b.caption:SetTextColor(.81,.78,.73,1)
+    b.caption:SetSize(26,26);b.caption:SetJustifyH('CENTER');b.caption:SetPoint('CENTER',0,0);b.caption:SetText('×')
+    S.CreateControl(b,'close')
     b:SetScript('OnClick',onClick)
-    b:SetScript('OnEnter',function(self) self.caption:SetTextColor(1,.85,.62,1) end)
-    b:SetScript('OnLeave',function(self) self.caption:SetTextColor(.81,.78,.73,1) end)
     return b
 end
 function S.CreateHeaderDivider(parent,x,y)
@@ -83,19 +80,140 @@ function S.CreateContentPanel(parent,art)
     rect(bg,parent,'TOPLEFT',5,-5,'BOTTOMRIGHT',-5,5)
     parts.center=bg;parent.contentSkin=parts;return parts
 end
-function S.CreateInset(parent)
-    local line={.42,.285,.17,1}
+local insetEdges={{'TOPLEFT','TOPRIGHT',true},{'BOTTOMLEFT','BOTTOMRIGHT',true},{'TOPLEFT','BOTTOMLEFT',false},{'TOPRIGHT','BOTTOMRIGHT',false}}
+function S.CreateInset(parent,thickness)
+    thickness=thickness or 2
     -- Keep all four edges inside the frame and above its fill/selection art.
-    -- Two UI pixels remain visible when the addon is scaled down.
-    local edges={{'TOPLEFT','TOPRIGHT',true},{'BOTTOMLEFT','BOTTOMRIGHT',true},{'TOPLEFT','BOTTOMLEFT',false},{'TOPRIGHT','BOTTOMRIGHT',false}}
     local parts={}
-    for i,edge in ipairs(edges) do
-        local t=parent:CreateTexture(nil,'OVERLAY');t:SetTexture('Interface\\Buttons\\WHITE8X8');t:SetVertexColor(unpack(line))
+    for i,edge in ipairs(insetEdges) do
+        local t=parent:CreateTexture(nil,'OVERLAY');t:SetTexture('Interface\\Buttons\\WHITE8X8');t:SetVertexColor(.42,.285,.17,1)
         rect(t,parent,edge[1],0,0,edge[2],0,0)
-        if edge[3] then t:SetHeight(2) else t:SetWidth(2) end
+        if edge[3] then t:SetHeight(thickness) else t:SetWidth(thickness) end
         parts[i]=t
     end
     return parts
+end
+-- Leave mouse handlers free for tooltips, dropdowns and clicks. WoW switches
+-- HIGHLIGHT and pushed textures even when the pointer leaves during a press.
+local white='Interface\\Buttons\\WHITE8X8'
+local actionAtlas='Interface\\AddOns\\RedoubtRaidTool\\Media\\ActionAtlas.tga'
+function S.CreateHighlight(b,target)
+    local glow=b:CreateTexture(nil,'HIGHLIGHT')
+    glow:SetTexture(white);glow:SetAllPoints(target or b)
+    glow:SetVertexColor(1,.67,.26,.115)
+    return glow
+end
+-- Tint the icon itself so no rectangular highlight covers transparent corners.
+function S.CreateIconGlow(b,icon,path)
+    local glow=b:CreateTexture(nil,'HIGHLIGHT');glow:SetAllPoints(icon)
+    if path then glow:SetTexture(path) end
+    glow:SetBlendMode('ADD');glow:SetVertexColor(1,.75,.38,1);glow:SetAlpha(.27)
+    return glow
+end
+function S.CreateGrip(b,left)
+    local t=b:CreateTexture(nil,'ARTWORK');t:SetAllPoints()
+    t:SetTexture('Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up')
+    if left then t:SetTexCoord(1,0,0,1) end
+    t:SetDesaturated(true);t:SetVertexColor(1,.74,.38,1)
+    return t
+end
+function S.CreateActionIcon(b,r)
+    local w,h=r[3]-r[1],r[4]-r[2]
+    local scale=30/math.max(w,h)
+    b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetTexture(actionAtlas)
+    b.icon:SetTexCoord(r[1]/2048,r[3]/2048,r[2]/1024,r[4]/1024)
+    b.icon:SetDesaturated(true);b.icon:SetVertexColor(1,.81,.47,1)
+    b.icon:SetSize(w*scale,h*scale);b.icon:SetPoint('CENTER',b,'LEFT',29,0)
+    solid(b,54,7,1,b:GetHeight()-14,{.08,.035,.01,.9})
+    solid(b,55,7,1,b:GetHeight()-14,{.90,.64,.31,.52})
+end
+local selectedEdge={1,.75,.30}
+local controls={
+    normal={art='Standings',face={.92,.88,.79},light={.62,.407,.205},shade={.34,.19,.085}},
+    primary={art='History',face={1,.93,.74},light={.86,.58,.25},shade={.48,.27,.11}},
+    selected={art='History',face={1,1,.84},light={.93,.64,.27},shade={.67,.39,.14}},
+    close={art='History',face={.90,.57,.45},light={.74,.44,.21},shade={.39,.18,.08}},
+    StartRaid={art='History',face={.58,.96,.58},light={.82,.67,.34},shade={.39,.28,.105}},
+    BreakTime={art='History',face={1,.94,.74},light={.92,.64,.29},shade={.52,.29,.12}},
+    RaidMonitor={art='Standings',face={.94,.97,.99},light={.79,.57,.32},shade={.42,.25,.12}},
+    EndRaid={art='History',face={1,.46,.39},light={.88,.5,.25},shade={.48,.185,.09}},
+}
+local function paintControl(b,active)
+    local skin=b.controlSkin
+    local palette=active and controls.selected or skin.idle
+    S.SetSurface(b.bg,palette.art,.37,.63)
+    b.bg:SetVertexColor(unpack(palette.face))
+    for i,edge in ipairs(skin.rim) do
+        local tint=(i==1 or i==3) and palette.light or palette.shade
+        if active and i==2 then tint=selectedEdge end
+        edge:SetVertexColor(unpack(tint))
+    end
+end
+function S.CreateControl(b,style)
+    local idle=controls[style] or controls.normal
+    local w,h=b:GetWidth(),b:GetHeight()
+    b.bg=b:CreateTexture(nil,'BACKGROUND');b.bg:SetAllPoints()
+    b.controlSkin={idle=idle,rim=S.CreateInset(b,h<26 and 1 or 2)}
+    b.active=false;paintControl(b,false)
+    if b.caption then b.caption:SetTextColor(1,.89,.70,1) end
+    if h>=26 then
+        solid(b,2,2,w-4,1,{1,.74,.37,.23})
+        solid(b,2,h-4,w-4,2,{.055,.019,.004,.64})
+    end
+    S.CreateHighlight(b)
+    local pressed=b:CreateTexture(nil,'ARTWORK')
+    pressed:SetTexture(white);pressed:SetAllPoints()
+    pressed:SetVertexColor(.065,.022,.005,.48)
+    b:SetPushedTexture(pressed)
+    return b
+end
+
+-- A single gold inlay from the action atlas moves with the native slider.
+-- The thumb's size, drag area, value and step are owned by the caller.
+local function gild(t)
+    t:SetTexture(actionAtlas);t:SetTexCoord(303/2048,407/2048,235/1024,497/1024)
+    t:SetDesaturated(true);t:SetVertexColor(.95,.68,.33,1)
+    return t
+end
+local function thumbEnter(s) s.sliderSkin.thumb:SetVertexColor(1,.86,.54,1) end
+local function thumbLeave(s) s.sliderSkin.thumb:SetVertexColor(.95,.68,.33,1) end
+function S.CreateSlider(s,width,height,horizontal)
+    local track=surface(s,'Walnut',.15,.85);track:SetAllPoints()
+    track:SetVertexColor(.58,.52,.45,1)
+    S.CreateInset(s,1)
+    local rail=s:CreateTexture(nil,'BORDER')
+    rail:SetTexture(white);rail:SetVertexColor(.45,.27,.13,.7)
+    if horizontal then
+        rect(rail,s,'LEFT',2,0,'RIGHT',-2,0);rail:SetHeight(2)
+    else
+        rect(rail,s,'TOP',0,-2,'BOTTOM',0,2);rail:SetWidth(2)
+    end
+    local thumb=gild(s:CreateTexture(nil,'OVERLAY'))
+    thumb:SetSize(width,height);s:SetThumbTexture(thumb)
+    s.sliderSkin={track=track,thumb=thumb}
+    s:SetScript('OnEnter',thumbEnter);s:SetScript('OnLeave',thumbLeave);s:SetScript('OnHide',thumbLeave)
+end
+function S.CreateScrollArrow(parent,up,fn)
+    local b=CreateFrame('Button',nil,parent);b:SetSize(18,18)
+    b:SetPoint(up and 'TOPRIGHT' or 'BOTTOMRIGHT',-9,up and -10 or 10)
+    S.CreateControl(b)
+    for i=0,3 do
+        local width=8-2*i
+        solid(b,5+i,up and 10-i or 7+i,width,1,{1,.8,.46,1})
+    end
+    b:SetScript('OnClick',fn)
+    return b
+end
+function S.CreatePageIndicator(f)
+    local track=surface(f,'Walnut');track:SetVertexColor(.52,.46,.38)
+    local thumb=gild(f:CreateTexture(nil,'OVERLAY'))
+    return function(start,height,offset,n,limit)
+        local visible=n>limit
+        track:SetShown(visible);thumb:SetShown(visible)
+        if not visible then return end
+        track:ClearAllPoints();track:SetPoint('TOPRIGHT',-5,-start);track:SetSize(6,height)
+        thumb:ClearAllPoints();thumb:SetPoint('TOPRIGHT',-5,-start-height*offset/n);thumb:SetSize(6,height*limit/n)
+    end
 end
 -- The same leather strip works for a single sortable cell or a whole table.
 -- Reuse an existing fill so that a second background cannot cover the grain.
@@ -165,6 +283,11 @@ function S.CreateRaidTab(b)
     S.SetButtonState(b,false)
 end
 function S.SetButtonState(b,active,hover)
+    if b.controlSkin then
+        active=not not active
+        if b.active~=active then b.active=active;paintControl(b,active) end
+        return
+    end
     if b.tabSkin then
         if b.active==active then return end
         b.active=active
@@ -175,10 +298,6 @@ function S.SetButtonState(b,active,hover)
         return
     end
     b.active=active
-    if b.quietSkin then
-        b.bg:SetVertexColor(unpack(active and {.24,.145,.055,1} or (hover and {.20,.125,.075,1} or {.095,.055,.033,1})))
-        b.quietSkin:SetShown(active); return
-    end
     if b.skinNormal then for _,t in ipairs(b.skinNormal) do t:SetShown(not active) end end
     if b.skinActive then for _,t in ipairs(b.skinActive) do t:SetShown(active) end end
     for _,group in ipairs({b.skinNormal or {},b.skinActive or {}}) do for _,t in ipairs(group) do local v=hover and 1 or .78; local c=t.skinColor; if c then t:SetVertexColor(c[1]*v,c[2]*v,c[3]*v,1) else t:SetVertexColor(v,v,v,1) end end end
@@ -187,13 +306,9 @@ function S.SetButtonState(b,active,hover)
         b.caption:SetTextColor(active and .96 or .82,active and .89 or .81,active and .70 or .77,1)
     end
 end
-function S.CreateTab(b)
-    b.insetSkin=S.CreateInset(b)
-    b.quietSkin=solid(b,1,b:GetHeight()-2,b:GetWidth()-2,2,{.84,.61,.27,1})
-    S.SetButtonState(b,false,false)
-    b:SetScript('OnEnter',function(self) S.SetButtonState(self,self.active,true) end)
-    b:SetScript('OnLeave',function(self) S.SetButtonState(self,self.active,false) end)
-    return b
+function S.SetToggle(b,active,onText,offText)
+    S.SetButtonState(b,active)
+    b.caption:SetText(active and onText or offText)
 end
 local sidebarFile='Interface\\AddOns\\RedoubtRaidTool\\Media\\SidebarShell.tga'
 local sidebarIcons={Raid=true,Guild=true,Loot=true,History=true,Consumables=true,Export=true,Import=true,Settings=true}
@@ -222,11 +337,7 @@ local function sidebarRow(b,active)
     sizeSidebarRow(parts,b:GetWidth(),b:GetHeight());return parts
 end
 function S.CreateSidebarItem(b,id)
-    -- Replace the generic tab skin with a flush row from the reference sidebar.
-    for _,group in ipairs({b.skinNormal or {},b.skinActive or {}}) do for _,t in ipairs(group) do t:Hide() end end
-    if b.quietSkin then b.quietSkin:Hide(); b.quietSkin=nil end
-    for _,t in ipairs(b.insetSkin or {}) do t:Hide() end; b.insetSkin=nil
-    b.bg:SetAlpha(0); b.skinNormal=sidebarRow(b,false); b.skinActive=sidebarRow(b,true)
+    b.skinNormal=sidebarRow(b,false); b.skinActive=sidebarRow(b,true)
     local r=sidebarIcons[id]
     if not r and S.sidebarIconPaths and S.sidebarIconPaths[id] then
         b.sidebarIcon=b:CreateTexture(nil,'ARTWORK');b.sidebarIcon:SetTexture(S.sidebarIconPaths[id]);b.sidebarIcon:SetTexCoord(.08,.92,.08,.92)
@@ -267,9 +378,11 @@ function S.CreateSection(parent,title,x,y,w,h,label,icon,art)
     if title and label then p.title=label(head,title,icon and 50 or 12,4,w-(icon and 62 or 30),icon=='attendance' and 17 or 18,nil,'section') end
     p.header=head; return p
 end
-function S.CreateBossCheck(parent)
+function S.CreateBossCheck(parent,passive)
     local t=panelTexture(parent,{26,450,46,470},'ARTWORK');t:SetSize(16,16);t:SetPoint('LEFT',0,0)
+    t:SetVertexColor(1,.77,.44,1)
     local check=panelTexture(parent,{26,338,47,360},'OVERLAY');check:SetSize(16,16);check:SetPoint('LEFT',0,0)
+    if not passive then S.CreateHighlight(parent,t) end
     return t,check
 end
 function S.CreateSidebar(parent,items,button,onSelect)
@@ -299,7 +412,7 @@ function S.CreateSidebar(parent,items,button,onSelect)
     rect(scroll,parent,'TOPLEFT',inset,-spacer,'BOTTOMRIGHT',-inset,bottom)
     local body=CreateFrame('Frame',nil,scroll); body:SetSize(parent:GetWidth()-2*inset,math.max(available,count*h))
     scroll:SetScrollChild(body); local out={}
-    for i,item in ipairs(items) do local id=item.id; out[id]=S.CreateSidebarItem(button(body,item.caption or item.title,0,(i-1)*h,body:GetWidth(),h,function() onSelect(id) end,false,S.theme.sidebarFontSize),id) end
+    for i,item in ipairs(items) do local id=item.id; out[id]=S.CreateSidebarItem(button(body,item.caption or item.title,0,(i-1)*h,body:GetWidth(),h,function() onSelect(id) end,false,S.theme.sidebarFontSize,'sidebar'),id) end
     scroll:EnableMouseWheel(true); scroll:SetScript('OnMouseWheel',function(self,delta) self:SetVerticalScroll(math.max(0,math.min(math.max(0,body:GetHeight()-available),self:GetVerticalScroll()-delta*36))) end)
     return out,footer
 end

@@ -27,8 +27,7 @@ end
 function T.Select(id)
     T.tab=id
     for _,t in ipairs(TABS) do
-        local b=T.tabs[t[1]];b.active=t[1]==id
-        b.bg:SetVertexColor(unpack(b.active and T.W.C.red or T.W.C.row))
+        A.Skin.SetButtonState(T.tabs[t[1]],t[1]==id)
         T.panels[t[1]]:SetShown(t[1]==id)
     end
     T.Refresh()
@@ -39,7 +38,7 @@ function T.Refresh()
         local d=A.Data();local id=T.tab
         if id=='standby' then
             local s=A.Standby.Config()
-            T.autoButton.caption:SetText(s.auto and 'Automatic: on' or 'Automatic: off')
+            A.Skin.SetToggle(T.autoButton,s.auto,'Automatic: on','Automatic: off')
             if not T.pctEdit:HasFocus() then T.pctEdit:SetText(tostring(s.pct)) end
             setText(A.Standby.Lines())
         elseif id=='ready' then setText(A.Readiness.Lines())
@@ -52,8 +51,8 @@ function T.Refresh()
         elseif id=='audit' then setText(A.Reports.AuditText(d,T.auditDays))
         elseif id=='invite' then
             local s=A.Invites.Config()
-            T.invToggle.caption:SetText(s.enabled and 'Whisper invites: ON' or 'Whisper invites: off')
-            T.guildToggle.caption:SetText(s.guildOnly and 'Guild only' or 'Anyone')
+            A.Skin.SetToggle(T.invToggle,s.enabled,'Whisper invites: ON','Whisper invites: off')
+            A.Skin.SetToggle(T.guildToggle,s.guildOnly,'Guild only','Anyone')
             if not T.keywordEdit:HasFocus() then T.keywordEdit:SetText(s.keyword) end
             setText(A.Invites.Lines())
         end
@@ -63,7 +62,7 @@ end
 function T.ShowStats(days) T.statsDays=days;T.discord=nil;T.Select('stats') end
 function T.ShowAudit(days) T.auditDays=days;T.Select('audit') end
 function T.Build(f,L,U)
-    local W=U.W;T.W=W;local S=A.Skin
+    local W=U.W;local S=A.Skin
     local width=L.width-L.contentX-22;local height=L.contentHeight
     local page=S.CreateSection(f,'Officer Tools',L.contentX,L.contentY,width,height,W.label,nil,'Study');T.page=page
     -- Keep tool controls together in their own coordinate space under the full-size heading.
