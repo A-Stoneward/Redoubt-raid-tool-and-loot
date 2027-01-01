@@ -2504,11 +2504,7 @@ local function bossTooltip(b)
                 if e.id==b.killID and e.kind=='boss' and e.raid==b.raidID then b.killTime=e.time;break end
             end
         end
-        GameTooltip:AddLine('Defeated',.3,1,.35)
-        if b.killTime then GameTooltip:AddLine(dateText(b.killTime),.9,.85,.7) end
-    else
-        GameTooltip:AddLine('Alive',1,.84,.48)
-        if b:IsEnabled() then GameTooltip:AddLine('Click to record a boss kill.',.8,.75,.6,true) end
+        if b.killTime then GameTooltip:AddLine(date('%H:%M',b.killTime),.9,.85,.7) end
     end
     GameTooltip:Show()
 end

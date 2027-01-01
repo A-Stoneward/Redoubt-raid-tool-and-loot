@@ -9,7 +9,7 @@ return function(a,member,leader,clock,wait)
         c.Instances=instances -- restore the actual presets after the legacy UI fixture
         local tip=c.env.CreateFrame('GameTooltip')
         c.env.GameTooltip=tip
-        function tip:AddLine(s) self.txt=self.txt..' '..s end
+        function tip:AddLine(s) self.txt=self.txt..'\n'..s end
         for _,b in ipairs(c.UI.bossRows) do
             function b.icon:SetVertexColor(r,g,blue) self.brightness=math.max(r,g,blue) end
             function b.icon:SetDesaturated(v) self.gray=v end
@@ -55,8 +55,8 @@ return function(a,member,leader,clock,wait)
     end
     checkGrid()
     local b=rows[1]
-    assert(b:IsEnabled() and not b.check:IsShown() and hover(a,b):find('Alive'))
-    assert(not other.bossRows[1]:IsEnabled())
+    assert(b:IsEnabled() and not b.check:IsShown() and hover(a,b)==b.boss)
+    assert(not other.bossRows[1]:IsEnabled() and hover(member,other.bossRows[1])==b.boss)
     local before=#d.ledger
     b.scripts.OnClick(b,'LeftButton')
     assert(ui.bossPicker:IsVisible() and ui.bossPicker.selectedBoss==b.boss and #d.ledger==before)
@@ -73,7 +73,9 @@ return function(a,member,leader,clock,wait)
         assert(anchor=='CENTER' and offset<0 and first.check.w>=36)
         assert(c.UI.bossPanel.title:GetText()=='Boss Progress (1/13)')
         local text=hover(c,first)
-        assert(text:find('Defeated') and text:find(os.date('%H:%M',stamp),1,true),text)
+        assert(text==first.boss..'\n'..os.date('%H:%M',stamp),text)
+        local second=c.UI.bossRows[2]
+        assert(hover(c,second)==second.boss)
     end
     b.scripts.OnClick(b,'LeftButton')
     assert(not ui.bossPicker:IsVisible(),'defeated boss reopened the award form')
@@ -98,7 +100,7 @@ return function(a,member,leader,clock,wait)
     assert(left+32==panel.w/2 and math.abs((-top+32)-(panel.h+32)/2)<=1)
     assert(not b.outline:IsShown() and not b.killTime and ui.bossOffset==0)
     local text=hover(a,b)
-    assert(text:find('Alive') and not text:find('%d%d:%d%d'),text)
+    assert(text=='Onyxia',text)
     for i=2,#rows do assert(not rows[i]:IsShown()) end
     print('PASS: Hyjal 5+5+3, fixed portraits, officer confirmation, member sync, tooltips, overflow and Onyxia reset')
 end
