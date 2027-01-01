@@ -1,5 +1,5 @@
 local _,A=...
-local U={view='Raid',offset=0,historyOffset=0,bossOffset=0,sort='prio',descending=true,pageSize=15}; A.UI=U
+local U={view='Raid',offset=0,historyOffset=0,bossOffset=0,sort='prio',descending=true}; A.UI=U
 local viewNames={}
 for _,entry in ipairs(A.Skin.layout.navigation) do viewNames[entry.id]=entry.title end
 local S=A.Skin; local L=S.layout
@@ -559,39 +559,74 @@ function U.Dialog(title,fields,callback,note,noteLines,actionLabel)
     for i,e in ipairs(overlay.inputs) do overlay.labels[i]:SetShown(i<=#fields);e:GetParent():SetShown(i<=#fields) end
     overlay:Show();if fields[1] then overlay.inputs[1]:SetFocus() end
 end
-function U.ChooseInstance(index)
-    local p=U.instancePicker;local d=A.Data()
-    if not p or not p:IsShown() then return end
-    p:Hide()
-    if A.Access.RaidInProgress(d) or not A.Access.CanControlRaid(d) or p.database~=d or U.view~='Raid' or not A.Instances[index] then return end
-    U.instance=index;U.bossOffset=0;U.Refresh()
+local function canStartRaid(d)
+    return U.view=='Raid' and not U.lootTabShown and U.frame:IsVisible()
+        and not A.Access.RaidInProgress(d) and A.Access.CanControlRaid(d) and not d.activeRaid
 end
-function U.ToggleInstancePicker()
-    if U.instancePicker and U.instancePicker:IsShown() then U.instancePicker:Hide();return end
-    local d=A.Data();if A.Access.RaidInProgress(d) or not A.Access.CanControlRaid(d) or U.view~='Raid' then return end
-    if not U.instancePicker then
-        local dismiss=CreateFrame('Button','RedoubtRaidToolInstancePicker',U.frame);U.instancePicker=dismiss
-        dismiss:SetAllPoints();dismiss:SetFrameLevel(U.frame:GetFrameLevel()+30)
-        dismiss:SetScript('OnClick',function(self) self:Hide() end)
-        local panel=CreateFrame('Frame',nil,dismiss);panel:SetSize(230,12+#A.Instances*34)
-        panel:SetPoint('TOPRIGHT',U.instanceButton,'BOTTOMRIGHT',0,-4);panel:SetFrameLevel(dismiss:GetFrameLevel()+1)
-        panel:EnableMouse(true);fill(panel,C.bg);S.CreateContentPanel(panel)
-        dismiss.choices={}
-        for i,instance in ipairs(A.Instances) do
-            local index=i
-            dismiss.choices[i]=button(panel,instance.name,6,6+(i-1)*34,218,32,function() U.ChooseInstance(index) end,false,15)
-        end
-        tinsert(UISpecialFrames,'RedoubtRaidToolInstancePicker')
+local function chooseRaid(b)
+    local picker=U.instancePicker
+    if not picker:IsVisible() then return end
+    -- Close before starting. A delayed second click cannot start another raid.
+    local db=picker.database
+    picker:Hide()
+    local instance=A.Instances[b.index]
+    if db~=A.Data() or not canStartRaid(db) or instance~=b.instance then return end
+    dataCall(function()
+        A.StartRaid(instance.name)
+        U.instance=b.index;U.bossOffset=0
+    end)
+end
+local function buildRaidChoice(panel,index,instance,x,width)
+    local b=CreateFrame('Button',nil,panel)
+    b:SetPoint('TOPLEFT',x,-72);b:SetSize(width,384);b:RegisterForClicks('LeftButtonUp')
+    b.index=index;b.instance=instance
+    local path='Interface\\AddOns\\RedoubtRaidTool\\Media\\Raids\\'..instance.icon..'.tga'
+    b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetTexture(path)
+    b.icon:SetSize(304,304);b.icon:SetPoint('TOP',0,0)
+    local glow=b:CreateTexture(nil,'HIGHLIGHT')
+    glow:SetTexture(path);glow:SetAllPoints(b.icon);glow:SetBlendMode('ADD');glow:SetAlpha(.18)
+    b.caption=label(b,instance.name,0,310,width,23,C.gold,'section')
+    b.caption:SetJustifyH('CENTER')
+    label(b,instance.size..' players',0,346,width,16,C.muted):SetJustifyH('CENTER')
+    local function release(self) self.icon:SetVertexColor(1,1,1,1) end
+    local function reset(self) release(self);self.caption:SetTextColor(unpack(C.gold)) end
+    b:SetScript('OnEnter',function(self) self.caption:SetTextColor(1,.93,.68,1) end)
+    b:SetScript('OnMouseDown',function(self) self.icon:SetVertexColor(.75,.75,.75,1) end)
+    b:SetScript('OnMouseUp',release);b:SetScript('OnLeave',reset);b:SetScript('OnHide',reset)
+    b:SetScript('OnClick',chooseRaid)
+    return b
+end
+local function buildRaidPicker()
+    local picker=CreateFrame('Button','RedoubtRaidToolInstancePicker',U.frame)
+    picker:SetAllPoints();picker:SetFrameLevel(U.frame:GetFrameLevel()+30)
+    fill(picker,{0,0,0,.75});picker:EnableMouseWheel(true)
+    local function close() picker:Hide() end
+    picker:SetScript('OnClick',close)
+    picker:SetScript('OnHide',function(self) self.database=nil end)
+    local w,gap,pad=348,16,24
+    local width=2*pad+#A.Instances*w+(#A.Instances-1)*gap
+    local panel=CreateFrame('Frame',nil,picker)
+    panel:SetSize(width,480);panel:SetPoint('CENTER');panel:EnableMouse(true)
+    S.CreateNineSlicePanel(panel)
+    local header=CreateFrame('Frame',nil,panel)
+    header:SetSize(width-8,58);header:SetPoint('TOP',0,-4);S.CreateHeader(header)
+    label(header,'Start Raid',52,12,width-112,25,C.gold,'section'):SetJustifyH('CENTER')
+    picker.close=S.CreateHeaderClose(header,close)
+    picker.choices={}
+    for i,instance in ipairs(A.Instances) do
+        local x=pad+(i-1)*(w+gap)
+        if i>1 then box(panel,x-gap/2-1,102,2,320,{.42,.34,.2,.55}) end
+        picker.choices[i]=buildRaidChoice(panel,i,instance,x,w)
     end
-    local p=U.instancePicker;p.database=d
-    for i,b in ipairs(p.choices) do S.SetButtonState(b,i==(U.instance or 1),false) end
-    p:Show()
+    tinsert(UISpecialFrames,'RedoubtRaidToolInstancePicker')
+    return picker
 end
 function U.Start()
-    dataCall(function()
-        A.StartRaid(A.Instances[U.instance or 1].name)
-        U.bossOffset=0
-    end)
+    local d=A.Data()
+    if not canStartRaid(d) then return end
+    if not U.instancePicker then U.instancePicker=buildRaidPicker() end
+    U.instancePicker.database=d
+    U.instancePicker:Show()
 end
 local breakMinutes={1,2,3,5,7,10,15,20,25}
 function U.ChooseBreak(minutes)
@@ -955,7 +990,10 @@ local columns={{'Character Name',0,310},{'Player',310,202},{'EP',512,110},{'GP',
 local prioBarWidth=columns[5][3]-72
 local sortKeys={'character','player','ep','gp','prio'}
 function U.BuildTable(parent)
-    local p=box(parent,0,86,L.contentWidth,704,C.bg); S.CreateRosterPanel(p); U.tablePanel=p
+    local top,rowHeight=46,38
+    local height=L.contentHeight-top-14
+    local p=box(parent,0,top,L.contentWidth,height,C.bg); S.CreateRosterPanel(p); U.tablePanel=p
+    U.pageSize=math.floor((height-80-30)/rowHeight)
     U.rosterTitle=label(p,'Current Raid Roster',20,12,L.contentWidth-50,20,C.gold,'section')
     U.columnHeaders={}
     for i,v in ipairs(columns) do
@@ -972,8 +1010,8 @@ function U.BuildTable(parent)
         end)
     end
     U.rows={}
-    for i=1,15 do
-        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12,-(80+(i-1)*36)); b:SetSize(rosterWidth,38)
+    for i=1,U.pageSize do
+        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12,-(80+(i-1)*rowHeight)); b:SetSize(rosterWidth,rowHeight)
         b.bg=fill(b,{.055,.055,.06,1})
         S.CreateRosterRow(b,columns)
         b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(30,30); b.icon:SetPoint('LEFT',5,0)
@@ -994,30 +1032,14 @@ function U.BuildTable(parent)
     end
     p:EnableMouseWheel(true); p:SetScript('OnMouseWheel',function(_,delta) U.offset=math.max(0,math.min(math.max(0,(U.rowCount or 0)-U.pageSize),U.offset-delta*3)); U.Refresh() end)
     U.empty=label(p,'',24,95,612,13,C.muted); U.empty:SetHeight(80); U.empty:SetWordWrap(true); U.empty:SetJustifyH('CENTER')
-    U.rowFooter=label(p,'',14,397,480,12,C.muted)
+    U.rowFooter=label(p,'',20,height-30,480,12,C.muted)
 end
 function U.LayoutTable()
-    local raid=U.view=='Raid'
-    U.pageSize=15
-    local y=raid and 46 or 70; local h=raid and 704 or 680
-    U.instanceButton:SetShown(raid)
-    U.rosterTabs:SetShown(raid)
-    local searchFrame=U.search:GetParent(); searchFrame:ClearAllPoints(); searchFrame:SetPoint('TOPLEFT',0,-y)
-    searchFrame:SetWidth(raid and L.contentWidth-242 or L.contentWidth)
-    U.tablePanel:ClearAllPoints(); U.tablePanel:SetPoint('TOPLEFT',0,-(y+40)); U.tablePanel:SetHeight(h)
-    for i,b in ipairs(U.rows) do
-        local rh=raid and 38 or 36
-        b:ClearAllPoints(); b:SetPoint('TOPLEFT',12,-(80+(i-1)*rh)); b:SetHeight(rh)
-    end
-    U.rowFooter:ClearAllPoints(); U.rowFooter:SetPoint('TOPLEFT',20,-(h-30))
-    local help=raid and U.buffShown
-    local drop=raid and U.dropShown
-    local loot=raid and U.lootTabShown
+    local help,drop,loot=U.buffShown,U.dropShown,U.lootTabShown
     local standings=not help and not drop and not loot
     U.shared:SetWidth(loot and PAGE_WIDTH or L.contentWidth)
     U.lootTabPanel:SetShown(loot);S.SetButtonState(U.lootTab,loot,false)
     U.buffPanel:SetShown(help);U.dropPanel:SetShown(drop);U.tablePanel:SetShown(standings)
-    searchFrame:SetShown(standings);U.instanceButton:SetShown(raid and standings)
     S.SetButtonState(U.standingsTab,standings,false);S.SetButtonState(U.buffTab,help,false);S.SetButtonState(U.dropTab,drop,false)
 end
 function U.BuildPointSettings(parent,x,y,w,h)
@@ -2598,9 +2620,6 @@ function U.Create()
     U.pages={}
     -- Raid roster is independent from the loot history page.
     local shared=box(f,L.contentX,L.contentY,L.contentWidth,L.contentHeight,C.bg); U.shared=shared
-    U.search=input(shared,0,70,418,30,''); U.search:SetMaxLetters(100)
-    U.search:SetScript('OnTextChanged',function() U.offset=0; U.Refresh() end)
-    U.searchHint=label(U.search:GetParent(),'Search character / Main',12,6,380,12,C.muted)
     U.rosterTabs=box(shared,0,0,L.contentWidth,38,C.bg)
     U.standingsTab=button(U.rosterTabs,'Standings',0,0,150,38,function() U.buffShown=false;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
     U.buffTab=button(U.rosterTabs,'Buff Check',154,0,150,38,function() U.buffShown=true;U.dropShown=false;U.lootTabShown=false; U.Refresh() end,nil,nil,true)
@@ -2613,7 +2632,6 @@ function U.Create()
     U.pages.Raid=box(f,L.utilityX,L.contentY,L.utilityWidth,L.contentHeight,C.bg)
     local raid=U.pages.Raid
     U.instance=1
-    U.instanceButton=button(shared,A.Instances[1].name,L.contentWidth-230,46,230,30,U.ToggleInstancePicker)
     U.utilitySections=S.StackSections(raid,L.sections,{
       control=function(parent,y,h)
         local control=S.CreateSection(parent,'Raid Control',0,y,L.utilityWidth,h,label,'control')
@@ -2841,7 +2859,7 @@ function U.ProfileChanged()
     for _,edit in ipairs(U.pointSettings.fields) do edit:ClearFocus() end
     for _,edit in ipairs({U.exportEdit,U.importEdit,U.helpEdit}) do edit:ClearFocus();edit:SetText('') end
     U.helpEdit:SetText(A.Help);U.exportSummary:SetText('Generate a snapshot of the current profile.')
-    for _,edit in ipairs({U.search,U.guildSearch,U.lootSearch,U.historySearch}) do
+    for _,edit in ipairs({U.guildSearch,U.lootSearch,U.historySearch}) do
         -- Search handlers rebuild views, so suppress them during detachment.
         local changed=edit:GetScript('OnTextChanged')
         edit:ClearFocus();edit:SetScript('OnTextChanged',nil);edit:SetText('');edit:SetScript('OnTextChanged',changed)
@@ -2883,14 +2901,12 @@ function U.RefreshTable()
     local rows=A.Model.RaidRows(d,A.currentRaidMembers)
     U.rosterTitle:SetText('Current Raid Roster ('..#rows..'/40)')
     for i,b in ipairs(U.columnHeaders) do b.arrow:SetText(U.sort==sortKeys[i] and (U.descending and 'v' or '^') or '') end
-    local filtered={}; local query=(U.search:GetText() or ''):lower()
     local maxPr=0
     for _,r in ipairs(rows) do
         if not r.pug then maxPr=math.max(maxPr,r.pr or 0) end
-        if query=='' or r.character:lower():find(query,1,true) or charLabel(r.character):lower():find(query,1,true) or r.player:lower():find(query,1,true) then filtered[#filtered+1]=r end
     end
     local key=U.sort
-    table.sort(filtered,function(a,b)
+    table.sort(rows,function(a,b)
         local av,bv
         if key=='prio' then
             if a.priority~=b.priority then if U.descending then return a.priority>b.priority else return a.priority<b.priority end end
@@ -2899,9 +2915,9 @@ function U.RefreshTable()
         if av==bv then return a.character<b.character end
         if U.descending then return av>bv else return av<bv end
     end)
-    U.rowCount=#filtered; U.offset=math.max(0,math.min(U.offset,math.max(0,#filtered-U.pageSize)))
+    U.rowCount=#rows; U.offset=math.max(0,math.min(U.offset,math.max(0,#rows-U.pageSize)))
     for i,b in ipairs(U.rows) do
-        local r=i<=U.pageSize and filtered[U.offset+i] or nil; b.row=r
+        local r=i<=U.pageSize and rows[U.offset+i] or nil; b.row=r
         if r then
             b:Show(); b.bg:SetVertexColor(unpack(r.character==U.selected and {.025,.13,.21,1} or rosterRowColors[(i-1)%2+1]))
             local class=classes[A.Compat.NameKey(r.character)] or r.class; r.class=class
@@ -2915,9 +2931,8 @@ function U.RefreshTable()
             if fraction>0 then b.prioFill:SetWidth(prioBarWidth*fraction) end
         else b:Hide() end
     end
-    U.empty:SetText(#filtered==0 and (query~='' and 'No matching characters.' or 'No characters in this view.\nJoin a raid: its members appear automatically.') or '')
-    U.rowFooter:SetText(string.format('%d-%d / %d characters',#filtered>0 and U.offset+1 or 0,math.min(U.offset+U.pageSize,#filtered),#filtered))
-    U.searchHint:SetShown(query=='')
+    U.empty:SetText(#rows==0 and ('No characters in this view.\nJoin a raid: its members appear automatically.') or '')
+    U.rowFooter:SetText(string.format('%d-%d / %d characters',#rows>0 and U.offset+1 or 0,math.min(U.offset+U.pageSize,#rows),#rows))
 
 end
 
@@ -3001,8 +3016,9 @@ function U.RefreshRaid()
     local d=A.Data(); local r=currentRaid(); local active=r and d.activeRaid
     local running=A.Access.RaidInProgress(d);local control=A.Access.CanControlRaid(d)
     refreshBossProgress(d,r,active and control)
-    U.instanceButton.caption:SetText(active and r.name or A.Instances[U.instance or 1].name)
-    enabled(U.instanceButton,control and not running); enabled(U.startButton,control and not running); enabled(U.endButton,control and active)
+    local canStart=control and not running and not d.activeRaid
+    if U.instancePicker and U.instancePicker:IsShown() and not canStart then U.instancePicker:Hide() end
+    enabled(U.startButton,canStart); enabled(U.endButton,control and active)
     enabled(U.breakButton,control and active); enabled(U.snapshotButton,control and active); enabled(U.monitorButton,running)
     updateAttendanceStatus(U.attendanceStatus,r and r.attendance)
 end
@@ -3186,7 +3202,7 @@ function U.Refresh()
     U.RefreshDecayReminder()
     U.RefreshBossPicker()
     U.RefreshAttendance()
-    if U.instancePicker and (U.view~='Raid' or d.activeRaid or U.instancePicker.database~=d or U.buffShown or U.dropShown or U.lootTabShown) then U.instancePicker:Hide() end
+    if U.instancePicker and U.instancePicker:IsShown() and (U.view~='Raid' or U.instancePicker.database~=d or U.lootTabShown) then U.instancePicker:Hide() end
     if U.dialog and U.dialog.raidControlID and (U.dialog.raidDatabase~=d or U.dialog.raidControlID~=d.activeRaid or not A.Access.CanControlRaid(d)) then U.dialog:Hide() end
     if U.breakPicker and U.breakPicker:IsShown() and (not A.Access.CanControlRaid(d) or U.view~='Raid' or U.breakPicker.database~=d or U.breakPicker.raidID~=d.activeRaid or not d.activeRaid) then U.breakPicker:Hide() end
     for name,p in pairs(U.pages) do p:SetShown(name==U.view and not (name=='Raid' and U.lootTabShown)) end

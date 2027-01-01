@@ -4,8 +4,8 @@ A.version='1.1.6'
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
 A.Instances={
-    {name='Hyjal Summit',size=20,bosses={'Bandalar','Ancient of Decay','Time-Lost Battalion','Sylvestris Dusksong','Old Gloomlurker','Gharalis the Abyssal','Kathris the Haunted','Anara Chillwind','Elder Minderel','Tracker Stillwind','Council of Thorns','Nythus the Dreambound','The Wild King'}},
-    {name="Onyxia's Lair",size=40,bosses={'Onyxia'}},
+    {name='Hyjal Summit',size=20,icon='RaidHyjalSummit',bosses={'Bandalar','Ancient of Decay','Time-Lost Battalion','Sylvestris Dusksong','Old Gloomlurker','Gharalis the Abyssal','Kathris the Haunted','Anara Chillwind','Elder Minderel','Tracker Stillwind','Council of Thorns','Nythus the Dreambound','The Wild King'}},
+    {name="Onyxia's Lair",size=40,icon='RaidOnyxiasLair',bosses={'Onyxia'}},
 }
 
 A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD
