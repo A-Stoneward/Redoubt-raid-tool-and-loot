@@ -2611,6 +2611,7 @@ function U.Create()
     U.headerClose=S.CreateHeaderClose(header,function() f:Hide() end)
     local sidebar=box(f,0,110,L.sidebarWidth,L.sidebarHeight,C.bg)
     U.nav=S.CreateSidebar(sidebar,L.navigation,button,function(view) U.Show(view) end)
+    -- Fixed footer content is centered inside the dedicated lower band.
     label(sidebar,'Made by Stoneward',18,L.sidebarHeight-112,L.sidebarWidth-36,14,C.text,'helper')
     label(sidebar,'Guild Artificial Intelligence',18,L.sidebarHeight-90,L.sidebarWidth-36,13,C.muted,'helper')
     label(sidebar,'EU Horde-PvP',18,L.sidebarHeight-69,L.sidebarWidth-36,13,C.muted,'helper')
