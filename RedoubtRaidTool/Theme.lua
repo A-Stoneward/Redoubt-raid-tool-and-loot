@@ -6,15 +6,6 @@ S.layout={width=1664,height=1000,sidebarWidth=244,contentX=264,contentY=132,cont
     navigation={{id='Raid',title='Raid management',caption='Raid'},{id='Guild',title='Guild overview',caption='Guild'},{id='Loot',title='Award history',caption='Loot'},{id='History',title='History'},{id='Consumables',title='Consumables',caption='Consumes'},{id='Export',title='Export'},{id='Import',title='Import'},{id='Settings',title='Settings'}},
     sections={{id='control',height=288},{id='bosses',height=400},{id='attendance',height=130}}}
 local atlas='Interface\\AddOns\\RedoubtRaidTool\\Media\\UIAtlas.tga'
-local regions={
-    center={4,4,418,435},
-    tab={426,4,631,65},activeTab={426,78,631,138},
-    red={426,152,648,220}}
-local function texture(parent,region,layer)
-    local t=parent:CreateTexture(nil,layer or 'BACKGROUND'); t:SetTexture(atlas)
-    local r=regions[region]; t:SetTexCoord(r[1]/1024,r[3]/1024,r[2]/512,r[4]/512)
-    t:SetVertexColor(.92,.82,.68,1); return t
-end
 local function rect(t,parent,a,x,y,b,xx,yy)
     t:SetPoint(a,parent,a,x,y); t:SetPoint(b,parent,b,xx,yy)
 end
@@ -84,8 +75,11 @@ local function panelTexture(parent,r,layer)
 end
 function S.CreateContentPanel(parent,art)
     local parts=S.CreateHeaderBorder(parent,6,16,12)
-    local bg=art and surface(parent,art) or texture(parent,'center','BACKGROUND')
-    if not art then bg:SetVertexColor(.40,.27,.165,1) end
+    local bg=parent:CreateTexture(nil,'BACKGROUND')
+    if art then S.SetSurface(bg,art) else
+        bg:SetTexture(atlas);bg:SetTexCoord(4/1024,418/1024,4/512,435/512)
+        bg:SetVertexColor(.40,.27,.165,1)
+    end
     rect(bg,parent,'TOPLEFT',5,-5,'BOTTOMRIGHT',-5,5)
     parts.center=bg;parent.contentSkin=parts;return parts
 end
@@ -103,11 +97,27 @@ function S.CreateInset(parent)
     end
     return parts
 end
-function S.CreateRosterHeading(b)
-    local bg=headerTexture(b,{620,44,890,106}); bg:SetAllPoints()
-    solid(b,0,0,b:GetWidth(),1,{.62,.45,.27,1})
-    solid(b,b:GetWidth()-1,0,1,b:GetHeight(),{.105,.065,.04,1})
-    solid(b,0,b:GetHeight()-1,b:GetWidth(),1,{.31,.195,.12,1})
+-- The same leather strip works for a single sortable cell or a whole table.
+-- Reuse an existing fill so that a second background cannot cover the grain.
+function S.CreateRosterHeading(b,columns)
+    local w,h=b:GetWidth(),b:GetHeight()
+    local bg=b.bg or b:CreateTexture(nil,'BACKGROUND')
+    S.SetSurface(bg,'Standings')
+    bg:SetTexCoord(.10,.90,.38,.62)
+    bg:SetAllPoints();b.headingSkin=bg
+    solid(b,0,0,w,1,{.62,.40,.19,1})
+    solid(b,0,h-1,w,1,{.46,.28,.12,1})
+    local divider={.36,.21,.10,1}
+    if columns then
+        for i=2,#columns do solid(b,columns[i][2]-1,1,1,h-2,divider) end
+    end
+    solid(b,w-1,1,1,h-2,divider)
+end
+function S.CreateSortHighlight(b)
+    local t=b:CreateTexture(nil,'HIGHLIGHT')
+    t:SetTexture('Interface\\Buttons\\WHITE8X8')
+    rect(t,b,'TOPLEFT',0,-1,'BOTTOMRIGHT',-1,1)
+    t:SetVertexColor(1,.68,.26,.12)
 end
 function S.CreateRosterRow(b,columns)
     for _,col in ipairs(columns) do
@@ -126,22 +136,44 @@ function S.CreateNineSlicePanel(parent,art)
     rect(f.center,parent,'TOPLEFT',e,-e,'BOTTOMRIGHT',-e,e)
     parent.skin=f;return f
 end
--- Three-slice strip keeps end decorations at a fixed width when its host resizes.
-function S.CreateStrip(parent,region,cap)
-    local r=regions[region]; cap=cap or 12; local sourceCap=24
-    local pieces={}
-    for i=1,3 do
-        local t=texture(parent,region,'BORDER'); pieces[i]=t
-        local x1=i==1 and r[1] or (i==2 and r[1]+sourceCap or r[3]-sourceCap)
-        local x2=i==1 and r[1]+sourceCap or (i==2 and r[3]-sourceCap or r[3])
-        t:SetTexCoord(x1/1024,x2/1024,r[2]/512,r[4]/512)
-        if i==1 then rect(t,parent,'TOPLEFT',0,0,'BOTTOMLEFT',0,0); t:SetWidth(cap)
-        elseif i==3 then rect(t,parent,'TOPRIGHT',0,0,'BOTTOMRIGHT',0,0); t:SetWidth(cap)
-        else rect(t,parent,'TOPLEFT',cap,0,'BOTTOMRIGHT',-cap,0) end
-    end
-    return pieces
+-- Selection belongs to the raid view. Hover is independent so a data refresh
+-- while pointing at a tab does not cancel its highlight.
+local tabIdle={rim={.46,.28,.12},text={.92,.83,.68}}
+local tabHover={rim={.83,.56,.25},text={1,.93,.78}}
+local tabSelected={rim={.87,.57,.22},text={1,.88,.57}}
+local function paintRaidTab(b)
+    local skin=b.tabSkin
+    local colors=skin.hover and tabHover or b.active and tabSelected or tabIdle
+    for _,edge in ipairs(skin.rim) do edge:SetVertexColor(unpack(colors.rim)) end
+    b.caption:SetTextColor(unpack(colors.text))
+    skin.glow:SetShown(skin.hover)
+end
+function S.CreateRaidTab(b)
+    local w,h=b:GetWidth(),b:GetHeight()
+    S.SetSurface(b.bg,'Walnut',.38,.62)
+    local skin={rim=S.CreateInset(b),hover=false}
+    b.tabSkin=skin
+    skin.selected=surface(b,'History',.35,.65)
+    skin.selected:SetVertexColor(1,.94,.78,1);skin.selected:SetAllPoints()
+    skin.glow=solid(b,2,2,w-4,h-4,{1,.63,.24,.10})
+    solid(b,2,2,w-4,1,{1,.73,.35,.32})
+    solid(b,2,h-4,w-4,2,{.04,.02,.01,.85})
+    skin.line=solid(b,2,h-4,w-4,2,{1,.74,.30,1})
+    local function leave(self) self.tabSkin.hover=false;paintRaidTab(self) end
+    b:SetScript('OnEnter',function(self) self.tabSkin.hover=true;paintRaidTab(self) end)
+    b:SetScript('OnLeave',leave);b:SetScript('OnHide',leave)
+    S.SetButtonState(b,false)
 end
 function S.SetButtonState(b,active,hover)
+    if b.tabSkin then
+        if b.active==active then return end
+        b.active=active
+        b.bg:SetShown(not active)
+        b.tabSkin.selected:SetShown(active)
+        b.tabSkin.line:SetShown(active)
+        paintRaidTab(b)
+        return
+    end
     b.active=active
     if b.quietSkin then
         b.bg:SetVertexColor(unpack(active and {.24,.145,.055,1} or (hover and {.20,.125,.075,1} or {.095,.055,.033,1})))

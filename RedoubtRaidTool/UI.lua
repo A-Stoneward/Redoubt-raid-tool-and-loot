@@ -14,6 +14,8 @@ local BOSS_MATRIX_VISIBLE_ROWS=20
 local BOSS_MATRIX_VIEW_HEIGHT=BOSS_MATRIX_ROW_HEIGHT*BOSS_MATRIX_VISIBLE_ROWS
 local PAGE_WIDTH=WINDOW_WIDTH-L.contentX-22
 local C={bg={.092,.056,.034,1},panel={.135,.083,.051,1},row={.175,.108,.066,1},line={.34,.225,.135,1},red={.58,.19,.12,1},gold={.89,.70,.39,1},text={.96,.91,.81,1},muted={.77,.68,.55,1}}
+C.heading={.97,.84,.64,1}
+C.sorted={1,.75,.30,1}
 local FONT='Fonts\\FRIZQT__.TTF'
 local FONT_TITLE='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-SemiBold.ttf'
 local FONT_SECTION='Interface\\AddOns\\RedoubtRaidTool\\Media\\Fonts\\Cinzel-Medium.ttf'
@@ -72,22 +74,26 @@ function U.MainWarning(names,stacked)
     else f:SetPoint('TOP',UIParent,'CENTER',0,168) end
     f:Show()
 end
-local function button(parent,text,x,y,w,h,fn,accent,size,stripTab)
+local function button(parent,text,x,y,w,h,fn,accent,size,raidTab)
     local b=CreateFrame('Button',nil,parent); b:SetSize(w,h or 30); b:SetPoint('TOPLEFT',x,-y)
     b.base=accent and C.red or C.row; b.bg=fill(b,b.base)
     local inset=w<50 and 2 or 10
     size=size or 16
     b.caption=label(b,text,inset,((h or 30)-size-8)/2,w-inset*2,size,{240/255,233/255,223/255,1})
     b.caption:SetJustifyH('CENTER'); b:SetScript('OnClick',fn)
-    b:SetScript('OnEnter',function(self) self.bg:SetVertexColor(.31,.19,.115,1) end)
-    b:SetScript('OnLeave',function(self) self.bg:SetVertexColor(unpack(self.active and C.red or self.base)) end)
-    if stripTab then
-        b.bg:SetAlpha(0)
-        b.skinNormal=S.CreateStrip(b,'tab',10);b.skinActive=S.CreateStrip(b,'activeTab',10)
-        b:SetScript('OnEnter',function(self) S.SetButtonState(self,self.active,true) end)
-        b:SetScript('OnLeave',function(self) S.SetButtonState(self,self.active,false) end)
-    elseif (h or 30)>=24 then S.CreateTab(b) end
+    if raidTab then S.CreateRaidTab(b)
+    elseif (h or 30)>=24 then S.CreateTab(b)
+    else
+        b:SetScript('OnEnter',function(self) self.bg:SetVertexColor(.31,.19,.115,1) end)
+        b:SetScript('OnLeave',function(self) self.bg:SetVertexColor(unpack(self.active and C.red or self.base)) end)
+    end
     return b
+end
+local function tableHeading(parent,x,y,w,h,columns)
+    local head=CreateFrame('Frame',nil,parent)
+    head:SetPoint('TOPLEFT',x,-y);head:SetSize(w,h)
+    S.CreateRosterHeading(head,columns)
+    return head
 end
 -- Slice the supplied art: borders, icons and live text scale independently.
 local actionArt={
@@ -763,8 +769,8 @@ end
 local function buildBossMatrix(p)
     p.matrix=box(p.panel,24,110,1076,48+BOSS_MATRIX_VIEW_HEIGHT,C.bg)
     local function heading(text,x,y,w,h,left)
-        local head=CreateFrame('Frame',nil,p.matrix);head:SetSize(w,h);head:SetPoint('TOPLEFT',x,-y);S.CreateRosterHeading(head)
-        head.caption=label(head,text,0,0,w-16,12,C.text,'helper')
+        local head=tableHeading(p.matrix,x,y,w,h)
+        head.caption=label(head,text,0,0,w-16,12,C.heading,'helper')
         head.caption:ClearAllPoints();head.caption:SetPoint(left and 'LEFT' or 'CENTER',left and 12 or 0,0)
         head.caption:SetHeight(20);head.caption:SetJustifyH(left and 'LEFT' or 'CENTER')
         return head
@@ -973,10 +979,10 @@ function U.Attendance()
         p.status=attendanceStatus(p.panel,802,16,298,88)
         p.reward=label(p.panel,'',24,87,740,14,C.gold)
         for block=0,1 do
-            local head=box(p.panel,24+block*546,126,530,28,C.bg);S.CreateRosterHeading(head)
-            label(head,'Character Name',10,4,250,13,C.text)
-            label(head,'Main',280,4,164,13,C.text)
-            local caption=label(head,'On time',454,4,76,13,C.text);caption:SetJustifyH('CENTER')
+            local head=tableHeading(p.panel,24+block*546,126,530,28)
+            label(head,'Character Name',10,4,250,13,C.heading)
+            label(head,'Main',280,4,164,13,C.heading)
+            local caption=label(head,'On time',454,4,76,13,C.heading);caption:SetJustifyH('CENTER')
         end
         p.body=CreateFrame('Frame',nil,p.panel);p.body:SetPoint('TOPLEFT',24,-154);p.body:SetSize(1076,560)
         p.empty=label(p.body,'No characters in the current raid.',12,30,1052,14,C.muted)
@@ -1004,10 +1010,10 @@ function U.BuildTable(parent)
     for i,v in ipairs(columns) do
         local col=i
         local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12+v[2],-48); b:SetSize(v[3],32)
-        S.CreateRosterHeading(b)
-        b.caption=label(b,v[1],i==1 and 42 or 12,5,v[3]-(i==1 and 62 or 30),15,C.text,'helper')
+        S.CreateRosterHeading(b);S.CreateSortHighlight(b)
+        b.caption=label(b,v[1],i==1 and 42 or 12,5,v[3]-(i==1 and 62 or 30),15,C.heading,'helper')
         if i>=3 then b.caption:SetJustifyH('CENTER') end
-        b.arrow=label(b,'',v[3]-18,6,12,12,C.gold,'helper')
+        b.arrow=label(b,'',v[3]-18,6,12,12,C.sorted,'helper')
         U.columnHeaders[i]=b
         b:SetScript('OnClick',function()
             if U.sort==sortKeys[col] then U.descending=not U.descending else U.sort=sortKeys[col]; U.descending=col>=3 end
@@ -1382,8 +1388,8 @@ local function buildCompetition(p,width,height)
         local colWidth=i==#layout and tableWidth-left or math.floor(tableWidth*def[2])
         columns[i]={def[1],left,colWidth};left=left+colWidth
     end
-    local header=box(panel,16,headerY,tableWidth,32,C.bg);S.CreateRosterHeading(header)
-    for _,c in ipairs(columns)do label(header,c[1],c[2]+10,4,c[3]-20,15,C.text) end
+    local header=tableHeading(panel,16,headerY,tableWidth,32,columns)
+    for _,c in ipairs(columns)do label(header,c[1],c[2]+10,4,c[3]-20,15,C.heading) end
     local badgeWidth=86
     p.rows={}
     for i=1,visibleRows do
@@ -1650,8 +1656,8 @@ function U.BuildLoot(parent)
     U.lootSearchHint=label(U.lootSearch:GetParent(),'Search character / Main / item',10,5,searchWidth-20,13,C.muted)
     U.lootSearch:SetScript('OnTextChanged',function() U.lootOffset=0;U.RefreshLoot() end)
     button(p,'Active Loot Session',sessionX,48,188,30,function() U.Show('Raid');U.lootTabShown=true;U.Refresh() end,false,14)
-    local head=box(p,18,94,PAGE_WIDTH-58,32,C.bg);S.CreateRosterHeading(head)
-    for _,col in ipairs(lootColumns) do label(head,col[1],col[2]+10,6,col[3]-20,14,C.text) end
+    local head=tableHeading(p,18,94,PAGE_WIDTH-58,32,lootColumns)
+    for _,col in ipairs(lootColumns) do label(head,col[1],col[2]+10,6,col[3]-20,14,C.heading) end
     U.lootRows={}
     for i=1,15 do
         local row=CreateFrame('Button',nil,p);row:SetSize(PAGE_WIDTH-58,40);row:SetPoint('TOPLEFT',18,-(126+(i-1)*40))
@@ -1772,8 +1778,8 @@ function U.BuildDrop(parent)
     U.dropSummary=label(p,'',190,14,L.contentWidth-220,13,C.muted);U.dropSummary:SetJustifyH('RIGHT')
     local w=L.contentWidth-52
     local columns={{'Drop time',0,86},{'',86,30},{'Source',116,180},{'',296,30},{'Item',326,w-704},{'Awarded to:',w-378,308},{'Given?',w-70,70}}
-    local header=box(p,12,50,w,32,C.bg);S.CreateRosterHeading(header)
-    for _,col in ipairs(columns)do label(header,col[1],col[2]+8,6,col[3]-16,13,C.text)end
+    local header=tableHeading(p,12,50,w,32,columns)
+    for _,col in ipairs(columns)do label(header,col[1],col[2]+8,6,col[3]-16,13,C.heading)end
     U.dropRows={}
     for i=1,DROP_ROWS do
         local row=CreateFrame('Button',nil,p);row:SetPoint('TOPLEFT',12,-(82+(i-1)*28));row:SetSize(w,28)
@@ -2023,7 +2029,8 @@ function U.BuildConsumables(parent)
     local right=box(p,887,112,PAGE_WIDTH-887,608)
     left.bg:SetAlpha(.26);right.bg:SetAlpha(.26)
     local heads={{'Category',16,139},{'Requirement',163,152},{'Example item',322,260},{'Options',588,77},{'In bags',667,96},{'To add',764,89}}
-    for j,h in ipairs(heads) do text(left,h[1],h[2],11,h[3],15,C.gold,j>=4 and 'CENTER' or 'LEFT') end
+    local requirements=tableHeading(left,8,6,858,34)
+    for j,h in ipairs(heads) do text(requirements,h[1],h[2]-8,5,h[3],15,C.heading,j>=4 and 'CENTER' or 'LEFT') end
     local empty=text(left,'',22,83,824,19,C.muted,'CENTER')
     local canvas,options={},{}
     local function wheel(f,field)
@@ -2060,9 +2067,10 @@ function U.BuildConsumables(parent)
     local progress=strip(right,19,91,453,10)
     local callout=text(right,'',20,124,450,19,C.gold)
     local detail=text(right,'',20,156,450,15,C.muted)
-    text(right,'Accepted items',20,203,160,16,C.gold,nil,'section')
-    text(right,'Click to toggle favourite',182,204,191,13,C.muted)
-    text(right,'In bags',377,203,90,15,C.muted,'RIGHT')
+    local accepted=tableHeading(right,14,195,459,39)
+    text(accepted,'Accepted items',6,8,160,16,C.heading,nil,'section')
+    text(accepted,'Click to toggle favourite',168,9,191,13,C.muted)
+    text(accepted,'In bags',363,8,90,15,C.heading,'RIGHT')
     for i=1,7 do
         local b=row(right,14,237+(i-1)*49,459,49);options[i]=b
         b.icon=itemCell(b,6,6,36);b.title=text(b,'',54,11,330,16)
@@ -2198,15 +2206,19 @@ function U.BuildBuffCheck(parent)
     local startX,cellWidth=244,(L.contentWidth-256)/#A.Buffs.columns
     local groups={{'Raid buffs',1,7},{'Consumables',8,12}}
     for _,group in ipairs(groups) do
-        local t=label(p,group[1],startX+(group[2]-1)*cellWidth,39,(group[3]-group[2]+1)*cellWidth,12,C.gold)
+        local width=(group[3]-group[2]+1)*cellWidth
+        local head=tableHeading(p,startX+(group[2]-1)*cellWidth,37,width,23)
+        local t=label(head,group[1],0,2,width,12,C.heading)
         t:SetJustifyH('CENTER')
     end
-    label(p,'Character Name',22,78,214,14,C.text)
+    local names=tableHeading(p,12,37,startX-12,87)
+    label(names,'Character Name',10,32,startX-32,14,C.heading)
     for i,col in ipairs(A.Buffs.columns) do
         local b=CreateFrame('Button',nil,p);b:SetSize(cellWidth,64);b:SetPoint('TOPLEFT',startX+(i-1)*cellWidth,-60)
-        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(20,20);b.icon:SetPoint('TOP',0,0);b.icon:SetTexture(col.icon)
-        local t=label(b,col.short,0,21,cellWidth,10,C.text);t:SetHeight(26);t:SetJustifyH('CENTER')
-        b.activeCount=label(b,'',0,48,cellWidth,11,C.gold);b.activeCount:SetJustifyH('CENTER')
+        S.CreateRosterHeading(b)
+        b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(20,20);b.icon:SetPoint('TOP',0,-2);b.icon:SetTexture(col.icon)
+        local t=label(b,col.short,0,21,cellWidth,10,C.heading);t:SetHeight(26);t:SetJustifyH('CENTER')
+        b.activeCount=label(b,'',0,46,cellWidth,11,C.gold);b.activeCount:SetHeight(17);b.activeCount:SetJustifyH('CENTER')
         b.tipTitle=col.title;b:SetScript('OnEnter',buffTooltip);b:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.buffHeaders[i]=b
     end
@@ -2380,11 +2392,12 @@ end
 function U.BuildGuild(parent)
     local p=box(parent,L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,C.panel,'Guild');U.pages.Guild=p
     U.guildOffset=0;U.guildRows={};U.guildHeaders={};U.guildSort='rank';U.guildDescending=false
-    local head=box(p,18,12,guildWidth,36,C.bg);S.CreateRosterHeading(head)
+    local head=tableHeading(p,18,12,guildWidth,36,guildColumns)
     for i,col in ipairs(guildColumns) do
         local key=guildSortKeys[i]
         local b=CreateFrame('Button',nil,head);b:SetPoint('TOPLEFT',col[2],0);b:SetSize(col[3],36)
-        local caption=label(b,col[1],10,7,col[3]-20,15,C.text);b.caption=caption
+        S.CreateSortHighlight(b)
+        local caption=label(b,col[1],10,7,col[3]-20,15,C.heading);b.caption=caption
         if i==1 or i>=5 then caption:SetJustifyH('CENTER') end
         b:SetScript('OnClick',function()
             if U.guildSort==key then U.guildDescending=not U.guildDescending
@@ -2476,7 +2489,7 @@ function U.RefreshGuild()
         if a.main:lower()~=b.main:lower() then return a.main:lower()<b.main:lower() end
         return a.primary.character<b.primary.character
     end)
-    for i,b in ipairs(U.guildHeaders) do b.caption:SetTextColor(unpack(U.guildSort==guildSortKeys[i] and C.gold or C.text)) end
+    for i,b in ipairs(U.guildHeaders) do b.caption:SetTextColor(unpack(U.guildSort==guildSortKeys[i] and C.sorted or C.heading)) end
     if U.view=='Guild' and U.frame and U.frame:IsVisible() then A.MainDirectory.Visible(rows) end
     U.guildList=rows;U.guildCanManage=manage
     U.PaintGuild()
@@ -2923,7 +2936,11 @@ function U.RefreshTable()
     end
     local rows=A.Model.RaidRows(d,A.currentRaidMembers)
     U.rosterTitle:SetText('Current Raid Roster ('..#rows..'/40)')
-    for i,b in ipairs(U.columnHeaders) do b.arrow:SetText(U.sort==sortKeys[i] and (U.descending and 'v' or '^') or '') end
+    for i,b in ipairs(U.columnHeaders) do
+        local sorted=U.sort==sortKeys[i]
+        b.caption:SetTextColor(unpack(sorted and C.sorted or C.heading))
+        b.arrow:SetText(sorted and (U.descending and 'v' or '^') or '')
+    end
     local maxPr=0
     for _,r in ipairs(rows) do
         if not r.pug then maxPr=math.max(maxPr,r.pr or 0) end

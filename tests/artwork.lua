@@ -37,6 +37,30 @@ return function(a)
         local p=assert(frame.anchors[point],point)
         assert(p[1]==parent and p[2]==point and p[3]==x and p[4]==y,point)
     end
+    local function headings(panel)
+        local found=0
+        for _,f in ipairs(frames) do
+            if f.headingSkin and f:IsVisible() then
+                local owner=f
+                while owner and owner~=panel do owner=owner:GetParent() end
+                if owner then surface(f.headingSkin,'Standings');found=found+1 end
+            end
+        end
+        assert(found>0,'Missing themed table heading')
+    end
+    local function tabs(selected)
+        for _,b in ipairs({ui.standingsTab,ui.buffTab,ui.dropTab,ui.lootTab}) do
+            local active=b==selected
+            local skin=assert(b.tabSkin,b.caption:GetText())
+            b.scripts.OnEnter(b)
+            ui.LayoutTable()
+            assert(skin.glow:IsVisible() and b.active==active and skin.line:IsVisible()==active)
+            b.scripts.OnLeave(b)
+            assert(not skin.glow:IsVisible() and skin.selected:IsVisible()==active)
+            assert(skin.line:IsVisible()==active and b.bg:IsVisible()~=active)
+            if active then surface(skin.selected,'History') else surface(b.bg,'Walnut') end
+        end
+    end
     ui.Show('Raid')
     surface(ui.frame.skin.center,'Walnut')
     surface(ui.header.headerSkin.center,'Walnut')
@@ -64,17 +88,29 @@ return function(a)
     surface(ui.instancePicker.choices[1]:GetParent().skin.center,'Shell')
     click(ui.instancePicker.close)
     surface(ui.tablePanel.contentSkin.center,'Standings')
+    tabs(ui.standingsTab);headings(ui.tablePanel)
+    click(ui.columnHeaders[3])
+    assert(ui.sort=='ep' and ui.descending and ui.columnHeaders[3].arrow:GetText()=='v')
+    click(ui.columnHeaders[3])
+    assert(not ui.descending and ui.columnHeaders[3].arrow:GetText()=='^')
     for section,name in pairs({control='Control',bosses='Progress',attendance='Walnut'}) do
         surface(ui.utilitySections[section].contentSkin.center,name)
     end
     click(ui.buffTab)
+    tabs(ui.buffTab);headings(ui.buffPanel)
     surface(ui.buffPanel.contentSkin.center,'Consumes')
     click(ui.dropTab)
+    tabs(ui.dropTab);headings(ui.dropPanel)
     surface(ui.dropPanel.contentSkin.center,'Loot')
     click(ui.lootTab)
+    tabs(ui.lootTab)
     surface(ui.lootTabPanel.bg,'Loot')
     assert(not ui.bossPanel:IsVisible() and not ui.tablePanel:IsVisible())
+    -- The empty-session fixture normally hides the bidder table.
+    local card=ui.lootTabPanel.card
+    card:Show();headings(card.right);card:Hide()
     click(ui.standingsTab)
+    tabs(ui.standingsTab)
     assert(ui.bossPanel:IsVisible() and ui.tablePanel:IsVisible())
 
     local names={Guild='Guild',Loot='Loot',History='History',Tools='Study',Export='Study',Import='Study',Settings='Walnut'}
@@ -83,6 +119,11 @@ return function(a)
         assert(ui.view==id and ui.nav[id].active and ui.pages[id]:IsVisible(),id)
         for other,page in pairs(ui.pages) do assert(page:IsVisible()==(other==id),other) end
         local page=ui.pages[id]
+        if id=='Guild' or id=='Loot' or id=='Consumables' then headings(page) end
+        if id=='Guild' then
+            click(ui.guildHeaders[5]);assert(ui.guildSort=='ep' and ui.guildDescending)
+            click(ui.guildHeaders[5]);assert(not ui.guildDescending)
+        end
         if id=='Raid' then surface(ui.tablePanel.contentSkin.center,'Standings')
         elseif id=='Consumables' then surface(page.surface,'Consumes')
         else surface(page.contentSkin.center,names[id]) end
@@ -96,7 +137,7 @@ return function(a)
         if f.parent==ui.sidebarFooter and f:IsVisible() and f:GetText()==version then
             local _,_,y=f:GetPoint()
             assert(y<=0 and -y+f:GetHeight()<=ui.sidebarFooter:GetHeight())
-            print('PASS: ten artwork files, raid tabs, full-height sidebar rail, navigation and version footer')
+            print('PASS: ten artwork files, raid tab selection and hover, table headings, sorting, sidebar rail and version footer')
             return
         end
     end
