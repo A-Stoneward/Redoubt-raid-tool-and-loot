@@ -9,7 +9,7 @@ return function(a)
     a.Instances=presets
     local ui=a.UI
     local function click(button)
-        assert(button:IsVisible() and button:IsEnabled())
+        assert(button:IsVisible() and button:IsEnabled(),button.caption and button.caption:GetText() or 'Inactive button')
         button.scripts.OnClick(button,'LeftButton')
     end
     local function powerOfTwo(n)
@@ -64,6 +64,93 @@ return function(a)
     local function control(b)
         assert(b.controlSkin and b.scripts.OnClick and b.bg.texture:find('Media\\Surfaces\\',1,true),
             'Missing themed action '..b.caption:GetText())
+    end
+    local function dialogPanel(picker,footer)
+        local skin=assert(picker.panel.dialogSkin,'Missing Cozy dialog skin')
+        surface(skin.center,'Walnut')
+        surface(skin.header.bg,'Standings')
+        assert(skin.title:IsVisible() and skin.title:GetText()~='')
+        local icon=assert(skin.header.icon.texture):gsub('\\','/'):gsub('^Interface/AddOns/','')
+        assert(io.open(icon,'rb')):close()
+        if footer then surface(skin.footer,'Standings') end
+        control(skin.close)
+        return skin
+    end
+    local function confirmations()
+        local calls=0
+        local function submit(values)
+            calls=calls+1
+            assert(#values==2 and values[1]=='7' and values[2]=='Reserve')
+        end
+        local fields={{'EP','5'},{'Reason','Standby'}}
+        ui.Dialog('Standby EP',fields,submit)
+        local d=ui.dialog
+        -- The frame stub does not dispatch WoW's OnHide when a button closes its parent.
+        local hide=d.Hide
+        function d:Hide()
+            local shown=self:IsShown()
+            hide(self)
+            if shown then self.scripts.OnHide(self) end
+        end
+        local skin=dialogPanel(d,true)
+        local primary,icon=d.confirm.controlSkin.idle,skin.header.icon.texture
+        assert(d.inputs[1]:IsVisible() and d.inputs[2]:IsVisible())
+        surface(d.inputs[1]:GetParent().bg,'Walnut')
+        d.inputs[1]:SetText('7');d.inputs[2]:SetText('Reserve')
+        click(d.confirm)
+        assert(not d:IsShown() and calls==1 and not d.callback)
+        local regions=#frames
+        local longNote=string.rep('Character listed\n',23)..'Archive this profile?'
+        ui.Dialog('Archive profile?',{},submit,longNote,24,'Archive')
+        assert(d.note:GetText()==longNote and d.confirm.caption:GetText()=='Archive')
+        assert(skin.title:GetText()=='Archive profile?' and d.panel:GetHeight()<=ui.frame:GetHeight())
+        local height=d.panel:GetHeight()
+        for _,e in ipairs(d.inputs) do assert(not e:IsVisible() and e:GetText()=='') end
+        click(skin.close)
+        assert(not d:IsShown() and not d.callback)
+        -- An unusually long profile must leave the footer within reach.
+        function d.note:GetStringHeight() return 1250 end
+        ui.Dialog('Archive profile?',{},submit,longNote,8,'Archive')
+        local viewport=d.note:GetParent():GetParent()
+        assert(viewport:GetHeight()<d.note:GetHeight() and d.panel:GetHeight()<ui.frame:GetHeight())
+        local scroll
+        function viewport:SetVerticalScroll(value) scroll=value end
+        viewport.scripts.OnMouseWheel(viewport,-1);assert(scroll>0)
+        click(d.cancel)
+        -- Allow wrapped text to exceed the minimum requested line count.
+        function d.note:GetStringHeight() return 145 end
+        ui.Dialog('Clear local history',{{'Type DELETE to confirm',''}},submit,'Local profile',5,
+            'Clear & reload',{icon='SidebarHistory',destructive=true})
+        assert(scroll==0 and viewport:GetHeight()==d.note:GetHeight())
+        viewport.SetVerticalScroll=nil
+        assert(d.note:GetHeight()>=d.note:GetStringHeight())
+        d.note.GetStringHeight=nil
+        assert(d.confirm.controlSkin.idle~=primary and skin.header.icon.texture~=icon)
+        assert(d.inputs[1]:IsVisible() and not d.inputs[2]:IsVisible() and d.panel:GetHeight()<height)
+        assert(d.confirm.caption:GetText()=='Clear & reload' and d.confirm.caption:GetStringWidth()<=d.confirm.caption:GetWidth())
+        d.inputs[1]:SetText('DELETE');click(d.cancel)
+        assert(not d:IsShown() and not d.callback and d.inputs[1]:GetText()=='')
+        d.confirm.scripts.OnClick(d.confirm) -- late click after cancellation
+        ui.Dialog('Standby EP',fields,submit)
+        assert(d.confirm.caption:GetText()=='Confirm' and d.inputs[2]:GetText()=='Standby' and d.note:GetText()=='')
+        assert(d.confirm.controlSkin.idle==primary and skin.header.icon.texture==icon and not d.note:IsVisible())
+        click(d.cancel)
+        assert(calls==1 and ui.dialog==d and #frames==regions,'Dialog callback or region leaked')
+    end
+    local function warnings()
+        ui.LootWarning('Group Loot');ui.MainWarning('Two Names, Third Name',true)
+        local loot,main=ui.lootWarning,ui.mainWarning
+        for _,f in ipairs({loot,main}) do
+            assert(f.dialogSkin.kind=='warning' and f:IsVisible() and f.mouse==false)
+            surface(f.dialogSkin.center,'History')
+        end
+        local _,below=main:GetPoint()
+        assert(below==loot)
+        ui.LootWarning('Round Robin');ui.MainWarning('One Name',false)
+        assert(loot==ui.lootWarning and loot.method:GetText():find('Round Robin',1,true))
+        assert(main==ui.mainWarning and main.names:GetText()=='One Name' and main.point[2]~=loot)
+        ui.LootWarning(nil);ui.MainWarning(nil)
+        assert(not loot:IsShown() and not main:IsShown())
     end
     local function rowState(row,want)
         local skin=assert(row.rowSkin,'Missing table row skin')
@@ -180,8 +267,10 @@ return function(a)
     surface(ui.nav.Guild.skinNormal[1],'Walnut')
     surface(ui.nav.Raid.skinActive[1],'History')
     click(ui.startButton)
-    surface(ui.instancePicker.choices[1]:GetParent().skin.center,'Shell')
+    assert(dialogPanel(ui.instancePicker).close==ui.instancePicker.close)
+    surface(ui.instancePicker.choices[1]:GetParent().skin.center,'Walnut')
     click(ui.instancePicker.close)
+    confirmations();warnings()
     surface(ui.tablePanel.contentSkin.center,'Standings')
     tabs(ui.standingsTab);headings(ui.tablePanel)
     standingsRows()
@@ -227,6 +316,30 @@ return function(a)
     offer.s='pending';offer.selected=me;offer.pickGP=8
     ui.RefreshLootView(card,offer)
     rowState(bidder,'selected');assert(not bidder.winnerBadge:IsShown())
+    do
+        local managed,allowed,roster=a.Group.ManagedSession,a.Loot.CanDispose,a.Loot.Roster
+        local session,characters={status='pending',endsAt=a.Compat.Now()-1,owner=me},{}
+        -- A.Safe refreshes the tab after the click, so keep the test offer live.
+        local tabSessions=a.Group.TabSessions
+        a.Group.TabSessions=function() return {offer},offer.scope end
+        a.Group.ManagedSession=function() return session end
+        a.Loot.CanDispose=function() return true end
+        a.Loot.Roster=function() return characters end
+        for i=1,40 do characters[i]={name=('Raider%02d'):format(i)} end
+        ui.RefreshLootView(card,offer)
+        click(card.reassign)
+        local picker=assert(ui.recipientPicker)
+        local skin=dialogPanel(picker)
+        assert(picker.rows[40]:IsVisible() and not picker.empty:IsShown())
+        local h=picker.panel:GetHeight()
+        characters={{name=me}};picker.refresh()
+        assert(picker.rows[1].character==me and not picker.rows[2]:IsShown() and picker.panel:GetHeight()<h)
+        characters={};picker.refresh()
+        assert(picker.empty:IsVisible() and not picker.rows[1]:IsShown())
+        click(skin.close);assert(not picker:IsShown())
+        a.Group.ManagedSession,a.Loot.CanDispose,a.Loot.Roster=managed,allowed,roster
+        a.Group.TabSessions=tabSessions
+    end
     offer.s='awarded';offer.w=me;offer.gp=8
     ui.RefreshLootView(card,offer)
     rowState(bidder,'winner');assert(bidder.winnerBadge:IsVisible() and bidder.bg.desaturated)
@@ -274,6 +387,13 @@ return function(a)
             ui.PaintHistory();rowState(ui.historyBands[1],'odd')
             ui.historyList=original;ui.PaintHistory()
         elseif id=='Consumables' then
+            for _,menu in ipairs(page.menus) do
+                assert(menu.dialogSkin.kind=='menu')
+                local _,trigger=menu:GetPoint()
+                click(trigger);assert(menu:IsVisible())
+                surface(menu.dialogSkin.center,'Walnut')
+                click(trigger);assert(not menu:IsShown())
+            end
             local size=page.iconSize
             size.scripts.OnValueChanged(size,48)
             assert(a.BuffAlert.IconSize()==48)
@@ -292,6 +412,17 @@ return function(a)
         elseif id=='Consumables' then surface(page.surface,'Consumes')
         else surface(page.contentSkin.center,names[id]) end
     end
+    click(ui.startButton);click(ui.instancePicker.choices[1])
+    local d=a.Data()
+    local id,before=assert(d.activeRaid),#d.ledger
+    click(ui.breakButton)
+    assert(ui.breakGrid.dialogSkin.kind=='menu' and ui.breakGrid:IsVisible())
+    click(ui.breakPicker)
+    click(ui.bossRows[1]);click(dialogPanel(ui.bossPicker,true).close)
+    ui.Attendance();click(dialogPanel(ui.attendancePicker,true).close)
+    click(ui.endButton);click(ui.dialog.cancel)
+    assert(not ui.breakPicker:IsShown() and not ui.bossPicker:IsShown() and not ui.attendancePicker:IsShown())
+    assert(d.activeRaid==id and #d.ledger==before,'Dismissing a raid dialog recorded an action')
     controls()
 
     local toc=assert(io.open('RedoubtRaidTool/RedoubtRaidTool.toc'))
@@ -302,7 +433,7 @@ return function(a)
         if f.parent==ui.sidebarFooter and f:IsVisible() and f:GetText()==version then
             local _,_,y=f:GetPoint()
             assert(y<=0 and -y+f:GetHeight()<=ui.sidebarFooter:GetHeight())
-            print('PASS: Cozy artwork, tabs, row selection and reuse, winner reset, history, sorting, sidebar, buttons, sliders and text editors')
+            print('PASS: Cozy artwork, dialogs, warnings, menus, raid pickers, tabs, row selection and reuse, winner reset, history, sorting, sidebar, buttons, sliders and text editors')
             return
         end
     end

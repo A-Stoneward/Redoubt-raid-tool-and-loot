@@ -167,6 +167,11 @@ function S.CreateControl(b,style)
     b:SetPushedTexture(pressed)
     return b
 end
+-- The confirmation button is reused across unrelated actions.
+function S.SetConfirmStyle(b,destructive)
+    b.controlSkin.idle=destructive and controls.EndRaid or controls.primary
+    paintControl(b,false)
+end
 
 -- A single gold inlay from the action atlas moves with the native slider.
 -- The thumb's size, drag area, value and step are owned by the caller.
@@ -307,6 +312,71 @@ function S.CreateNineSlicePanel(parent,art)
     if art=='Walnut' then f.center:SetTexCoord(.10,.90,.17,.83) end
     rect(f.center,parent,'TOPLEFT',e,-e,'BOTTOMRIGHT',-e,e)
     parent.skin=f;return f
+end
+
+-- Dialog trim is anchored to the panel, including forms whose height changes
+-- with the number of fields, wrapped notes or the live roster.
+local function trim(parent,point,offset,tint)
+    local line=parent:CreateTexture(nil,'ARTWORK')
+    line:SetTexture(white);line:SetHeight(1)
+    rect(line,parent,point..'LEFT',0,offset,point..'RIGHT',0,offset)
+    line:SetVertexColor(unpack(tint))
+end
+local bronze={.70,.43,.19,1}
+local shadow={.09,.035,.01,1}
+function S.SetDialogIcon(header,icon)
+    header.icon:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\'..icon..'.tga')
+end
+function S.CreateDialogHeader(panel,inset,height,icon)
+    local header=CreateFrame('Frame',nil,panel)
+    rect(header,panel,'TOPLEFT',inset,-inset,'TOPRIGHT',-inset,-inset)
+    header:SetHeight(height)
+    header.bg=surface(header,'Standings',.38,.62);header.bg:SetAllPoints()
+    trim(header,'TOP',0,shadow);trim(header,'BOTTOM',0,bronze)
+    header.icon=header:CreateTexture(nil,'ARTWORK')
+    header.icon:SetSize(40,40);header.icon:SetPoint('LEFT',8,0)
+    S.SetDialogIcon(header,icon)
+    return header
+end
+function S.CreateDialogPanel(panel,title,icon,close,footerHeight,label)
+    local skin=S.CreateNineSlicePanel(panel,'Walnut')
+    panel.dialogSkin=skin;skin.kind='dialog'
+    local edge=S.theme.borderSize
+    local header=S.CreateDialogHeader(panel,edge,44,icon)
+    skin.header=header
+    skin.title=label(header,title,54,7,panel:GetWidth()-2*edge-108,22,{1,.82,.50,1},'section')
+    skin.title:SetJustifyH('CENTER')
+    skin.close=S.CreateHeaderClose(header,close)
+    skin.close:ClearAllPoints();skin.close:SetPoint('RIGHT',-8,0)
+    if footerHeight then
+        -- Put the trim on the panel itself, below the clickable buttons.
+        local footer=surface(panel,'Standings',.62,.76)
+        footer:SetDrawLayer('BORDER')
+        rect(footer,panel,'BOTTOMLEFT',edge,edge,'BOTTOMRIGHT',-edge,edge)
+        footer:SetHeight(footerHeight);footer:SetVertexColor(.66,.66,.68,1)
+        local line=panel:CreateTexture(nil,'ARTWORK');line:SetTexture(white)
+        rect(line,footer,'TOPLEFT',0,0,'TOPRIGHT',0,0)
+        line:SetHeight(1);line:SetVertexColor(unpack(bronze))
+        skin.footer=footer
+    end
+    return skin
+end
+function S.CreateMenu(menu)
+    -- Keep the original hit area. The trim sits outside the first and last
+    -- rows so that full-width choices don't cover it or move off their anchor.
+    local rim=menu:CreateTexture(nil,'BACKGROUND',nil,-1)
+    rim:SetTexture(white);rim:SetVertexColor(.57,.36,.15,1)
+    rect(rim,menu,'TOPLEFT',-2,2,'BOTTOMRIGHT',2,-2)
+    local bg=surface(menu,'Walnut',.18,.82)
+    rect(bg,menu,'TOPLEFT',-1,1,'BOTTOMRIGHT',1,-1)
+    menu.dialogSkin={kind='menu',center=bg}
+end
+function S.CreateWarning(f)
+    -- Warnings must remain click-through, even over the title and frame.
+    local skin=S.CreateContentPanel(f,'History')
+    skin.center:SetTexCoord(.07,.93,.35,.65)
+    skin.center:SetVertexColor(.82,.33,.28,.96)
+    skin.kind='warning';f.dialogSkin=skin
 end
 -- Selection belongs to the raid view. Hover is independent so a data refresh
 -- while pointing at a tab does not cancel its highlight.

@@ -48,8 +48,8 @@ function U.LootWarning(method)
         f=CreateFrame('Frame',nil,UIParent);U.lootWarning=f
         f:SetFrameStrata('DIALOG');f:EnableMouse(false);f:SetSize(800,86);f:SetPoint('CENTER',0,125)
         if UIParent.GetWidth then f:SetScale(math.min(1,UIParent:GetWidth()/820)) end
-        fill(f,{.12,0,0,.8})
-        local warning=label(f,'WARNING: MASTER LOOTER IS NOT ENABLED!',0,6,800,29,{1,.15,.12,1})
+        S.CreateWarning(f)
+        local warning=label(f,'WARNING: MASTER LOOTER IS NOT ENABLED!',14,8,772,27,{1,.41,.29,1})
         warning:SetJustifyH('CENTER')
         f.method=label(f,'',0,47,800,19);f.method:SetJustifyH('CENTER')
     end
@@ -62,8 +62,8 @@ function U.MainWarning(names,stacked)
         f=CreateFrame('Frame',nil,UIParent);U.mainWarning=f
         f:SetFrameStrata('DIALOG');f:EnableMouse(false);f:SetSize(800,86)
         if UIParent.GetWidth then f:SetScale(math.min(1,UIParent:GetWidth()/820)) end
-        fill(f,{.12,0,0,.8})
-        local title=label(f,'WARNING: MISSING MAIN!',0,6,800,29,{1,.15,.12,1})
+        S.CreateWarning(f)
+        local title=label(f,'WARNING: MISSING MAIN!',14,8,772,27,{1,.41,.29,1})
         title:SetJustifyH('CENTER')
         f.names=label(f,'',14,47,772,19);f.names:SetJustifyH('CENTER')
         f.names:SetWordWrap(true);f.names:SetHeight(0)
@@ -521,23 +521,60 @@ function U.CreateResizeGrip()
     end)
     b:SetScript('OnLeave',function() GameTooltip:Hide() end)
 end
-function U.Dialog(title,fields,callback,note,noteLines,actionLabel)
+local function modalPanel(overlay,w,h,title,icon,footerHeight)
+    fill(overlay,{.038,.017,.007,.76})
+    local panel=CreateFrame('Frame',nil,overlay)
+    panel:SetSize(w,h);panel:SetPoint('CENTER');panel:EnableMouse(true)
+    overlay.panel=panel
+    S.CreateDialogPanel(panel,title,icon,function() overlay:Hide() end,footerHeight,label)
+    return panel
+end
+-- A long list of linked characters should scroll without moving the actions
+-- beyond the main window. Short notes simply fit their contents.
+local function dialogNote(panel)
+    local view=CreateFrame('ScrollFrame',nil,panel)
+    view:SetSize(522,1)
+    local body=CreateFrame('Frame',nil,view);body:SetSize(508,1)
+    view:SetScrollChild(body)
+    local message=label(body,'',0,0,508,15,C.text);message:SetWordWrap(true)
+    local indicator=S.CreatePageIndicator(view)
+    local function scroll(y)
+        local h,total=view:GetHeight(),body:GetHeight()
+        y=math.max(0,math.min(y,total-h))
+        view:SetVerticalScroll(y);indicator(0,h,y,total,h)
+    end
+    view:SetScript('OnMouseWheel',function(self,delta) scroll(self:GetVerticalScroll()-delta*54) end)
+    return message,function(text,lines,y)
+        message:SetText(text or '')
+        if not text or text=='' then view:Hide();return 0 end
+        message:SetHeight(0)
+        local total=math.max((lines or 2)*20,math.ceil(message:GetStringHeight())+6)
+        local h=math.min(total,WINDOW_HEIGHT-y-120)
+        message:SetHeight(total);body:SetHeight(total)
+        view:ClearAllPoints();view:SetPoint('TOPLEFT',28,-y)
+        view:SetHeight(h);view:EnableMouseWheel(total>h);scroll(0);view:Show()
+        return h
+    end
+end
+function U.Dialog(title,fields,callback,note,noteLines,actionLabel,style)
     if U.attendancePicker then U.attendancePicker:Hide() end
     if U.bossPicker then U.bossPicker:Hide() end
     local overlay=U.dialog
     if not overlay then
         overlay=CreateFrame('Frame',nil,U.frame);U.dialog=overlay;overlay:SetAllPoints()
-        overlay:SetFrameLevel(U.frame:GetFrameLevel()+70);fill(overlay,{0,0,0,.75});overlay:EnableMouse(true)
-        local panel=box(overlay,0,0,500,180,C.panel);panel:ClearAllPoints();panel:SetPoint('CENTER')
-        overlay.panel=panel;overlay.inputs={};overlay.labels={}
-        overlay.title=label(panel,'',24,18,450,18,C.gold,'section')
-        overlay.note=label(panel,'',24,87,452,12,C.muted);overlay.note:SetWordWrap(true)
-        overlay.cancel=button(panel,'Cancel',246,142,108,28,function() overlay:Hide() end)
-        overlay.confirm=button(panel,'Confirm',364,142,112,28,function()
+        overlay:SetFrameLevel(U.frame:GetFrameLevel()+70);overlay:EnableMouse(true)
+        local panel=modalPanel(overlay,564,200,'','RaidControlIcon',54)
+        overlay.inputs={};overlay.labels={}
+        overlay.title=panel.dialogSkin.title
+        overlay.note,overlay.setNote=dialogNote(panel)
+        overlay.cancel=button(panel,'Cancel',0,0,128,34,function() overlay:Hide() end)
+        overlay.confirm=button(panel,'Confirm',0,0,168,34,function()
             local fn=overlay.callback;if not fn then return end
             local values={};for i=1,overlay.count do values[i]=overlay.inputs[i]:GetText() end
             if A.Safe(function() fn(values) end) then overlay:Hide() end
         end,true)
+        overlay.confirm:ClearAllPoints();overlay.confirm:SetPoint('BOTTOMRIGHT',-24,22)
+        overlay.cancel:ClearAllPoints();overlay.cancel:SetPoint('RIGHT',overlay.confirm,'LEFT',-12,0)
         overlay:SetScript('OnHide',function()
             overlay.callback=nil;overlay.raidDatabase=nil;overlay.raidControlID=nil
             for _,e in ipairs(overlay.inputs) do e:ClearFocus();e:SetText('') end
@@ -545,15 +582,19 @@ function U.Dialog(title,fields,callback,note,noteLines,actionLabel)
     end
     overlay:Hide();local panel=overlay.panel
     overlay.callback=callback;overlay.count=#fields
-    local extra=math.max(0,(noteLines or 2)-2)*16;local h=180+#fields*62+extra;panel:SetHeight(h)
-    overlay.title:SetText(title);overlay.note:SetText(note or '');overlay.note:SetHeight(34+extra)
-    local function position(obj,x,y)obj:ClearAllPoints();obj:SetPoint('TOPLEFT',x,-y) end
-    position(overlay.note,24,h-93-extra);position(overlay.cancel,246,h-38);position(overlay.confirm,364,h-38)
+    S.SetDialogIcon(panel.dialogSkin.header,style and style.icon or 'RaidControlIcon')
+    S.SetConfirmStyle(overlay.confirm,style and style.destructive)
+    overlay.title:SetText(title)
+    local y=70+#fields*68
+    panel:SetHeight(y+overlay.setNote(note,noteLines,y)+84)
     overlay.confirm.caption:SetText(actionLabel or 'Confirm')
     for i,v in ipairs(fields) do
         if not overlay.inputs[i] then
-            overlay.labels[i]=label(panel,'',24,54+(i-1)*62,450,12,C.muted)
-            overlay.inputs[i]=input(panel,24,76+(i-1)*62,452,28,'')
+            local top=68+(i-1)*68
+            overlay.labels[i]=label(panel,'',28,top,508,14,C.heading)
+            local edit,well=input(panel,28,top+24,508,32,'')
+            S.SetSurface(well.bg,'Walnut',.38,.54):SetVertexColor(.49,.50,.53,1)
+            overlay.inputs[i]=edit
         end
         overlay.labels[i]:SetText(v[1]);overlay.inputs[i]:SetText(v[2] or '')
     end
@@ -599,19 +640,14 @@ end
 local function buildRaidPicker()
     local picker=CreateFrame('Button','RedoubtRaidToolInstancePicker',U.frame)
     picker:SetAllPoints();picker:SetFrameLevel(U.frame:GetFrameLevel()+30)
-    fill(picker,{0,0,0,.75});picker:EnableMouseWheel(true)
+    picker:EnableMouseWheel(true)
     local function close() picker:Hide() end
     picker:SetScript('OnClick',close)
     picker:SetScript('OnHide',function(self) self.database=nil end)
     local w,gap,pad=348,16,24
     local width=2*pad+#A.Instances*w+(#A.Instances-1)*gap
-    local panel=CreateFrame('Frame',nil,picker)
-    panel:SetSize(width,480);panel:SetPoint('CENTER');panel:EnableMouse(true)
-    S.CreateNineSlicePanel(panel)
-    local header=CreateFrame('Frame',nil,panel)
-    header:SetSize(width-8,58);header:SetPoint('TOP',0,-4);S.CreateHeader(header)
-    label(header,'Start Raid',52,12,width-112,25,C.gold,'section'):SetJustifyH('CENTER')
-    picker.close=S.CreateHeaderClose(header,close)
+    local panel=modalPanel(picker,width,480,'Start Raid','RaidControlIcon')
+    picker.close=panel.dialogSkin.close
     picker.choices={}
     for i,instance in ipairs(A.Instances) do
         local x=pad+(i-1)*(w+gap)
@@ -653,13 +689,13 @@ function U.Break()
         U.breakPicker=dismiss; dismiss:SetAllPoints(); dismiss:SetFrameLevel(U.frame:GetFrameLevel()+30)
         dismiss:SetScript('OnClick',function(self) self:Hide() end)
         local p=CreateFrame('Frame',nil,dismiss); U.breakGrid=p
-        p:SetSize(184,124); p:SetPoint('BOTTOM',U.breakButton,'TOP',0,6)
-        p:SetFrameLevel(dismiss:GetFrameLevel()+1); p:EnableMouse(true); fill(p,C.line)
-        box(p,2,2,180,120,C.panel)
+        p:SetSize(184,154); p:SetPoint('BOTTOM',U.breakButton,'TOP',0,6)
+        p:SetFrameLevel(dismiss:GetFrameLevel()+1);p:EnableMouse(true);S.CreateMenu(p)
+        label(p,'Break Time',8,6,168,16,C.gold,'section'):SetJustifyH('CENTER')
         U.breakChoices={}
         for i,v in ipairs(breakMinutes) do
             local minutes=v
-            U.breakChoices[i]=button(p,tostring(minutes),8+((i-1)%3)*58,8+math.floor((i-1)/3)*38,52,32,function() U.ChooseBreak(minutes) end)
+            U.breakChoices[i]=button(p,tostring(minutes),8+((i-1)%3)*58,38+math.floor((i-1)/3)*38,52,32,function() U.ChooseBreak(minutes) end)
         end
         tinsert(UISpecialFrames,'RedoubtRaidToolBreakPicker')
     end
@@ -775,7 +811,7 @@ local function buildBossMatrix(p)
     p.matrixBody=CreateFrame('Frame',nil,p.matrixScroll);p.matrixBody:SetSize(1076,BOSS_MATRIX_VIEW_HEIGHT);p.matrixScroll:SetScrollChild(p.matrixBody)
     p.matrixScroll:EnableMouseWheel(true);p.matrixScroll:SetScript('OnMouseWheel',function(_,delta) moveBossMatrix(p,-delta*(p.matrixRowHeight or BOSS_MATRIX_ROW_HEIGHT)*3) end)
     p.matrixEmpty=label(p.matrixBody,'No characters in the current raid.',20,60,1036,14,C.muted);p.matrixEmpty:SetJustifyH('CENTER')
-    p.matrixCount=label(p.panel,'',24,0,500,12,C.muted);p.matrixCount:ClearAllPoints();p.matrixCount:SetPoint('BOTTOMLEFT',24,50)
+    p.matrixCount=label(p.panel,'',24,0,500,14,C.muted);p.matrixCount:ClearAllPoints();p.matrixCount:SetPoint('BOTTOMLEFT',24,26)
     p.matrixRows={}
 end
 function U.ChooseBoss(name)
@@ -845,11 +881,11 @@ function U.Boss(name)
     if U.breakPicker then U.breakPicker:Hide() end
     if not U.bossPicker then
         local p=CreateFrame('Button','RedoubtRaidToolBossPicker',U.frame);U.bossPicker=p
-        p:SetAllPoints();p:SetFrameLevel(U.frame:GetFrameLevel()+40);fill(p,{0,0,0,.75})
+        p:SetAllPoints();p:SetFrameLevel(U.frame:GetFrameLevel()+40)
         p:SetScript('OnClick',function(self) self:Hide() end)
-        p.panel=box(p,0,0,1124,800,C.panel);p.panel:ClearAllPoints();p.panel:SetPoint('CENTER');p.panel:EnableMouse(true)
-        p.title=label(p.panel,'Boss Kill',22,18,1080,18,C.gold,'section')
-        p.selectionPanel=box(p.panel,18,48,1088,46,C.panel)
+        local panel=modalPanel(p,1124,800,'Boss Kill','BossProgressIcon',50)
+        p.title=panel.dialogSkin.title
+        p.selectionPanel=box(p.panel,18,59,1088,46,C.panel,'Walnut')
         label(p.selectionPanel,'Boss:',12,12,48,14,C.muted)
         p.selector=button(p.selectionPanel,'',62,7,428,32,function()
             p.expanded=not p.expanded;U.RefreshBossPicker()
@@ -857,16 +893,16 @@ function U.Boss(name)
         p.selection=p.selector.caption;p.selection:SetJustifyH('LEFT');p.selection:SetWidth(386)
         label(p.selector,'v',404,7,14,12,C.gold)
         buildBossMatrix(p)
-        p.scroll=CreateFrame('ScrollFrame',nil,p.panel);p.scroll:SetPoint('TOPLEFT',80,-90);p.scroll:SetWidth(492)
-        p.scroll:SetFrameLevel(p.panel:GetFrameLevel()+10);fill(p.scroll,C.bg)
+        p.scroll=CreateFrame('ScrollFrame',nil,p.panel);p.scroll:SetPoint('TOPLEFT',80,-101);p.scroll:SetWidth(492)
+        p.scroll:SetFrameLevel(p.panel:GetFrameLevel()+10);S.CreateMenu(p.scroll)
         p.body=CreateFrame('Frame',nil,p.scroll);p.body:SetWidth(492);p.scroll:SetScrollChild(p.body)
         p.scroll:EnableMouseWheel(true);p.scroll:SetScript('OnMouseWheel',function(self,delta)
             self:SetVerticalScroll(math.max(0,math.min(math.max(0,p.body:GetHeight()-p.listHeight),self:GetVerticalScroll()-delta*34)))
         end)
         p.empty=label(p.body,'',10,17,472,14,C.muted);p.empty:SetJustifyH('CENTER')
         p.count=label(p.selectionPanel,'',520,12,548,12,C.muted)
-        p.close=button(p.panel,'Cancel',0,0,112,28,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-142,14)
-        p.confirm=button(p.panel,'Confirm',0,0,112,28,U.ConfirmBoss);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-22,14)
+        p.close=button(p.panel,'Cancel',0,0,112,32,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-148,21)
+        p.confirm=button(p.panel,'Confirm',0,0,112,32,U.ConfirmBoss,true);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-24,21)
         p.choices={};tinsert(UISpecialFrames,'RedoubtRaidToolBossPicker')
     end
     local p=U.bossPicker;p.database=A.Data();p.raidID=A.Data().activeRaid;p.selectedBoss=name;p.expanded=not name;p.drafts={}
@@ -961,13 +997,13 @@ function U.Attendance()
     if U.bossPicker then U.bossPicker:Hide() end
     if not U.attendancePicker then
         local p=CreateFrame('Button','RedoubtRaidToolAttendancePicker',U.frame);U.attendancePicker=p
-        p:SetAllPoints();p:SetFrameLevel(U.frame:GetFrameLevel()+40);fill(p,{0,0,0,.75})
+        p:SetAllPoints();p:SetFrameLevel(U.frame:GetFrameLevel()+40)
         p:SetScript('OnClick',function(self) self:Hide() end)
-        p.panel=box(p,0,0,1124,800,C.panel);p.panel:ClearAllPoints();p.panel:SetPoint('CENTER');p.panel:EnableMouse(true)
-        label(p.panel,'On-time attendance',24,18,760,20,C.gold,'section')
-        p.summary=label(p.panel,'',24,54,760,14,C.muted)
-        p.status=attendanceStatus(p.panel,802,16,298,88)
-        p.reward=label(p.panel,'',24,87,740,14,C.gold)
+        modalPanel(p,1124,800,'On-time attendance','AttendanceSnapshotIcon',48)
+        p.summary=label(p.panel,'',24,65,760,15,C.text)
+        p.status=attendanceStatus(p.panel,802,64,298,54)
+        S.SetSurface(p.status.bg,'Standings');S.CreateInset(p.status,1)
+        p.reward=label(p.panel,'',24,93,740,14,C.gold)
         for block=0,1 do
             local head=tableHeading(p.panel,24+block*546,126,530,28)
             label(head,'Character Name',10,4,250,13,C.heading)
@@ -976,9 +1012,9 @@ function U.Attendance()
         end
         p.body=CreateFrame('Frame',nil,p.panel);p.body:SetPoint('TOPLEFT',24,-154);p.body:SetSize(1076,560)
         p.empty=label(p.body,'No characters in the current raid.',12,30,1052,14,C.muted)
-        p.note=label(p.panel,'',24,723,966,12,C.gold)
-        p.close=button(p.panel,'Cancel',0,0,112,32,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-228,18)
-        p.confirm=button(p.panel,'Confirm attendance',0,0,196,32,U.ConfirmAttendance,false,14);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-24,18)
+        p.note=label(p.panel,'',24,720,1076,12,C.gold)
+        p.close=button(p.panel,'Cancel',0,0,112,32,function() p:Hide() end);p.close:ClearAllPoints();p.close:SetPoint('BOTTOMRIGHT',-232,20)
+        p.confirm=button(p.panel,'Confirm attendance',0,0,196,32,U.ConfirmAttendance,true,14);p.confirm:ClearAllPoints();p.confirm:SetPoint('BOTTOMRIGHT',-24,20)
         p.rows={};p:Hide()
         tinsert(UISpecialFrames,'RedoubtRaidToolAttendancePicker')
     end
@@ -1265,22 +1301,22 @@ local function openRecipientPicker(card,session)
         picker=CreateFrame('Button','RedoubtRaidToolRecipientPicker',U.frame);U.recipientPicker=picker
         picker:SetAllPoints();picker:SetFrameLevel(U.frame:GetFrameLevel()+40)
         picker:SetScript('OnClick',function(self) self:Hide() end)
-        local panel=CreateFrame('Frame',nil,picker);picker.panel=panel
-        panel:SetPoint('CENTER');panel:SetFrameLevel(picker:GetFrameLevel()+1);panel:EnableMouse(true)
-        fill(panel,C.bg);S.CreateContentPanel(panel)
-        label(panel,'Select raid character',14,10,360,18,C.gold,'section')
-        button(panel,'Close',630,5,80,30,function() picker:Hide() end)
+        local panel=modalPanel(picker,738,114,'Select raid character','SidebarLoot')
+        picker.close=panel.dialogSkin.close
+        picker.empty=label(panel,'No characters in the current raid.',20,72,698,14,C.muted)
+        picker.empty:SetJustifyH('CENTER')
         picker.rows={}
         local function refresh()
             if not picker.card:IsVisible() or picker.card.manageSession()~=picker.session or not A.Loot.CanDispose(picker.session) then picker:Hide();return end
             local names={}
             for _,member in ipairs(A.Loot.Roster()) do names[#names+1]=member.name end
             table.sort(names)
-            panel:SetSize(720,54+math.max(1,math.ceil(#names/3))*30)
+            picker.empty:SetShown(#names==0)
+            panel:SetHeight(84+math.max(1,math.ceil(#names/3))*32)
             for i,name in ipairs(names) do
                 local b=picker.rows[i]
                 if not b then
-                    b=button(panel,'',10+((i-1)%3)*234,40+math.floor((i-1)/3)*30,230,28,function(self)
+                    b=button(panel,'',20+((i-1)%3)*234,66+math.floor((i-1)/3)*32,230,28,function(self)
                         A.Safe(function()
                             assert(picker.card.manageSession()==picker.session,'Loot session changed.')
                             A.Loot.Assign(picker.session,self.character)
@@ -1348,7 +1384,7 @@ local function buildActions(p,parent,w,y,h)
     p.undo=action('Undo GP',inner-142,142,function()
         local s=assert(session())
         U.Dialog('Undo loot GP',{{'Reason',''}},function(v) A.Loot.Undo(s,v[1]) end,
-            'This reverses the GP charge. The item stays with its recipient.')
+            'This reverses the GP charge. The item stays with its recipient.',2,nil,{icon='SidebarLoot',destructive=true})
     end)
 end
 local function buildCompetition(p,width,height)
@@ -1615,9 +1651,10 @@ end
 local function showArchive(p,s)
     if not p.detail then
         local overlay=box(p,4,4,PAGE_WIDTH-8,L.contentHeight-8,C.bg);p.detail=overlay
-        S.SetSurface(overlay.bg,'Loot')
+        S.SetSurface(overlay.bg,'Walnut')
         overlay:SetFrameLevel(p:GetFrameLevel()+8);overlay:EnableMouse(true)
-        overlay.title=label(overlay,'',18,12,PAGE_WIDTH-280,18,C.gold,'section')
+        local header=S.CreateDialogHeader(overlay,0,44,'SidebarLoot')
+        overlay.title=label(header,'',58,9,PAGE_WIDTH-300,18,C.gold,'section')
         local card=CreateFrame('Frame',nil,overlay);overlay.card=card;card.archive=true;card:SetAllPoints(overlay)
         buildCompetition(card,PAGE_WIDTH-8,L.contentHeight-8)
         button(overlay,'Back to Award History',PAGE_WIDTH-220,9,190,28,function() overlay:Hide() end,false,13)
@@ -1867,7 +1904,7 @@ function U.BuildConsumables(parent)
         local w,h=btn:GetWidth(),btn:GetHeight()
         label(top,caption,x,11,w,14,C.muted)
         menu:SetSize(w,max*h);menu:SetFrameLevel(p:GetFrameLevel()+35)
-        menu:EnableMouse(true);fill(menu,C.bg)
+        menu:EnableMouse(true);S.CreateMenu(menu)
         menu:SetPoint('TOPLEFT',btn,'BOTTOMLEFT',0,-3)
         local options={}
         for i=1,max do
@@ -2345,7 +2382,7 @@ local function manageProfile(row)
         U.Dialog(action..' profile?',{},function()
             A.Sync.ChangeProfile(info)
             A.Print(info.key..': profile '..(restore and 'restored.' or info.empty and 'removed.' or 'archived.'))
-        end,note,math.min(24,9+math.ceil(#note/55)),action)
+        end,note,8,action,{icon='SidebarGuild',destructive=info.empty and not restore})
     end)
 end
 function U.BuildGuild(parent)
@@ -2638,7 +2675,7 @@ function U.Create()
             U.Dialog('End Raid',{},function()
                 assert(A.Data()==d and d.activeRaid==id,'The active raid changed.')
                 A.Model.EndRaid(d,A.Compat.Actor(),A.Compat.Now())
-            end,'Uzavrit aktualni raid? Body a historie zustanou ulozene.')
+            end,'Uzavrit aktualni raid? Body a historie zustanou ulozene.',2,nil,{destructive=true})
             U.dialog.raidControlID=id;U.dialog.raidDatabase=d
         end)
         return control
@@ -2769,7 +2806,7 @@ function U.Create()
                 assert(not committed,'This backup was already restored.')
                 A.RestoreBackup(bundle,d,state);committed=true
                 U.Status('Guild state and complete history restored.')
-            end,string.format('Source: %s / %s\n%d guild characters / %d player accounts\n%d history events / %d raids\nReplaces %s with this snapshot.',bundle.profile,date('%Y-%m-%d %H:%M',summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids,A.Group.LocalStore().profile),4)
+            end,string.format('Source: %s / %s\n%d guild characters / %d player accounts\n%d history events / %d raids\nReplaces %s with this snapshot.',bundle.profile,date('%Y-%m-%d %H:%M',summary.createdAt),summary.guildCharacters,summary.players,summary.events,summary.raids,A.Group.LocalStore().profile),4,nil,{icon='SidebarImport',destructive=true})
         end)
     end,true)
     local page=S.CreateSection(f,'Display & Tools',L.contentX,L.contentY,PAGE_WIDTH,L.contentHeight,label,nil,'Walnut'); U.pages.Settings=page
@@ -2802,7 +2839,7 @@ function U.Create()
         local d=A.Data()
         U.Dialog('Clear local history',{{'Type DELETE to confirm',''}},function(values)
             A.LocalHistory.Request(d,values[1])
-        end,'Clears EP/GP history and balances, raids, loot and the history journal for this local profile. Last known Main names stay available for display. Other guild members keep their copies. The UI will reload. A later sync can restore records that another guild member has.',5,'Clear & reload')
+        end,'Clears EP/GP history and balances, raids, loot and the history journal for this local profile. Last known Main names stay available for display. Other guild members keep their copies. The UI will reload. A later sync can restore records that another guild member has.',5,'Clear & reload',{icon='SidebarHistory',destructive=true})
     end)
     U.monitorStyleButton=button(settings,'Raid Monitor style',18,208,2*toolWidth+10,30,U.CycleMonitorStyle)
     local _,monitorKey=monitorStyle();U.SetMonitorStyle(monitorKey)
