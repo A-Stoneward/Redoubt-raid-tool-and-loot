@@ -220,12 +220,22 @@ function S.CreateBossCheck(parent)
     return t,check
 end
 function S.CreateSidebar(parent,items,button,onSelect)
+    -- The shell, side rails and footer now share the full sidebar height.
+    -- The scroll area stops exactly at the footer separator, preventing nav rows
+    -- and the fixed guild/version labels from colliding in the lower-left corner.
     local center=sidebarTexture(parent,{24,0,48,46});rect(center,parent,'TOPLEFT',10,-5,'BOTTOMRIGHT',-10,5)
+    center:SetVertexColor(.94,.78,.56,1)
     local left=headerTexture(parent,{9,48,40,104},'BORDER');rect(left,parent,'TOPLEFT',0,0,'BOTTOMLEFT',0,0);left:SetWidth(12)
     local right=headerTexture(parent,{9,48,40,104},'BORDER',false,true);rect(right,parent,'TOPRIGHT',0,0,'BOTTOMRIGHT',0,0);right:SetWidth(12)
-    local available=parent:GetHeight()-160
+    local footerHeight=132
+    local footer=CreateFrame('Frame',nil,parent);footer:SetPoint('BOTTOMLEFT',10,5);footer:SetPoint('BOTTOMRIGHT',-10,5);footer:SetHeight(footerHeight)
+    footer.bg=footer:CreateTexture(nil,'BACKGROUND');footer.bg:SetAllPoints();footer.bg:SetTexture('Interface\\Buttons\\WHITE8X8')
+    footer.bg:SetVertexColor(.12,.075,.045,.92)
+    local separator=footer:CreateTexture(nil,'BORDER');separator:SetTexture('Interface\\Buttons\\WHITE8X8')
+    separator:SetPoint('TOPLEFT',0,0);separator:SetPoint('TOPRIGHT',0,0);separator:SetHeight(2);separator:SetVertexColor(.48,.32,.17,1)
+    local available=math.max(1,parent:GetHeight()-footerHeight-26)
     local count=#items; local h=68
-    local scroll=CreateFrame('ScrollFrame',nil,parent); scroll:SetPoint('TOPLEFT',10,-16); scroll:SetPoint('BOTTOMRIGHT',-10,144)
+    local scroll=CreateFrame('ScrollFrame',nil,parent); scroll:SetPoint('TOPLEFT',10,-16); scroll:SetPoint('BOTTOMRIGHT',-10,footerHeight+21)
     local body=CreateFrame('Frame',nil,scroll); body:SetSize(parent:GetWidth()-20,math.max(available,count*h))
     scroll:SetScrollChild(body); local out={}
     for i,item in ipairs(items) do local id=item.id; out[id]=S.CreateSidebarItem(button(body,item.caption or item.title,0,(i-1)*h,body:GetWidth(),h,function() onSelect(id) end,false,S.theme.sidebarFontSize),id) end
