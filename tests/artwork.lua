@@ -33,9 +33,36 @@ return function(a)
         checked[name]=true
     end
 
+    local function anchor(frame,point,parent,x,y)
+        local p=assert(frame.anchors[point],point)
+        assert(p[1]==parent and p[2]==point and p[3]==x and p[4]==y,point)
+    end
     ui.Show('Raid')
-    surface(ui.frame.skin.center,'Shell')
+    surface(ui.frame.skin.center,'Walnut')
     surface(ui.header.headerSkin.center,'Walnut')
+    local side,footer=ui.sidebar,ui.sidebarFooter
+    local edge=ui.frame.skin.bottom:GetHeight()
+    assert(edge==a.Skin.theme.borderSize and side:GetWidth()==a.Skin.layout.sidebarWidth)
+    anchor(side,'TOPLEFT',ui.frame,0,-ui.header:GetHeight())
+    anchor(side,'BOTTOMLEFT',ui.frame,0,edge)
+    anchor(side.railRight,'TOPRIGHT',side,0,0)
+    -- The bronze lip starts two thirds of the way through the frame's lower shadow.
+    local overlap=edge*2/3
+    anchor(side.railRight,'BOTTOMRIGHT',side,0,-overlap)
+    assert(side.railRight:IsVisible() and side.railRight:GetHeight()==side:GetHeight()+overlap)
+    assert(ui.header:GetHeight()+side:GetHeight()+edge==ui.frame:GetHeight())
+    local scroll=ui.nav.Raid:GetParent():GetParent()
+    assert(scroll:GetParent()==side and footer:GetParent()==side)
+    anchor(footer,'BOTTOMLEFT',side,10,8)
+    anchor(footer,'BOTTOMRIGHT',side,-10,8)
+    assert(scroll.anchors.BOTTOMRIGHT[4]==footer.anchors.BOTTOMRIGHT[4]+footer:GetHeight()+16)
+    assert(scroll:GetHeight()>=#a.Skin.layout.navigation*ui.nav.Raid:GetHeight())
+    surface(side.surface,'Standings')
+    surface(ui.nav.Guild.skinNormal[1],'Walnut')
+    surface(ui.nav.Raid.skinActive[1],'History')
+    click(ui.startButton)
+    surface(ui.instancePicker.choices[1]:GetParent().skin.center,'Shell')
+    click(ui.instancePicker.close)
     surface(ui.tablePanel.contentSkin.center,'Standings')
     for section,name in pairs({control='Control',bosses='Progress',attendance='Walnut'}) do
         surface(ui.utilitySections[section].contentSkin.center,name)
@@ -69,7 +96,7 @@ return function(a)
         if f.parent==ui.sidebarFooter and f:IsVisible() and f:GetText()==version then
             local _,_,y=f:GetPoint()
             assert(y<=0 and -y+f:GetHeight()<=ui.sidebarFooter:GetHeight())
-            print('PASS: ten artwork files, nine pages, raid tabs, utility panels and version footer')
+            print('PASS: ten artwork files, raid tabs, full-height sidebar rail, navigation and version footer')
             return
         end
     end

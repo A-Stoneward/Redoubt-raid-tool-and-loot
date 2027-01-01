@@ -2595,7 +2595,7 @@ function U.Create()
     ui.layout=3
     local f=CreateFrame('Frame','RedoubtRaidToolFrame',UIParent); U.frame=f
     f:SetSize(WINDOW_WIDTH,WINDOW_HEIGHT); f:SetFrameStrata('DIALOG'); f:SetClampedToScreen(true); f:EnableMouse(true)
-    S.CreateNineSlicePanel(f)
+    S.CreateNineSlicePanel(f,'Walnut')
     local header=box(f,0,0,WINDOW_WIDTH,110,{.06,.06,.07,1}); U.header=header; header.bg:SetAlpha(0); S.CreateHeader(header); header:EnableMouse(true); f:SetMovable(true); header:RegisterForDrag('LeftButton')
     header:SetScript('OnDragStart',function() f:StartMoving() end)
     header:SetScript('OnDragStop',function()
@@ -2627,7 +2627,10 @@ function U.Create()
     raids:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
     raids:SetScript('OnClick',function() U.Show('History') end)
     U.headerClose=S.CreateHeaderClose(header,function() f:Hide() end)
-    local sidebar=box(f,0,110,L.sidebarWidth,L.sidebarHeight,C.bg)
+    local sidebar=CreateFrame('Frame',nil,f);U.sidebar=sidebar
+    sidebar:SetWidth(L.sidebarWidth)
+    sidebar:SetPoint('TOPLEFT',f,'TOPLEFT',0,-header:GetHeight())
+    sidebar:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',0,S.theme.borderSize)
     U.nav,U.sidebarFooter=S.CreateSidebar(sidebar,L.navigation,button,function(view) U.Show(view) end)
     -- Keep labels on the same frame as the footer art, above its background.
     label(U.sidebarFooter,'Made by Stoneward',8,25,L.sidebarWidth-36,14,C.text,'helper')
@@ -2635,7 +2638,6 @@ function U.Create()
     label(U.sidebarFooter,'EU Horde-PvP',8,68,L.sidebarWidth-36,13,C.muted,'helper')
     label(U.sidebarFooter,(A.version:gsub('-alpha','')),8,101,190,12,C.muted)
     U.title=label(f,'Raid management',L.contentX,122,780,18,C.gold,'section'); U.subtitle=label(f,'',L.contentX+1,151,960,12,C.muted); U.title:Hide(); U.subtitle:Hide()
-    box(f,L.sidebarWidth,110,1,L.sidebarHeight,C.line)
     U.pages={}
     -- Raid roster is independent from the loot history page.
     local shared=box(f,L.contentX,L.contentY,L.contentWidth,L.contentHeight,C.bg); U.shared=shared

@@ -29,8 +29,27 @@ return function(A,rid,initOnly)
  function methods:SetFont(face,size)self.fontSize=size;return true end
  function methods:SetSize(w,h)assert(w>0 and h>0);self.w=w;self.h=h end
  function methods:SetWidth(w)self.w=w end;function methods:SetHeight(h)self.h=h end
- function methods:GetWidth()return self.w end;function methods:GetHeight()return self.h end
- function methods:SetPoint(...)self.point={...} end;function methods:GetPoint()return table.unpack(self.point or {}) end
+ function methods:GetWidth()return self.w end
+ function methods:GetHeight()
+  -- Resolve panels stretched between the top and bottom of the same parent.
+  local p=self.anchors
+  if self.h>0 or not p or not self.parent then return self.h end
+  local top,bottom=p.TOPLEFT or p.TOPRIGHT,p.BOTTOMLEFT or p.BOTTOMRIGHT
+  if top and bottom and top[1]==self.parent and bottom[1]==self.parent
+      and top[2]:match('^TOP') and bottom[2]:match('^BOTTOM') then
+   return self.parent:GetHeight()+top[4]-bottom[4]
+  end
+  return self.h
+ end
+ function methods:SetPoint(point,...)
+  self.point={point,...}
+  local target,to,x,y=...
+  if type(target)=='number' then x,y,target,to=target,to,nil,nil end
+  self.anchors=self.anchors or {}
+  self.anchors[point]={target or self.parent,to or point,x or 0,y or 0}
+ end
+ function methods:ClearAllPoints()self.anchors,self.point=nil,nil end
+ function methods:GetPoint()return table.unpack(self.point or {}) end
  function methods:SetMovable(v)if v and self.parent==E.UIParent then E.lastMovable=self end end
  function methods:EnableMouse(v)self.mouse=v end
  function methods:StartMoving()assert(self.mouse);self.moving=true end

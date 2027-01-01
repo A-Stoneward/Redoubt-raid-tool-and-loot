@@ -1,8 +1,8 @@
 local _,A=...
 local S={}; A.Skin=S
 -- Atlas coordinates are source pixels on a padded 1024 x 512 TGA.
-S.theme={borderSize=12,cornerSize=32,sectionGap=10,sidebarIconSize=56,sidebarFontSize=22}
-S.layout={width=1664,height=1000,sidebarWidth=244,contentX=264,contentY=132,contentWidth=944,utilityX=1226,utilityWidth=416,contentHeight=850,sidebarHeight=864,
+S.theme={borderSize=12,cornerSize=32,cornerHeight=20,sectionGap=10,sidebarIconSize=56,sidebarFontSize=22}
+S.layout={width=1664,height=1000,sidebarWidth=244,contentX=264,contentY=132,contentWidth=944,utilityX=1226,utilityWidth=416,contentHeight=850,
     navigation={{id='Raid',title='Raid management',caption='Raid'},{id='Guild',title='Guild overview',caption='Guild'},{id='Loot',title='Award history',caption='Loot'},{id='History',title='History'},{id='Consumables',title='Consumables',caption='Consumes'},{id='Export',title='Export'},{id='Import',title='Import'},{id='Settings',title='Settings'}},
     sections={{id='control',height=288},{id='bosses',height=400},{id='attendance',height=130}}}
 local atlas='Interface\\AddOns\\RedoubtRaidTool\\Media\\UIAtlas.tga'
@@ -117,10 +117,12 @@ function S.CreateRosterRow(b,columns)
     local line=solid(b,0,0,b:GetWidth(),1,{.34,.22,.135,1})
     line:ClearAllPoints(); line:SetPoint('BOTTOMLEFT',0,0)
 end
-function S.CreateNineSlicePanel(parent)
+function S.CreateNineSlicePanel(parent,art)
     local e=S.theme.borderSize
-    local f=S.CreateHeaderBorder(parent,e,S.theme.cornerSize,20)
-    f.center=surface(parent,'Shell')
+    local f=S.CreateHeaderBorder(parent,e,S.theme.cornerSize,S.theme.cornerHeight)
+    f.center=surface(parent,art or 'Shell')
+    -- Keep the warm grain visible in the narrow margins around the pages.
+    if art=='Walnut' then f.center:SetTexCoord(.10,.90,.17,.83) end
     rect(f.center,parent,'TOPLEFT',e,-e,'BOTTOMRIGHT',-e,e)
     parent.skin=f;return f
 end
@@ -170,18 +172,21 @@ end
 local function sizeSidebarRow(parts,w,h)
     parts[1]:SetSize(w,h)
     parts[2]:SetSize(w,1); parts[3]:SetSize(w,1)
-    parts[4]:SetSize(1,h); parts[5]:SetSize(1,h)
+    parts[4]:SetSize(parts.accentWidth,h); parts[5]:SetSize(1,h)
 end
 local function sidebarRow(b,active)
-    -- A single uninterrupted fill covers the entire button; no opaque end caps.
-    local parts={}; local color=active and {.72,.48,.21,1} or {.30,.185,.115,1}
-    parts[1]=texture(b,active and 'activeTab' or 'tab','BACKGROUND');parts[1]:SetPoint('TOPLEFT',0,0)
-    parts[1]:SetTexCoord(450/1024,607/1024,(active and 90 or 16)/512,(active and 126 or 53)/512)
+    -- The selected row gets a brighter amber insert and a wider gold edge.
+    local parts={accentWidth=active and 3 or 1}
+    local color=active and {.86,.55,.21,1} or {.35,.20,.095,1}
+    parts[1]=surface(b,active and 'History' or 'Walnut',.35,.65)
+    parts[1]:SetPoint('TOPLEFT',0,0)
+    parts[1].skinColor=active and {1,.94,.78} or {1,.96,.90}
     parts[2]=solid(b,0,0,1,1,color)
     parts[3]=solid(b,0,0,1,1,color);parts[3]:ClearAllPoints();parts[3]:SetPoint('BOTTOMLEFT',0,0)
     parts[4]=solid(b,0,0,1,1,color)
     parts[5]=solid(b,0,0,1,1,color);parts[5]:ClearAllPoints();parts[5]:SetPoint('TOPRIGHT',0,0)
     for i=2,5 do parts[i].skinColor=color end
+    if active then parts[4].skinColor={1,.77,.34} end
     sizeSidebarRow(parts,b:GetWidth(),b:GetHeight());return parts
 end
 function S.CreateSidebarItem(b,id)
@@ -216,10 +221,12 @@ S.sectionIcons={control='RaidControlIcon',bosses='BossProgressIcon',attendance='
 local sectionArt={control='Control',bosses='Progress',attendance='Walnut'}
 function S.CreateSection(parent,title,x,y,w,h,label,icon,art)
     local p=CreateFrame('Frame',nil,parent); p:SetSize(w,h); p:SetPoint('TOPLEFT',x,-y)
-    S.CreateContentPanel(p,art or sectionArt[icon])
+    local panel=S.CreateContentPanel(p,art or sectionArt[icon])
+    -- In the narrow raid column, use the warmer center of the original artwork.
+    if sectionArt[icon] then panel.center:SetTexCoord(.07,.93,.09,.91) end
     local head=CreateFrame('Frame',nil,p); head:SetPoint('TOPLEFT',4,-4); head:SetPoint('TOPRIGHT',-4,-4); head:SetHeight(32)
-    local bg=surface(head,'Walnut',.56,.64);bg:SetAllPoints()
-    local line=solid(head,0,31,w-8,1,{.40,.27,.13,1})
+    local bg=surface(head,icon and 'Standings' or 'Walnut',.56,.64);bg:SetAllPoints()
+    solid(head,0,31,w-8,1,icon and {.62,.39,.17,1} or {.40,.27,.13,1})
     if icon then
         p.headerIcon=head:CreateTexture(nil,'ARTWORK')
         p.headerIcon:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\'..(S.sectionIcons[icon] or S.sectionIcons.control)..'.tga')
@@ -234,22 +241,31 @@ function S.CreateBossCheck(parent)
     return t,check
 end
 function S.CreateSidebar(parent,items,button,onSelect)
-    -- The shell, side rails and footer now share the full sidebar height.
-    -- The scroll area stops exactly at the footer separator, preventing nav rows
-    -- and the fixed guild/version labels from colliding in the lower-left corner.
-    local center=sidebarTexture(parent,{24,0,48,46});rect(center,parent,'TOPLEFT',10,-5,'BOTTOMRIGHT',-10,5)
-    center:SetVertexColor(.94,.78,.56,1)
-    local left=headerTexture(parent,{9,48,40,104},'BORDER');rect(left,parent,'TOPLEFT',0,0,'BOTTOMLEFT',0,0);left:SetWidth(12)
-    local right=headerTexture(parent,{9,48,40,104},'BORDER',false,true);rect(right,parent,'TOPRIGHT',0,0,'BOTTOMRIGHT',0,0);right:SetWidth(12)
-    local footerHeight=132
-    local footer=CreateFrame('Frame',nil,parent);footer:SetPoint('BOTTOMLEFT',10,5);footer:SetPoint('BOTTOMRIGHT',-10,5);footer:SetHeight(footerHeight)
+    local edge=S.theme.borderSize
+    local inset,spacer,footerHeight=10,16,132
+    -- The window already owns the left rail and its lower corner.
+    local cornerPad=math.max(0,S.theme.cornerHeight-edge)
+    local center=surface(parent,'Standings')
+    center:SetTexCoord(.33,.67,0,1)
+    rect(center,parent,'TOPLEFT',inset,0,'BOTTOMRIGHT',-inset,cornerPad)
+    parent.surface=center
+    -- Only the upper half of SidebarShell contains opaque metal. Follow the
+    -- bottom frame through its inner shadow to the bronze lip in its outer third.
+    local right=sidebarTexture(parent,{0,0,23,252},'BORDER')
+    rect(right,parent,'TOPRIGHT',0,0,'BOTTOMRIGHT',0,-edge*2/3)
+    right:SetWidth(inset);parent.railRight=right
+    local footer=CreateFrame('Frame',nil,parent)
+    rect(footer,parent,'BOTTOMLEFT',inset,cornerPad,'BOTTOMRIGHT',-inset,cornerPad)
+    footer:SetHeight(footerHeight)
     footer.bg=surface(footer,'Walnut',.25,.84);footer.bg:SetAllPoints()
     local separator=footer:CreateTexture(nil,'BORDER');separator:SetTexture('Interface\\Buttons\\WHITE8X8')
     separator:SetPoint('TOPLEFT',0,0);separator:SetPoint('TOPRIGHT',0,0);separator:SetHeight(2);separator:SetVertexColor(.48,.32,.17,1)
-    local available=math.max(1,parent:GetHeight()-footerHeight-26)
+    local bottom=footerHeight+cornerPad+spacer
+    local available=math.max(1,parent:GetHeight()-bottom-spacer)
     local count=#items; local h=68
-    local scroll=CreateFrame('ScrollFrame',nil,parent); scroll:SetPoint('TOPLEFT',10,-16); scroll:SetPoint('BOTTOMRIGHT',-10,footerHeight+21)
-    local body=CreateFrame('Frame',nil,scroll); body:SetSize(parent:GetWidth()-20,math.max(available,count*h))
+    local scroll=CreateFrame('ScrollFrame',nil,parent)
+    rect(scroll,parent,'TOPLEFT',inset,-spacer,'BOTTOMRIGHT',-inset,bottom)
+    local body=CreateFrame('Frame',nil,scroll); body:SetSize(parent:GetWidth()-2*inset,math.max(available,count*h))
     scroll:SetScrollChild(body); local out={}
     for i,item in ipairs(items) do local id=item.id; out[id]=S.CreateSidebarItem(button(body,item.caption or item.title,0,(i-1)*h,body:GetWidth(),h,function() onSelect(id) end,false,S.theme.sidebarFontSize),id) end
     scroll:EnableMouseWheel(true); scroll:SetScript('OnMouseWheel',function(self,delta) self:SetVerticalScroll(math.max(0,math.min(math.max(0,body:GetHeight()-available),self:GetVerticalScroll()-delta*36))) end)
