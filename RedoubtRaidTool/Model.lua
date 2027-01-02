@@ -53,10 +53,16 @@ function M.OpenSeason(db)
             renew[name]=portableSetup(p,db.localHistoryRecovery and db.localHistoryRecovery[name]);changed=true
         end
     end
+    -- Retire local tool state in every profile, even without a season change.
+    -- Historical awards are ordinary ledger entries and must stay untouched.
     local tools=db.officerTools
-    if tools then
-        tools.deaths=nil
-        for _,profile in pairs(tools.profiles or {}) do profile.deaths=nil end
+    if type(tools)=='table' then
+        tools.deaths,tools.standby,tools.tradeIgnored=nil,nil,nil
+        if type(tools.profiles)=='table' then
+            for _,p in pairs(tools.profiles) do
+                if type(p)=='table' then p.deaths,p.standby,p.tradeIgnored=nil,nil,nil end
+            end
+        end
     end
     if changed then
         for name,p in pairs(renew) do
@@ -66,13 +72,6 @@ function M.OpenSeason(db)
         if db.season~=A.season then
             db.groupRuns=nil;db.localBreaks=nil;db.lootCountdown=nil;db.preImportBackup=nil
             db.historyWriterStreams=nil;db.discordPosted=nil;db.pendingLocalHistoryClear=nil
-            if tools then
-                for _,p in pairs(tools.profiles or {}) do
-                    p.tradeIgnored=nil
-                    local s=p.standby
-                    if s then s.list=nil;s.byRaid=nil;s.awarded=nil end
-                end
-            end
         end
         db.season=A.season
     end

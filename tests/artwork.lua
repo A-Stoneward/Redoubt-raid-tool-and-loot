@@ -61,6 +61,61 @@ return function(a)
             if active then surface(skin.selected,'History') else surface(b.bg,'Walnut') end
         end
     end
+    local function raidFrame(p,wide)
+        local layout=a.Skin.layout
+        assert(p:IsVisible() and p:GetParent()==ui.shared)
+        anchor(p,'TOPLEFT',ui.shared,0,-46)
+        assert(p:GetWidth()==(wide and layout.width-layout.contentX-22 or layout.contentWidth))
+        assert(p:GetHeight()==layout.contentHeight-46-14 and p:GetHeight()==ui.tablePanel:GetHeight())
+        local edges=assert(p.contentSkin)
+        for _,id in ipairs({'top','bottom','left','right',1,2,3,4}) do assert(edges[id]:IsVisible()) end
+        anchor(edges.center,'TOPLEFT',p,5,-5);anchor(edges.center,'BOTTOMRIGHT',p,-5,5)
+    end
+    local function buffLayout()
+        local panel,buttons,rows=ui.buffPanel,ui.buffHeaders,ui.buffRows
+        local head=buttons[1]:GetParent()
+        assert(head.headingSkin and #buttons==12 and #rows==24)
+        assert(ui.buffCount:GetText()=='')
+        for i,b in ipairs(buttons) do
+            assert(b:GetParent()==head and not b.headingSkin and b.icon:IsVisible())
+            assert(b.anchors.TOPLEFT[3]==rows[1].cells[i].anchors.TOPLEFT[3])
+        end
+        local rules,titles=0,0
+        for _,f in ipairs(frames) do
+            if f:GetParent()==head then
+                if f.kind=='Texture' and f:GetHeight()==1 then
+                    local y=-f.anchors.TOPLEFT[4]
+                    assert(y==0 or y==head:GetHeight()-1,'Rule between buff titles and icons')
+                    rules=rules+1
+                elseif f:GetText()=='Raid Buffs' or f:GetText()=='Consumables' then titles=titles+1 end
+            elseif f:GetParent()==panel and f.kind=='FontString' then
+                assert(f==ui.buffCount or f:GetText()=='Buff Check','Unexpected Buff Check explanation')
+            end
+        end
+        assert(rules==2 and titles==2)
+        -- Scrolling to the last member must retain full-raid totals.
+        local B=a.Buffs
+        local instance,snapshot,combat=B.InInstance,B.Snapshot,B.inCombat
+        local list={}
+        for i=1,40 do
+            local states={}
+            for _,col in ipairs(B.columns) do states[col.key]={code='Y'} end
+            list[i]={name='Raider'..i,class='MAGE',states=states}
+        end
+        B.InInstance=function() return not B.inCombat end
+        B.Snapshot=function() return B.inCombat and {} or list end
+        B.inCombat=false;ui.RefreshBuffs()
+        assert(rows[1].name:GetText()=='Raider1' and rows[#rows].name:GetText()=='Raider24')
+        panel.scripts.OnMouseWheel(panel,-20)
+        local last=rows[#rows]
+        assert(last.name:GetText()=='Raider40' and buttons[12].activeCount:GetText()=='40/40')
+        assert(-last.anchors.TOPLEFT[4]+last:GetHeight()<=panel:GetHeight()-12)
+        B.inCombat=true;ui.RefreshBuffs()
+        assert(ui.buffCount:GetText()=='Paused during combat' and not last:IsShown())
+        B.InInstance,B.Snapshot,B.inCombat=instance,snapshot,combat
+        ui.RefreshBuffs()
+        assert(ui.buffCount:GetText()=='' and not rows[1]:IsShown())
+    end
     local function control(b)
         assert(b.controlSkin and b.scripts.OnClick and b.bg.texture:find('Media\\Surfaces\\',1,true),
             'Missing themed action '..b.caption:GetText())
@@ -82,8 +137,8 @@ return function(a)
             calls=calls+1
             assert(#values==2 and values[1]=='7' and values[2]=='Reserve')
         end
-        local fields={{'EP','5'},{'Reason','Standby'}}
-        ui.Dialog('Standby EP',fields,submit)
+        local fields={{'EP','5'},{'Reason','Progress'}}
+        ui.Dialog('Award EP',fields,submit)
         local d=ui.dialog
         -- The frame stub does not dispatch WoW's OnHide when a button closes its parent.
         local hide=d.Hide
@@ -131,8 +186,8 @@ return function(a)
         d.inputs[1]:SetText('DELETE');click(d.cancel)
         assert(not d:IsShown() and not d.callback and d.inputs[1]:GetText()=='')
         d.confirm.scripts.OnClick(d.confirm) -- late click after cancellation
-        ui.Dialog('Standby EP',fields,submit)
-        assert(d.confirm.caption:GetText()=='Confirm' and d.inputs[2]:GetText()=='Standby' and d.note:GetText()=='')
+        ui.Dialog('Award EP',fields,submit)
+        assert(d.confirm.caption:GetText()=='Confirm' and d.inputs[2]:GetText()=='Progress' and d.note:GetText()=='')
         assert(d.confirm.controlSkin.idle==primary and skin.header.icon.texture==icon and not d.note:IsVisible())
         click(d.cancel)
         assert(calls==1 and ui.dialog==d and #frames==regions,'Dialog callback or region leaked')
@@ -331,6 +386,7 @@ return function(a)
     click(ui.instancePicker.close)
     confirmations();warnings()
     surface(ui.tablePanel.contentSkin.center,'Standings')
+    raidFrame(ui.tablePanel)
     tabs(ui.standingsTab);headings(ui.tablePanel)
     standingsRows()
     click(ui.columnHeaders[3])
@@ -343,16 +399,28 @@ return function(a)
     click(ui.buffTab)
     tabs(ui.buffTab);headings(ui.buffPanel)
     surface(ui.buffPanel.contentSkin.center,'Consumes')
+    raidFrame(ui.buffPanel);buffLayout()
     hoverTips();tooltipBackdrops()
     click(ui.dropTab)
     tabs(ui.dropTab);headings(ui.dropPanel)
     surface(ui.dropPanel.contentSkin.center,'Loot')
+    raidFrame(ui.dropPanel)
+    local lastDrop=ui.dropRows[#ui.dropRows]
+    assert(#ui.dropRows==24 and ui.dropSlider:GetHeight()==#ui.dropRows*lastDrop:GetHeight())
+    assert(-lastDrop.anchors.TOPLEFT[4]+lastDrop:GetHeight() < -ui.dropCount.anchors.TOPLEFT[4])
     click(ui.lootTab)
     tabs(ui.lootTab)
     surface(ui.lootTabPanel.bg,'Loot')
+    raidFrame(ui.lootTabPanel,true)
+    assert(ui.lootTabPanel.empty:IsVisible())
     assert(not ui.bossPanel:IsVisible() and not ui.tablePanel:IsVisible())
     local card=ui.lootTabPanel.card
     card:Show();headings(card.right)
+    raidFrame(ui.lootTabPanel,true)
+    anchor(card,'TOPLEFT',ui.lootTabPanel,12,0)
+    assert(card:GetWidth()+24==ui.lootTabPanel:GetWidth() and card:GetHeight()+12==ui.lootTabPanel:GetHeight())
+    assert(card.right.anchors.TOPLEFT[3]+card.right:GetWidth()==card:GetWidth())
+    assert(-card.left.anchors.TOPLEFT[4]+card.left:GetHeight()==card:GetHeight())
     -- Switch bids without sending anything. The current price and selection
     -- must survive refreshing the offer and repainting all five buttons.
     local me=a.Compat.Actor()
@@ -513,10 +581,10 @@ return function(a)
             local t=a.ToolsUI
             click(t.tabs.ready)
             assert(t.tabs.ready.active and t.panels.ready:IsVisible())
-            surface(t.tabs.ready.bg,'History');surface(t.tabs.standby.bg,'Standings')
-            click(t.tabs.standby)
-            assert(not t.tabs.ready.active and t.autoButton:IsVisible())
-            surface(t.tabs.standby.bg,'History');surface(t.tabs.ready.bg,'Standings')
+            surface(t.tabs.ready.bg,'History');surface(t.tabs.invite.bg,'Standings')
+            click(t.tabs.invite)
+            assert(not t.tabs.ready.active and t.invToggle:IsVisible())
+            surface(t.tabs.invite.bg,'History');surface(t.tabs.ready.bg,'Standings')
         end
         if id=='Raid' then surface(ui.tablePanel.contentSkin.center,'Standings')
         elseif id=='Consumables' then surface(page.surface,'Consumes')

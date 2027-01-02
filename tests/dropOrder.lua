@@ -80,13 +80,14 @@ return function(a,member,rid,clock)
     local ranged=other.dropRows[2]
     ranged.scripts.OnEnter(ranged);preview(other.hoverTip,200,20)
     ranged.scripts.OnLeave(ranged)
-    -- Sort the entire raid before taking the 20 visible rows.
-    member.Data().raids[rid].drops[7].quantity=21
+    -- Sort the entire raid before taking the visible rows.
+    local n=#other.dropRows
+    member.Data().raids[rid].drops[7].quantity=n+1
     other.RefreshDrop()
-    assert(other.dropTotal==28 and other.dropRows[20].entry.unit==20)
+    assert(other.dropTotal==n+8 and other.dropRows[n].entry.unit==n)
     other.dropSlider.scripts.OnValueChanged(other.dropSlider,8)
-    assert(other.dropRows[13].entry.unit==21 and other.dropRows[14].entry.item=='item:200')
-    assert(other.dropRows[20].entry.item=='item:205')
+    assert(other.dropRows[n-7].entry.unit==n+1 and other.dropRows[n-6].entry.item=='item:200')
+    assert(other.dropRows[n].entry.item=='item:205')
     local chronological=a.Drops.List(d)
     assert(chronological[1].item=='item:206' and chronological[2].item=='item:205')
     local rules=a.Rules.Defaults()

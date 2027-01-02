@@ -37,8 +37,29 @@ A.BuffAlert=nil
 combat=false;frame:OnEvent('PLAYER_REGEN_ENABLED');assert(frame.OnUpdate and B.InInstance())
 kind='party';frame:OnEvent('ZONE_CHANGED_NEW_AREA');inactive()
 assert(loadfile('RedoubtRaidTool/Model.lua','t',E))('RR',A)
-local tools={deaths={old=true},profiles={A={deaths={},standby={pct=50}},B={deaths={}}}}
-local db={season=A.season,profiles={},officerTools=tools}
+-- An upgrade within a season must also clean inactive local profiles, without
+-- touching existing awards, current balances or unrelated invite preferences.
+local function legacyTools(keyword)
+    return {deaths={old=true},standby={auto=true,pct=50,list={'P'},awarded={boss=true}},
+        tradeIgnored={item=true},invites={enabled=true,keyword=keyword}}
+end
+local tools=legacyTools('legacy')
+tools.profiles={A=legacyTools('inviteA'),B=legacyTools('inviteB')}
+local db={season=A.season,profile='A',profiles={A=A.Model.New(),B=A.Model.New()},officerTools=tools}
+for _,profile in pairs(db.profiles) do
+    profile.players.P={name='P',ep=15,gp=80}
+    profile.ledger[1]={kind='points',main='P',currency='ep',manual=1,delta=5,reason='Standby: Attendance'}
+end
 A.Model.OpenSeason(db);A.Model.OpenSeason(db)
-assert(not tools.deaths and not tools.profiles.A.deaths and not tools.profiles.B.deaths and tools.profiles.A.standby.pct==50)
+local function cleaned(p,keyword)
+    assert(not p.deaths and not p.standby and not p.tradeIgnored)
+    assert(p.invites.enabled and p.invites.keyword==keyword)
+end
+cleaned(db.officerTools,'legacy')
+for _,key in ipairs({'A','B'}) do
+    cleaned(db.officerTools.profiles[key],'invite'..key)
+    local profile=db.profiles[key]
+    assert(profile.players.P.ep==15 and profile.players.P.gp==80)
+    assert(#profile.ledger==1 and profile.ledger[1].reason=='Standby: Attendance' and profile.ledger[1].delta==5)
+end
 print('PASS: dungeon, raid, combat pause/resume, queued report cancellation, all-profile cleanup')

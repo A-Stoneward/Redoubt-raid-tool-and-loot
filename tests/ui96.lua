@@ -210,7 +210,7 @@ return function(A,rid,initOnly)
  U.RefreshLootView(card,offer)
  assert(not card.offspec:IsShown() and card.rows[2].winnerBadge:IsShown() and card.cost.txt=='19 GP' and card.bidType.txt=='Offspec')
  assert(cells[4].txt=='5' and x(cells[4])+cells[4].w<=x(card.rows[2].winnerBadge),'Winner overlaps Priority')
- assert(A.ToolsUI.panels.audit and A.ToolsUI.panels.invite and U.lootSlider)
+ assert(A.ToolsUI.panels.ready and A.ToolsUI.panels.invite and U.lootSlider)
  U.Show('Guild')
  local count=A.Model.AccountRows
  A.Model.AccountRows=function()error('scroll rebuilt guild accounts')end

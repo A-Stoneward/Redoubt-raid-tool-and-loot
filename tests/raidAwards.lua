@@ -121,9 +121,8 @@ return function(a,chars,names,main,ranks,clock,wait,all)
     award('oneshot',37,'One Shot')
     award('immortal',10000,'Immortal')
     local discord=table.concat(a.Discord.Build(db,true).messages,' ')
-    local audit=table.concat(a.Reports.AuditText(db),' ')
     for _,text in ipairs({'Speed','One Shot','Immortal','Progress'}) do
-        assert(discord:find(text,1,true) and audit:find(text,1,true),text)
+        assert(discord:find(text,1,true),text)
     end
     a.Model.EndRaid(db,names[1],clock())
     a.Sync.Commit(db)

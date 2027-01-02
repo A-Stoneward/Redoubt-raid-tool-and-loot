@@ -1060,20 +1060,27 @@ function U.Attendance()
     local p=U.attendancePicker;p:Hide();p.database=A.Data();p.raidID=A.Data().activeRaid;p.draft={}
     hideTip();p:Show();U.RefreshAttendance()
 end
+-- Align all raid pages under the same tab strip. Only the loot session
+-- expands into the area otherwise used by the raid controls.
+local RAID_TOP,RAID_HEADER_Y,RAID_FOOTER=46,48,30
+local RAID_HEIGHT=L.contentHeight-RAID_TOP-14
+local RAID_ROWS_Y=RAID_HEADER_Y+32
+local function raidPanel(parent,art,wide)
+    return box(parent,0,RAID_TOP,wide and PAGE_WIDTH or L.contentWidth,RAID_HEIGHT,C.panel,art)
+end
 local rosterWidth=L.contentWidth-24
 local columns={{'Character Name',0,310},{'Player',310,202},{'EP',512,110},{'GP',622,110},{'Prio',732,rosterWidth-732}}
 local prioBarWidth=columns[5][3]-72
 local sortKeys={'character','player','ep','gp','prio'}
 function U.BuildTable(parent)
-    local top,rowHeight=46,38
-    local height=L.contentHeight-top-14
-    local p=box(parent,0,top,L.contentWidth,height,C.panel,'Standings'); U.tablePanel=p
-    U.pageSize=math.floor((height-80-30)/rowHeight)
+    local rowHeight=38
+    local p=raidPanel(parent,'Standings'); U.tablePanel=p
+    U.pageSize=math.floor((RAID_HEIGHT-RAID_ROWS_Y-RAID_FOOTER)/rowHeight)
     U.rosterTitle=label(p,'Current Raid Roster',20,12,L.contentWidth-50,20,C.gold,'section')
     U.columnHeaders={}
     for i,v in ipairs(columns) do
         local col=i
-        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12+v[2],-48); b:SetSize(v[3],32)
+        local b=CreateFrame('Button',nil,p); b:SetPoint('TOPLEFT',12+v[2],-RAID_HEADER_Y); b:SetSize(v[3],32)
         S.CreateRosterHeading(b);S.CreateSortHighlight(b)
         b.caption=label(b,v[1],i==1 and 42 or 12,5,v[3]-(i==1 and 62 or 30),15,C.heading,'helper')
         if i>=3 then b.caption:SetJustifyH('CENTER') end
@@ -1086,7 +1093,7 @@ function U.BuildTable(parent)
     end
     U.rows={}
     for i=1,U.pageSize do
-        local b=tableRow(p,'Button',12,80+(i-1)*rowHeight,rosterWidth,rowHeight,i,columns,true)
+        local b=tableRow(p,'Button',12,RAID_ROWS_Y+(i-1)*rowHeight,rosterWidth,rowHeight,i,columns,true)
         b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(30,30); b.icon:SetPoint('LEFT',5,0)
         b.cells={}
         for j,v in ipairs(columns) do
@@ -1105,7 +1112,7 @@ function U.BuildTable(parent)
     end
     p:EnableMouseWheel(true); p:SetScript('OnMouseWheel',function(_,delta) U.offset=math.max(0,math.min(math.max(0,(U.rowCount or 0)-U.pageSize),U.offset-delta*3)); U.Refresh() end)
     U.empty=label(p,'',24,95,612,13,C.muted); U.empty:SetHeight(80); U.empty:SetWordWrap(true); U.empty:SetJustifyH('CENTER')
-    U.rowFooter=label(p,'',20,height-30,480,12,C.muted)
+    U.rowFooter=label(p,'',20,RAID_HEIGHT-RAID_FOOTER,480,12,C.muted)
 end
 function U.LayoutTable()
     local help,drop,loot=U.buffShown,U.dropShown,U.lootTabShown
@@ -1638,13 +1645,13 @@ function U.RefreshLootView(p,o)
     visible(p.reassign,picking);visible(p.undo,editable and o.s=='awarded')
 end
 function U.BuildLootTab(parent)
-    local height=L.contentHeight-46
-    local p=box(parent,0,46,PAGE_WIDTH,height,C.bg);U.lootTabPanel=p
-    S.SetSurface(p.bg,'Loot')
-    p.title=label(p,'Active Loot Session',20,16,PAGE_WIDTH-40,20,C.gold,'section')
+    local p=raidPanel(parent,'Loot',true);U.lootTabPanel=p
+    p.title=label(p,'Active Loot Session',20,12,PAGE_WIDTH-40,20,C.gold,'section')
     p.empty=label(p,'No loot competition has been announced yet.',20,82,PAGE_WIDTH-40,16,C.muted)
     local card=CreateFrame('Frame',nil,p);p.card=card
-    card:SetAllPoints(p);buildCompetition(card,PAGE_WIDTH,height)
+    -- Keep both inner cards clear of the outer frame, including its corners.
+    card:SetPoint('TOPLEFT',12,0);card:SetSize(PAGE_WIDTH-24,RAID_HEIGHT-12)
+    buildCompetition(card,PAGE_WIDTH-24,RAID_HEIGHT-12)
     local function navigate(step)
         local entry=p.list and p.list[(p.index or 1)+step]
         if entry then U.browseLoot=entry.id;U.RefreshLootTab() end
@@ -1822,19 +1829,20 @@ local bossIcons={
     ['Onyxia']='INV_Misc_Head_Dragon_01',
     ['Nythus the Dreambound']='INV_Misc_Head_Dragon_Green',
 }
-local DROP_ROWS=20
+local DROP_ROW_HEIGHT=28
+local DROP_ROWS=math.floor((RAID_HEIGHT-RAID_ROWS_Y-RAID_FOOTER-4)/DROP_ROW_HEIGHT)
 local dropColors={[3]={0,.44,.87,1},[4]={.64,.21,.93,1},[5]={1,.5,0,1}}
 function U.BuildDrop(parent)
-    local p=box(parent,0,86,L.contentWidth,704,C.panel,'Loot');U.dropPanel=p;U.dropOffset=0
-    label(p,'Drop',20,10,160,20,C.gold,'section')
-    U.dropSummary=label(p,'',190,14,L.contentWidth-220,13,C.muted);U.dropSummary:SetJustifyH('RIGHT')
+    local p=raidPanel(parent,'Loot');U.dropPanel=p;U.dropOffset=0
+    label(p,'Drop',20,12,160,20,C.gold,'section')
+    U.dropSummary=label(p,'',190,16,L.contentWidth-220,13,C.muted);U.dropSummary:SetJustifyH('RIGHT')
     local w=L.contentWidth-52
     local columns={{'Drop time',0,86},{'',86,30},{'Source',116,180},{'',296,30},{'Item',326,w-704},{'Awarded to:',w-378,308},{'Given?',w-70,70}}
-    local header=tableHeading(p,12,50,w,32,columns)
+    local header=tableHeading(p,12,RAID_HEADER_Y,w,32,columns)
     for _,col in ipairs(columns)do label(header,col[1],col[2]+8,6,col[3]-16,13,C.heading)end
     U.dropRows={}
     for i=1,DROP_ROWS do
-        local row=tableRow(p,'Button',12,82+(i-1)*28,w,28,i,columns);row.cells={}
+        local row=tableRow(p,'Button',12,RAID_ROWS_Y+(i-1)*DROP_ROW_HEIGHT,w,DROP_ROW_HEIGHT,i,columns);row.cells={}
         for j,col in ipairs(columns)do row.cells[j]=label(row,'',col[2]+8,3,col[3]-16,12,C.text,'helper')end
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(22,22);row.icon:SetPoint('TOPLEFT',300,-3)
         row.bossIcon=row:CreateTexture(nil,'ARTWORK');row.bossIcon:SetSize(22,22);row.bossIcon:SetPoint('TOPLEFT',90,-3)
@@ -1854,8 +1862,8 @@ function U.BuildDrop(parent)
         U.dropRows[i]=row
     end
     U.dropEmpty=label(p,'',30,140,L.contentWidth-60,14,C.muted);U.dropEmpty:SetJustifyH('CENTER')
-    U.dropCount=label(p,'',20,662,L.contentWidth-40,12,C.muted)
-    local slider=CreateFrame('Slider',nil,p);U.dropSlider=slider;slider:SetSize(16,DROP_ROWS*28);slider:SetPoint('TOPRIGHT',-14,-82);slider:SetOrientation('VERTICAL')
+    U.dropCount=label(p,'',20,RAID_HEIGHT-RAID_FOOTER,L.contentWidth-40,12,C.muted)
+    local slider=CreateFrame('Slider',nil,p);U.dropSlider=slider;slider:SetSize(16,DROP_ROWS*DROP_ROW_HEIGHT);slider:SetPoint('TOPRIGHT',-14,-RAID_ROWS_Y);slider:SetOrientation('VERTICAL')
     S.CreateSlider(slider,14,36)
     slider:SetMinMaxValues(0,0);slider:SetValueStep(1);slider:SetObeyStepOnDrag(true);slider:SetValue(0)
     slider:SetScript('OnValueChanged',function(_,value)if not U.updatingDropSlider then U.dropOffset=math.floor(value+.5);U.RefreshDrop()end end)
@@ -1903,7 +1911,9 @@ function U.RefreshDrop()
     U.updatingDropSlider=true;U.dropSlider:SetMinMaxValues(0,math.max(0,#list-DROP_ROWS));U.dropSlider:SetValue(U.dropOffset);U.dropSlider:EnableMouse(#list>DROP_ROWS);U.dropSlider:SetAlpha(#list>DROP_ROWS and 1 or .35);U.updatingDropSlider=false
 end
 
-local BUFF_ROWS=20
+local BUFF_GROUP_HEIGHT,BUFF_HEADER_HEIGHT,BUFF_ROW_HEIGHT=23,87,26
+local BUFF_ROWS_Y=RAID_HEADER_Y+BUFF_HEADER_HEIGHT+2
+local BUFF_ROWS=math.floor((RAID_HEIGHT-BUFF_ROWS_Y-12)/BUFF_ROW_HEIGHT)
 local function buffTooltip(self)
     local tip=hover(self,'ANCHOR_RIGHT',self.tipTitle or '')
     if self.tipDetail then tip:AddLine(self.tipDetail,.94,.88,.77,true) end
@@ -2227,28 +2237,31 @@ function U.BuildConsumables(parent)
     return p
 end
 function U.BuildBuffCheck(parent)
-    local p=box(parent,0,86,L.contentWidth,704,C.panel,'Consumes');U.buffPanel=p
+    local p=raidPanel(parent,'Consumes');U.buffPanel=p
     U.buffOffset=0;U.buffRows={};U.buffHeaders={}
-    label(p,'Buff Check',20,10,210,20,C.gold,'section')
+    label(p,'Buff Check',20,12,150,20,C.gold,'section')
     U.buffAnnouncements={
-        button(p,'Announce raid buffs',L.contentWidth-544,5,170,28,function() A.Buffs.Announce('raid') end,false,13),
-        button(p,'Announce consumes',L.contentWidth-368,5,170,28,function() A.Buffs.Announce('consumes') end,false,13),
-        button(p,'Announce missing',L.contentWidth-192,5,170,28,function() A.Buffs.Announce() end,false,13),
+        button(p,'Announce raid buffs',L.contentWidth-544,10,170,28,function() A.Buffs.Announce('raid') end,false,13),
+        button(p,'Announce consumes',L.contentWidth-368,10,170,28,function() A.Buffs.Announce('consumes') end,false,13),
+        button(p,'Announce missing',L.contentWidth-192,10,170,28,function() A.Buffs.Announce() end,false,13),
     }
-    U.buffCount=label(p,'',174,13,L.contentWidth-734,13,C.muted);U.buffCount:SetJustifyH('RIGHT')
-    local startX,cellWidth=244,(L.contentWidth-256)/#A.Buffs.columns
-    local groups={{'Raid buffs',1,7},{'Consumables',8,12}}
-    for _,group in ipairs(groups) do
-        local width=(group[3]-group[2]+1)*cellWidth
-        local head=tableHeading(p,startX+(group[2]-1)*cellWidth,37,width,23)
-        local t=label(head,group[1],0,2,width,12,C.heading)
-        t:SetJustifyH('CENTER')
-    end
-    local names=tableHeading(p,12,37,startX-12,87)
-    label(names,'Character Name',10,32,startX-32,14,C.heading)
+    U.buffCount=label(p,'',174,14,L.contentWidth-734,13,C.muted);U.buffCount:SetJustifyH('RIGHT')
+    -- One continuous header. Only the name and group boundaries run the full height.
+    local nameWidth,raidColumns=232,7
+    local cellWidth=(rosterWidth-nameWidth)/#A.Buffs.columns
+    local headings={{'Character Name',0}}
     for i,col in ipairs(A.Buffs.columns) do
-        local b=CreateFrame('Button',nil,p);b:SetSize(cellWidth,64);b:SetPoint('TOPLEFT',startX+(i-1)*cellWidth,-60)
-        S.CreateRosterHeading(b)
+        local boundary=i==1 or i==raidColumns+1
+        headings[i+1]={col.short,nameWidth+(i-1)*cellWidth,dividerTop=boundary and 1 or BUFF_GROUP_HEIGHT}
+    end
+    local head=tableHeading(p,12,RAID_HEADER_Y,rosterWidth,BUFF_HEADER_HEIGHT,headings)
+    local buffsWidth=raidColumns*cellWidth
+    label(head,'Character Name',10,32,nameWidth-20,14,C.heading)
+    label(head,'Raid Buffs',nameWidth,2,buffsWidth,12,C.heading):SetJustifyH('CENTER')
+    label(head,'Consumables',nameWidth+buffsWidth,2,rosterWidth-nameWidth-buffsWidth,12,C.heading):SetJustifyH('CENTER')
+    for i,col in ipairs(A.Buffs.columns) do
+        local b=CreateFrame('Button',nil,head);b:SetSize(cellWidth,BUFF_HEADER_HEIGHT-BUFF_GROUP_HEIGHT)
+        b:SetPoint('TOPLEFT',headings[i+1][2],-BUFF_GROUP_HEIGHT)
         b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetSize(20,20);b.icon:SetPoint('TOP',0,-2);b.icon:SetTexture(col.icon)
         local t=label(b,col.short,0,21,cellWidth,10,C.heading);t:SetHeight(26);t:SetJustifyH('CENTER')
         b.activeCount=label(b,'',0,46,cellWidth,11,C.gold);b.activeCount:SetHeight(17);b.activeCount:SetJustifyH('CENTER')
@@ -2257,11 +2270,11 @@ function U.BuildBuffCheck(parent)
         U.buffHeaders[i]=b
     end
     for i=1,BUFF_ROWS do
-        local row=tableRow(p,'Frame',12,126+(i-1)*26,L.contentWidth-24,26,i)
+        local row=tableRow(p,'Frame',12,BUFF_ROWS_Y+(i-1)*BUFF_ROW_HEIGHT,rosterWidth,BUFF_ROW_HEIGHT,i)
         row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(20,20);row.icon:SetPoint('LEFT',4,0)
-        row.name=label(row,'',30,3,startX-48,13,C.text);row.cells={}
+        row.name=label(row,'',30,3,nameWidth-36,13,C.text);row.cells={}
         for j,col in ipairs(A.Buffs.columns) do
-            local cell=CreateFrame('Frame',nil,row);cell:SetSize(cellWidth,26);cell:SetPoint('TOPLEFT',startX-12+(j-1)*cellWidth,0)
+            local cell=CreateFrame('Frame',nil,row);cell:SetSize(cellWidth,BUFF_ROW_HEIGHT);cell:SetPoint('TOPLEFT',headings[j+1][2],0)
             cell.mark=label(cell,'',0,1,cellWidth,17,C.text);cell.mark:SetJustifyH('CENTER')
             if col.key=='elixir' or col.key=='weapon' or col.key=='special' then
                 cell.hasDetail=true;cell:EnableMouse(false)
@@ -2271,21 +2284,21 @@ function U.BuildBuffCheck(parent)
         end
         U.buffRows[i]=row
     end
-    label(p,'Active / applicable: green = complete, red = missing. —: not needed; yellow —: offline / outside / unknown location.',20,660,L.contentWidth-40,11,C.muted)
-    label(p,'Scroll for more raiders. Consumables are checked against the approved spec list. Poisons, class imbues and mage familiars appear under Special.',20,680,L.contentWidth-40,11,C.muted)
     p:EnableMouseWheel(true);p:SetScript('OnMouseWheel',function(_,delta)
         U.buffOffset=math.max(0,math.min(math.max(0,(U.buffTotal or 0)-BUFF_ROWS),U.buffOffset-delta*3));U.RefreshBuffs()
     end)
 end
 function U.RefreshBuffs()
     if not U.buffPanel or not U.buffPanel:IsVisible() or not A.db then return end
-    local canAnnounce=A.Buffs.InInstance() and A.Buffs.CanReport() and not A.Buffs.sending
+    local active=A.Buffs.InInstance()
+    local canAnnounce=active and A.Buffs.CanReport() and not A.Buffs.sending
     for _,b in ipairs(U.buffAnnouncements) do enabled(b,canAnnounce) end
     local list=A.Buffs.Snapshot();U.buffTotal=#list
     U.buffOffset=math.max(0,math.min(U.buffOffset or 0,math.max(0,#list-BUFF_ROWS)))
-    U.buffCount:SetText((#list>0 and U.buffOffset+1 or 0)..'-'..math.min(#list,U.buffOffset+BUFF_ROWS)..' / '..#list..' raiders')
-    if not A.Buffs.InInstance() then
-        U.buffCount:SetText(A.Buffs.inCombat and 'Paused during combat' or 'Available in raid instances')
+    if active then
+        U.buffCount:SetText((#list>0 and U.buffOffset+1 or 0)..'-'..math.min(#list,U.buffOffset+BUFF_ROWS)..' / '..#list..' raiders')
+    else
+        U.buffCount:SetText(A.Buffs.inCombat and 'Paused during combat' or '')
     end
     -- Count the entire raid, including rows below the current scroll position.
     for j,col in ipairs(A.Buffs.columns) do
@@ -3272,7 +3285,7 @@ function U.Refresh()
     U.shared:SetShown(hasTable)
     if hasTable then U.LayoutTable() end
     U.title:SetText(viewNames[U.view] or U.view)
-    U.subtitle:SetText(U.view=='Raid' and (raid and (raid.name..(d.activeRaid and '  /  raid active' or '  /  completed')) or 'Join a raid: members and officer-confirmed player accounts load automatically.') or ({Guild='Guild players and their shared balances.',Loot='Drops, recipients and GP / newest first.',Consumables='Approved raid consumables by class and specialization.',History='EP / GP history grouped by raid / local time.',Export='Back up the whole guild and its complete history.',Import='Restore guild state and complete history from a backup.',Settings='Display settings, commands and client diagnostics.',Tools='Standby EP, readiness, trade timers, season stats, audit and invites.'})[U.view] or '')
+    U.subtitle:SetText(U.view=='Raid' and (raid and (raid.name..(d.activeRaid and '  /  raid active' or '  /  completed')) or 'Join a raid: members and officer-confirmed player accounts load automatically.') or ({Guild='Guild players and their shared balances.',Loot='Drops, recipients and GP / newest first.',Consumables='Approved raid consumables by class and specialization.',History='EP / GP history grouped by raid / local time.',Export='Back up the whole guild and its complete history.',Import='Restore guild state and complete history from a backup.',Settings='Display settings, commands and client diagnostics.',Tools='Raid readiness and invitations.'})[U.view] or '')
     U.headerSubtitle:SetText(viewNames[U.view] or U.view)
     local _,_,localRaid,remote=A.Drops.View(d)
     local activeRaid=localRaid or remote

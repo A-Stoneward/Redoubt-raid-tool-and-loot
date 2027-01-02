@@ -1,5 +1,5 @@
 local addon,A=...
-A.version='1.1.18'
+A.version='1.1.19'
 -- Legacy schema marker; season changes are handled separately by OpenSeason.
 A.dataResetId='fresh-start-0.3.1'
 -- Forever launch tier. Names come from the beta Legacy Challenges.
@@ -22,15 +22,8 @@ A.Help=[[REDOUBT RAID TOOL - FOREVER BETA BUILD
 /rr perf start / stop    measure how long sync work takes per frame; stop prints the results
 
 OFFICER TOOLS (Tools page, /rr tools)
-/rr standby add Name, Name   standby (bench) list; also remove Names / clear / list
-/rr standby pct 50   standby gets 50% of the raid EP; /rr standby auto on|off
-    Automatic: with attendance and every boss kill, as manual EP entries "Standby: ...".
-    Mains in the raid are skipped. The list is cleared when the raid ends.
-/rr standby award 5 Reason   award EP to the whole standby list now
 /rr ready           readiness check (durability, bag space, consumables; needs 0.9.4+)
 /rr ready announce  post the problems to raid chat
-/rr trade           loot in your bags with its remaining trade time (warnings at 30/15/5 min)
-/rr stats [days]    season statistics; /rr audit [days] manual EP/GP changes
 /rr inv on|off      whisper "inv" for an invite; /rr inv keyword X; /rr inv guild on|off
 /rr inv raiders     invite online guild members with a main rank; /rr inv Name, Name
 
@@ -336,7 +329,7 @@ frame:SetScript('OnEvent',function(_,event,name,success)
         if A.Sync then A.HistorySync.entered=true;A.Sync.Init() end
         if A.Drops then A.Drops.Init() end
         if A.Group then A.Group.Init() end
-        for _,m in ipairs({A.TradeWindow,A.Readiness,A.Invites}) do
+        for _,m in ipairs({A.Readiness,A.Invites}) do
             local ok,e=pcall(m.Init);if not ok then A.Print(e) end
         end
         frame:RegisterEvent('GROUP_ROSTER_UPDATE'); frame:RegisterEvent('PLAYER_ENTERING_WORLD');pcall(frame.RegisterEvent,frame,'PARTY_LEADER_CHANGED')

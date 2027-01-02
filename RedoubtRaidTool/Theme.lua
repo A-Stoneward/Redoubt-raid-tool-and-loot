@@ -232,7 +232,10 @@ function S.CreateRosterHeading(b,columns)
     solid(b,0,h-1,w,1,{.46,.28,.12,1})
     local divider={.36,.21,.10,1}
     if columns then
-        for i=2,#columns do solid(b,columns[i][2]-1,1,1,h-2,divider) end
+        for i=2,#columns do
+            local top=columns[i].dividerTop or 1
+            solid(b,columns[i][2]-1,top,1,h-top-1,divider)
+        end
     end
     solid(b,w-1,1,1,h-2,divider)
 end
