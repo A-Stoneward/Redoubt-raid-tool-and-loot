@@ -152,6 +152,65 @@ return function(a)
         ui.LootWarning(nil);ui.MainWarning(nil)
         assert(not loot:IsShown() and not main:IsShown())
     end
+    local function tooltipSkin(tip)
+        local skin=assert(tip.cozySkin,'Missing Cozy tooltip')
+        assert(tip:IsVisible() and tip.mouse==false and skin.top:IsVisible())
+        surface(skin.center,'Walnut')
+    end
+    local function hoverTips()
+        -- Another addon may own the standard tooltip even while Redoubt is open.
+        local game=a.env.GameTooltip
+        game:SetOwner(a.env.UIParent,'ANCHOR_RIGHT');game:SetText('Other addon');game:Show()
+        local first,second=ui.buffHeaders[1],ui.buffHeaders[2]
+        first.scripts.OnEnter(first)
+        local tip=assert(ui.hoverTip)
+        tooltipSkin(tip)
+        assert(tip~=game and tip:IsOwned(first) and tip:GetText()==first.tipTitle..'\n'..first.tipDetail)
+        local count=#frames
+        second.scripts.OnEnter(second)
+        first.scripts.OnLeave(first)
+        assert(tip:IsVisible() and tip:IsOwned(second) and tip:GetText()==second.tipTitle..'\n'..second.tipDetail)
+        second.scripts.OnLeave(second)
+        assert(not tip:IsShown() and ui.GetHoverTip()==tip and #frames==count)
+        a.env.Minimap=a.env.CreateFrame('Frame',nil,a.env.UIParent)
+        ui.CreateMinimapButton()
+        local minimap=ui.minimapButton
+        ui.frame:Hide()
+        minimap.scripts.OnEnter(minimap)
+        assert(tip:IsVisible() and tip:IsOwned(minimap) and tip:GetText():find('Redoubt Raid Tool',1,true))
+        minimap.scripts.OnLeave(minimap);ui.frame:Show()
+        assert(not tip:IsShown())
+        assert(game:IsVisible() and game:IsOwned(a.env.UIParent) and game:GetText()=='Other addon' and not game.cozySkin)
+    end
+    local function tooltipBackdrops()
+        -- Newer templates redraw a NineSlice on show, older ones use backdrop colors.
+        local modern=a.env.CreateFrame('GameTooltip',nil,a.env.UIParent)
+        modern.NineSlice={SetAlpha=function(self,v) self.alpha=v end}
+        modern.Bg={SetAlpha=modern.NineSlice.SetAlpha}
+        a.Skin.StyleTooltip(modern)
+        assert(modern.NineSlice.alpha==0 and modern.Bg.alpha==0)
+        modern.NineSlice.alpha=1;modern.Bg.alpha=1
+        modern.scripts.OnShow(modern)
+        assert(modern.NineSlice.alpha==0 and modern.Bg.alpha==0)
+        local legacy=a.env.CreateFrame('GameTooltip',nil,a.env.UIParent)
+        function legacy:SetBackdropColor(r,g,b,alpha) self.fill=alpha end
+        function legacy:SetBackdropBorderColor(r,g,b,alpha) self.rim=alpha end
+        a.Skin.StyleTooltip(legacy)
+        assert(legacy.fill==0 and legacy.rim==0)
+        local n=#frames
+        a.Skin.StyleTooltip(legacy)
+        assert(#frames==n,'Duplicate skin on tooltip reuse')
+    end
+    local function itemTooltip(card)
+        local tip=card.itemTip
+        tooltipSkin(tip)
+        assert(tip~=ui.hoverTip and tip:IsOwned(card.tipSlot) and tip.ownerAnchor=='ANCHOR_NONE')
+        assert(tip:GetPoint()==(card.archive and 'TOP' or 'CENTER') and tip:NumLines()==8)
+        local link=tip.link
+        local grip=ui.resizeGrip
+        grip.scripts.OnEnter(grip);grip.scripts.OnLeave(grip)
+        assert(not ui.hoverTip:IsShown() and tip:IsVisible() and tip.link==link)
+    end
     local function rowState(row,want)
         local skin=assert(row.rowSkin,'Missing table row skin')
         assert(row:IsVisible() and skin.state==want,'Expected '..want..', got '..tostring(skin.state))
@@ -284,6 +343,7 @@ return function(a)
     click(ui.buffTab)
     tabs(ui.buffTab);headings(ui.buffPanel)
     surface(ui.buffPanel.contentSkin.center,'Consumes')
+    hoverTips();tooltipBackdrops()
     click(ui.dropTab)
     tabs(ui.dropTab);headings(ui.dropPanel)
     surface(ui.dropPanel.contentSkin.center,'Loot')
@@ -312,6 +372,7 @@ return function(a)
         end
     end
     local bidder=card.rows[1]
+    itemTooltip(card)
     function bidder.bg:SetDesaturated(enabled) self.desaturated=enabled end
     offer.s='pending';offer.selected=me;offer.pickGP=8
     ui.RefreshLootView(card,offer)
@@ -368,25 +429,67 @@ return function(a)
             local bar,original=ui.guildSlider,ui.guildList
             ui.guildList={}
             for i=1,#ui.guildRows+2 do
-                ui.guildList[i]={main='Player '..i,primary={},alts={},rank='Member',ep=1,gp=1,pr=1}
+                ui.guildList[i]={main='Player '..i,primary={},characters={},alts={},rank='Member',ep=1,gp=1,pr=1}
             end
             ui.PaintGuild()
             rowState(ui.guildRows[1],'odd');rowState(ui.guildRows[2],'even')
+            local first=ui.guildRows[1]
+            first.scripts.OnEnter(first)
+            assert(ui.hoverTip:IsOwned(first) and ui.hoverTip:GetText()=='Player 1')
             bar.scripts.OnValueChanged(bar,1)
             assert(ui.guildOffset==1 and ui.guildRows[1].data==ui.guildList[2])
+            assert(ui.hoverTip:GetText()=='Player 2')
             bar.scripts.OnMouseWheel(bar,1)
             assert(ui.guildOffset==0 and bar.val==0)
+            assert(ui.hoverTip:GetText()=='Player 1')
+            first.scripts.OnLeave(first)
             ui.guildList=original;ui.PaintGuild()
+        elseif id=='Loot' then
+            -- Show the recorded charge, without mixing in today's class quote.
+            local row=ui.lootRows[1]
+            row.database=a.Data();row.itemLink=offer.i;row:Show()
+            row.entry={time=a.Compat.Now(),item=offer.i,delta=13,lootSession='old'}
+            local sessions,snapshot=a.Loot.Sessions,a.Group.Snapshot
+            a.Loot.Sessions=function() return {old={id='old',item=offer.i}} end
+            a.Group.Snapshot=function() return offer end
+            row.scripts.OnEnter(row)
+            local text=ui.hoverTip:GetText()
+            assert(text:find('13 GP',1,true) and not text:find('Redoubt: MS',1,true),text)
+            click(row)
+            assert(not ui.hoverTip:IsShown() and page.detail.card.itemTip~=card.itemTip)
+            itemTooltip(page.detail.card)
+            page.detail:Hide();row:Hide();row.entry=nil
+            a.Loot.Sessions,a.Group.Snapshot=sessions,snapshot
         elseif id=='History' then
             local original=ui.historyList
             ui.historyList={{folderID='m',month=true},{folderID='r'},{text='EP'},{text='GP'}}
             ui.PaintHistory()
             rowState(ui.historyBands[1],'month');rowState(ui.historyBands[2],'folder')
             rowState(ui.historyBands[3],'odd');rowState(ui.historyBands[4],'even')
+            local band=ui.historyBands[3]
+            ui.historyList[3].item=offer.i;ui.PaintHistory()
+            band.scripts.OnEnter(band)
+            assert(ui.hoverTip.link==offer.i and ui.hoverTip:NumLines()==8)
+            ui.historyList[3].item=nil;ui.PaintHistory()
+            assert(not ui.hoverTip:IsShown())
             ui.historyList[1]={text='Event'}
             ui.PaintHistory();rowState(ui.historyBands[1],'odd')
             ui.historyList=original;ui.PaintHistory()
         elseif id=='Consumables' then
+            local cell
+            for _,f in ipairs(frames) do
+                if f.item and f.item.link and f.scripts.OnEnter and f:IsVisible() then cell=f;break end
+            end
+            assert(cell,'No consumable for hover test')
+            local original=cell.item
+            cell.item={link='item:16868',itemID=16868}
+            cell.scripts.OnEnter(cell)
+            assert(ui.hoverTip:IsOwned(cell) and ui.hoverTip.link==cell.item.link)
+            cell.item={link='spell:123'}
+            cell.scripts.OnEnter(cell)
+            assert(ui.hoverTip.link=='spell:123' and ui.hoverTip:NumLines()==8)
+            cell.scripts.OnHide(cell);assert(not ui.hoverTip:IsShown())
+            cell.item=original
             for _,menu in ipairs(page.menus) do
                 assert(menu.dialogSkin.kind=='menu')
                 local _,trigger=menu:GetPoint()
@@ -433,7 +536,7 @@ return function(a)
         if f.parent==ui.sidebarFooter and f:IsVisible() and f:GetText()==version then
             local _,_,y=f:GetPoint()
             assert(y<=0 and -y+f:GetHeight()<=ui.sidebarFooter:GetHeight())
-            print('PASS: Cozy artwork, dialogs, warnings, menus, raid pickers, tabs, row selection and reuse, winner reset, history, sorting, sidebar, buttons, sliders and text editors')
+            print('PASS: Cozy artwork, private hover and embedded tooltips, dialogs, warnings, menus, raid pickers, tabs, row selection and reuse, winner reset, history, sorting, sidebar, buttons, sliders and text editors')
             return
         end
     end

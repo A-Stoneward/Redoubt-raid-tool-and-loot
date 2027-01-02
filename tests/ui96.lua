@@ -16,13 +16,19 @@ return function(A,rid,initOnly)
  function methods:Enable()self.disabled=false end
  function methods:Disable()self.disabled=true end
  function methods:IsEnabled()return not self.disabled end
- function methods:SetOwner(f)self.owner=f end
+ function methods:SetOwner(f,anchor)self.owner,self.ownerAnchor=f,anchor end
  function methods:IsOwned(f)return self.owner==f end
+ function methods:ClearLines()self.link,self.lines,self.txt=nil,0,'' end
  function methods:SetHyperlink(link)
+    self:ClearLines()
     self.link=link;self.lines=8;self:SetSize(295,255)
  end
+ function methods:GetItem()if self.link and self.link:find('item:',1,true) then return 'Item',self.link end end
  function methods:NumLines()return self.lines or 0 end
- function methods:AddLine()self.lines=self:NumLines()+1 end
+ function methods:AddLine(text)
+    self.lines=self:NumLines()+1
+    self.txt=self.txt..(self.txt=='' and '' or '\n')..text
+ end
  function methods:CreateTexture()return frame('Texture',nil,self) end
  methods.CreateFontString=methods.CreateTexture
  function methods:GetParent()return self.parent end
@@ -57,7 +63,11 @@ return function(A,rid,initOnly)
  function methods:GetLeft()return 480 end;function methods:GetTop()return 810 end
  function methods:SetFormattedText(fmt,...)self:SetText(string.format(fmt,...)) end
  function methods:SetValue(v)self.val=v end
- function methods:SetText(s)self.txt=s or '' end;function methods:GetText()return self.txt end
+ function methods:SetText(s)
+    if self.kind=='GameTooltip' then self:ClearLines();self.lines=1 end
+    self.txt=s or ''
+ end
+ function methods:GetText()return self.txt end
  function methods:UnregisterAllEvents()end
  function methods:GetStringHeight()return 25 end
  function methods:GetStringWidth()return #self.txt*(self.fontSize or 12)*.5 end
@@ -69,13 +79,17 @@ return function(A,rid,initOnly)
  end
  function methods:SetScale(n)self.scale=n end;function methods:GetScale()return self.scale end
  function methods:GetEffectiveScale()return self.scale*(self.parent and self.parent:GetEffectiveScale() or 1) end
- function methods:Hide()self.hidden=true end;function methods:Show()self.hidden=false end
+ function methods:Hide()
+    self.hidden=true
+    if self.kind=='GameTooltip' then self.owner=nil;self:ClearLines() end
+ end
+ function methods:Show()self.hidden=false end
  function methods:SetShown(v)self.hidden=not v end;function methods:IsShown()return not self.hidden end
  function methods:IsVisible()return not self.hidden and (not self.parent or self.parent:IsVisible()) end
  function methods:GetVerticalScroll()return 0 end;function methods:HasFocus()return false end
  function methods:HasScript()return true end
  E.CreateFrame=frame;E.UIParent=frame('Frame');E.UIParent:SetSize(1920,1080)
- E.GameTooltip={IsOwned=function()return false end,Hide=noop};E.tinsert=table.insert;E.UISpecialFrames={};E.unpack=table.unpack;E.date=os.date
+ E.GameTooltip=frame('GameTooltip',nil,E.UIParent);E.tinsert=table.insert;E.UISpecialFrames={};E.unpack=table.unpack;E.date=os.date
  A.db.ui.layout=2;A.db.ui.position={'TOPLEFT','BOTTOMLEFT',200,-800}
  A.Help='Test'
  A.Instances={{name='UBRS',size=10,bosses={'General Drakkisath'}}}

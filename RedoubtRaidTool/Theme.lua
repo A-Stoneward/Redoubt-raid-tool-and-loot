@@ -378,6 +378,37 @@ function S.CreateWarning(f)
     skin.center:SetVertexColor(.82,.33,.28,.96)
     skin.kind='warning';f.dialogSkin=skin
 end
+
+-- Only Redoubt's own GameTooltipTemplate frames use this skin. Suppress the
+-- template's border without changing its text layout, item colors or padding.
+local function muteTooltipBackdrop(tip)
+    if tip.NineSlice then tip.NineSlice:SetAlpha(0) end
+    if tip.Bg then tip.Bg:SetAlpha(0) end
+    if tip.SetBackdropColor and (not tip.GetBackdrop or tip:GetBackdrop()) then
+        tip:SetBackdropColor(0,0,0,0)
+        if tip.SetBackdropBorderColor then tip:SetBackdropBorderColor(0,0,0,0) end
+    end
+end
+function S.StyleTooltip(tip)
+    if tip.cozySkin then return tip.cozySkin end
+    muteTooltipBackdrop(tip)
+    if tip.HookScript then tip:HookScript('OnShow',muteTooltipBackdrop) end
+    local skin=S.CreateHeaderBorder(tip,6,14,9)
+    skin.center=surface(tip,'Walnut',.19,.81)
+    skin.center:SetTexCoord(.09,.91,.19,.81)
+    skin.center:SetVertexColor(.80,.76,.72,1)
+    rect(skin.center,tip,'TOPLEFT',4,-4,'BOTTOMRIGHT',-4,4)
+    -- Thin leather inlay inside the metal corners. Nothing extends outside
+    -- the native bounds, even for the scaled item in an archived auction.
+    local band=surface(tip,'History',.42,.51)
+    rect(band,tip,'TOPLEFT',6,-5,'TOPRIGHT',-6,-5);band:SetHeight(3)
+    band:SetVertexColor(1,.94,.78,1)
+    local edge=tip:CreateTexture(nil,'BORDER')
+    edge:SetTexture(white);edge:SetVertexColor(.88,.58,.24,.8)
+    rect(edge,tip,'TOPLEFT',12,-5,'TOPRIGHT',-12,-5);edge:SetHeight(1)
+    tip.cozySkin=skin
+    return skin
+end
 -- Selection belongs to the raid view. Hover is independent so a data refresh
 -- while pointing at a tab does not cancel its highlight.
 local tabIdle={rim={.46,.28,.12},text={.92,.83,.68}}

@@ -470,6 +470,49 @@ function U.RefreshMonitor()
     end
     rows(f.healers,healers);rows(f.druids,druids);U.LayoutMonitor()
 end
+-- A single private tooltip serves all hover targets, including the minimap
+-- while the main window is closed. Item cards have separate persistent tips.
+function U.GetHoverTip()
+    if not U.hoverTip then
+        local tip=CreateFrame('GameTooltip','RedoubtRaidToolHoverTip',UIParent,'GameTooltipTemplate')
+        tip:Hide();tip:EnableMouse(false);tip:SetClampedToScreen(true)
+        tip:SetFrameStrata('TOOLTIP')
+        S.StyleTooltip(tip)
+        U.hoverTip=tip
+    end
+    return U.hoverTip
+end
+local function ownsTip(owner)
+    local tip=U.hoverTip
+    return tip and tip:IsShown() and tip:IsOwned(owner)
+end
+local function hideTip(owner)
+    if U.hoverTip and (not owner or ownsTip(owner)) then U.hoverTip:Hide() end
+end
+local function bindTip(owner,enter)
+    owner:SetScript('OnEnter',enter)
+    owner:SetScript('OnLeave',hideTip)
+    owner:SetScript('OnHide',hideTip)
+end
+-- Scrolling can replace a row without moving the mouse. Refresh only the
+-- control whose tooltip is still on screen.
+local function refreshTipFor(owner)
+    if ownsTip(owner) then owner:GetScript('OnEnter')(owner) end
+end
+local function hover(owner,anchor,title)
+    local tip=U.GetHoverTip()
+    tip:SetOwner(owner,anchor);tip:ClearLines()
+    if title then tip:SetText(title,1,.82,.46) end
+    return tip
+end
+local function linkTip(owner,link,withPrice,fallback)
+    local tip=hover(owner,'ANCHOR_RIGHT')
+    local show=withPrice and A.ItemPrice.PreviewHyperlink or A.ItemPrice.Hyperlink
+    if not show(tip,link) or tip:NumLines()==0 then
+        tip:SetText(fallback or 'Loading…',1,.82,.46)
+    end
+    return tip
+end
 function U.CreateMinimapButton()
     if U.minimapButton or not Minimap then return end
     local b=CreateFrame('Button','RedoubtRaidToolMinimapButton',Minimap);U.minimapButton=b
@@ -479,11 +522,10 @@ function U.CreateMinimapButton()
     b.icon:SetTexture('Interface\\AddOns\\RedoubtRaidTool\\Media\\RedoubtEmblem.tga')
     S.CreateIconGlow(b,b.icon,'Interface\\AddOns\\RedoubtRaidTool\\Media\\RedoubtEmblem.tga')
     b:SetScript('OnClick',function() U.Toggle() end)
-    b:SetScript('OnEnter',function(self)
-        GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Redoubt Raid Tool')
-        GameTooltip:AddLine('Click to open / close.',1,1,1);GameTooltip:Show()
+    bindTip(b,function(self)
+        local tip=hover(self,'ANCHOR_LEFT','Redoubt Raid Tool')
+        tip:AddLine('Click to open / close.',.96,.91,.81);tip:Show()
     end)
-    b:SetScript('OnLeave',function() GameTooltip:Hide() end)
 end
 local function fitScale(requested)
     local fit=math.min((UIParent:GetWidth()-24)/WINDOW_WIDTH,(UIParent:GetHeight()-24)/WINDOW_HEIGHT,1.4)
@@ -516,10 +558,7 @@ function U.CreateResizeGrip()
     b:RegisterForDrag('LeftButton');b:SetScript('OnDragStart',U.BeginResize)
     b:SetScript('OnDragStop',function() U.ResizeAtCursor();U.StopResize() end)
     b:SetScript('OnMouseUp',function() U.ResizeAtCursor();U.StopResize() end)
-    b:SetScript('OnEnter',function(self)
-        GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Drag to resize');GameTooltip:Show()
-    end)
-    b:SetScript('OnLeave',function() GameTooltip:Hide() end)
+    bindTip(b,function(self) hover(self,'ANCHOR_LEFT','Drag to resize'):Show() end)
 end
 local function modalPanel(overlay,w,h,title,icon,footerHeight)
     fill(overlay,{.038,.017,.007,.76})
@@ -700,7 +739,7 @@ function U.Break()
         tinsert(UISpecialFrames,'RedoubtRaidToolBreakPicker')
     end
     U.breakPicker.database=A.Data(); U.breakPicker.raidID=A.Data().activeRaid
-    GameTooltip:Hide(); U.breakPicker:Show()
+    hideTip();U.breakPicker:Show()
 end
 local function availableBosses(d)
     local raid=d.activeRaid and d.raids[d.activeRaid]; local names={}
@@ -758,11 +797,10 @@ function U.RefreshBossMatrix()
                     b.box,b.check=S.CreateBossCheck(b)
                     b.box:ClearAllPoints();b.box:SetPoint('CENTER');b.box:SetSize(18,18)
                     b.check:ClearAllPoints();b.check:SetPoint('CENTER');b.check:SetSize(18,18)
-                    b:SetScript('OnEnter',function(self)
+                    bindTip(b,function(self)
                         local points=A.Rules.Get(A.Data()).bossEP[key]
-                        GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(A.Model.BossLabels[key]..': '..(points>0 and '+' or '')..points..' EP');GameTooltip:Show()
+                        hover(self,'ANCHOR_RIGHT',A.Model.BossLabels[key]..': '..(points>0 and '+' or '')..points..' EP'):Show()
                     end)
-                    b:SetScript('OnLeave',function() GameTooltip:Hide() end)
                     b:SetScript('OnClick',function(self)
                         if not p:IsShown() or p.database~=A.Data() or p.raidID~=A.Data().activeRaid or not p.selectedBoss then return end
                         local values=p.drafts[p.selectedBoss];if not values then return end
@@ -906,7 +944,7 @@ function U.Boss(name)
         p.choices={};tinsert(UISpecialFrames,'RedoubtRaidToolBossPicker')
     end
     local p=U.bossPicker;p.database=A.Data();p.raidID=A.Data().activeRaid;p.selectedBoss=name;p.expanded=not name;p.drafts={}
-    p.scroll:SetVerticalScroll(0);p.matrixScroll:SetVerticalScroll(0);GameTooltip:Hide();p:Show();U.RefreshBossPicker()
+    p.scroll:SetVerticalScroll(0);p.matrixScroll:SetVerticalScroll(0);hideTip();p:Show();U.RefreshBossPicker()
 end
 local function attendanceStatus(parent,x,y,w,h)
     local f=box(parent,x,y,w,h,C.bg)
@@ -1020,7 +1058,7 @@ function U.Attendance()
     end
     A.SyncRaid(false)
     local p=U.attendancePicker;p:Hide();p.database=A.Data();p.raidID=A.Data().activeRaid;p.draft={}
-    GameTooltip:Hide();p:Show();U.RefreshAttendance()
+    hideTip();p:Show();U.RefreshAttendance()
 end
 local rosterWidth=L.contentWidth-24
 local columns={{'Character Name',0,310},{'Player',310,202},{'EP',512,110},{'GP',622,110},{'Prio',732,rosterWidth-732}}
@@ -1247,7 +1285,7 @@ local function buildItem(p,w,h)
     -- cursor. A named, separately owned tooltip retains the complete item.
     local name=p.archive and 'RedoubtArchivedItemTooltip' or 'RedoubtSessionItemTooltip'
     local tip=CreateFrame('GameTooltip',name,slot,'GameTooltipTemplate');p.itemTip=tip
-    tip:EnableMouse(false);tip:Hide()
+    tip:EnableMouse(false);tip:Hide();S.StyleTooltip(tip)
     if tip.HookScript then
         tip:HookScript('OnSizeChanged',function()
             if p.tipKey and tip:IsShown() then fitTooltip(tip,slot) end
@@ -1688,39 +1726,37 @@ function U.BuildLoot(parent)
         row:SetScript('OnClick',function(self)
             if self.database~=A.Data() then return end
             local s=awardSession(self.database,self.entry)
-            if s then GameTooltip:Hide();showArchive(p,s) end
+            if s then hideTip(self);showArchive(p,s) end
         end)
-        row:SetScript('OnEnter',function(self)
+        bindTip(row,function(self)
             if not self.entry then return end
-            GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
-            if GameTooltip.SetHyperlink then A.ItemPrice.Hyperlink(GameTooltip,self.itemLink) else GameTooltip:SetText(self.itemName) end
-            if self.entry.raidName then GameTooltip:AddLine(self.entry.raidName..(self.entry.source and (' / '..self.entry.source) or ''),1,.82,.3) end
-            if self.entry.character then GameTooltip:AddLine(charLabel(self.entry.character)..(self.entry.main and (' / '..A.Model.DisplayMain(A.Data(),self.entry.main)) or ''),1,1,1) end
-            if self.entry.state then GameTooltip:AddLine(self.entry.state,.85,.85,.85) end
-            GameTooltip:AddLine(date('%d.%m.%Y %H:%M',self.entry.time)..(self.entry.delta and (' / '..fmt(self.entry.delta)..' GP') or ''),1,.82,.3)
+            local tip=linkTip(self,self.itemLink,false,self.itemName)
+            if self.entry.raidName then tip:AddLine(self.entry.raidName..(self.entry.source and (' / '..self.entry.source) or ''),1,.80,.41) end
+            if self.entry.character then tip:AddLine(charLabel(self.entry.character)..(self.entry.main and (' / '..A.Model.DisplayMain(A.Data(),self.entry.main)) or ''),.96,.91,.81) end
+            if self.entry.state then tip:AddLine(self.entry.state,.91,.83,.72) end
+            tip:AddLine(date('%d.%m.%Y %H:%M',self.entry.time)..(self.entry.delta and (' / '..fmt(self.entry.delta)..' GP') or ''),1,.80,.41)
             local price=self.entry.pricing
             if price and price.osFactor~=nil then
                 local session=awardSession(self.database,self.entry)
                 local kinds=session and A.Loot.BidKinds(session)
                 local kind=kinds and kinds[session.winner]
                 local title=bidNames[kind] or (session and bidNames.os or 'Discounted GP')
-                GameTooltip:AddLine(title..' / '..price.msCost..' GP x '..price.osFactor..' = '..price.cost..' GP',.5,.75,1)
+                tip:AddLine(title..' / '..price.msCost..' GP x '..price.osFactor..' = '..price.cost..' GP',.5,.75,1)
             elseif price and price.rule=='onyxia' then
-                GameTooltip:AddLine('Head of Onyxia / fixed price: '..price.cost..' GP',.8,.8,.8)
+                tip:AddLine('Head of Onyxia / fixed price: '..price.cost..' GP',.85,.77,.64)
             elseif price and price.rule=='unpriced' then
-                GameTooltip:AddLine('No pricing rule / 0 GP',.8,.8,.8)
+                tip:AddLine('No pricing rule / 0 GP',.85,.77,.64)
             elseif price then
-                if price.tierReward or price.rule=='tier1' then GameTooltip:AddLine('Tier 1 reward / '..price.slot,.8,.8,.8) end
-                GameTooltip:AddLine('Calculated GP / ilvl '..price.itemLevel..' / reference '..price.referenceIlvl..' / base '..(price.referenceGP or A.Rules.DefaultReferenceGP)..' GP',.8,.8,.8)
-                GameTooltip:AddLine('Slot x'..price.slotFactor..' / quality x'..price.qualityFactor,.8,.8,.8)
+                if price.tierReward or price.rule=='tier1' then tip:AddLine('Tier 1 reward / '..price.slot,.85,.77,.64) end
+                tip:AddLine('Calculated GP / ilvl '..price.itemLevel..' / reference '..price.referenceIlvl..' / base '..(price.referenceGP or A.Rules.DefaultReferenceGP)..' GP',.85,.77,.64)
+                tip:AddLine('Slot x'..price.slotFactor..' / quality x'..price.qualityFactor,.85,.77,.64)
             end
             if self.database==A.Data() and awardSession(self.database,self.entry) then
-                GameTooltip:AddLine('Click to view this loot session.',.85,.78,.56)
-            elseif self.entry.pendingSync then GameTooltip:AddLine('Full loot session is syncing.',.85,.78,.56)
-            else GameTooltip:AddLine('No linked loot session.',.65,.65,.65) end
-            GameTooltip:Show()
+                tip:AddLine('Click to view this loot session.',.85,.78,.56)
+            elseif self.entry.pendingSync then tip:AddLine('Full loot session is syncing.',.85,.78,.56)
+            else tip:AddLine('No linked loot session.',.65,.65,.65) end
+            tip:Show()
         end)
-        row:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.lootRows[i]=row
     end
     U.lootEmpty=label(p,'',32,180,PAGE_WIDTH-64,15,C.muted);U.lootEmpty:SetJustifyH('CENTER')
@@ -1769,7 +1805,9 @@ function U.PaintLoot()
     for i,row in ipairs(U.lootRows) do
         local data=list[U.lootOffset+i]
         if data then
+            local changed=row.entry~=data.entry or row.itemLink~=data.link
             local e=data.entry;row.database=db;row.entry=e;row.itemName=data.name;row.itemLink=data.link;row:Show()
+            if changed then refreshTipFor(row) end
             local values={data.when,charLabel(e.character),A.Model.DisplayMain(A.Data(),e.main) or '—',data.name,e.delta~=nil and fmt(e.delta) or '—'}
             for j,v in ipairs(values) do row.cells[j]:SetText(v) end
             row.icon:SetTexture(data.icon)
@@ -1805,17 +1843,16 @@ function U.BuildDrop(parent)
         row.startLoot=button(row,'Start bidding',w-374,2,104,24,function()A.Safe(function()A.Loot.StartDrop(row.entry)end)end,false,12)
         row.disenchant=button(row,'Disenchant',w-268,2,96,24,function()A.Safe(function()A.Loot.DisposeDrop(row.entry,'disenchanted')end)end,false,12)
         row.bank=button(row,'Guild Bank',w-170,2,96,24,function()A.Safe(function()A.Loot.DisposeDrop(row.entry,'banked')end)end,false,12)
-        row:SetScript('OnEnter',function(self)
+        bindTip(row,function(self)
             if not self.entry then return end
-            GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
-            if GameTooltip.SetHyperlink then GameTooltip:SetHyperlink(self.entry.item) else GameTooltip:SetText(self.itemName) end
-            GameTooltip:AddLine(date('%d.%m.%Y %H:%M:%S',self.entry.time)..' / '..self.entry.quantity..'x',1,1,1)
-            GameTooltip:AddLine(self.entry.source,.8,.8,.8)
-            if self.entry.awardedTo~='' then GameTooltip:AddLine('Awarded to: '..self.entry.awardedTo,.8,.8,.8) end
-            if not self.entry.destination then GameTooltip:AddLine(self.entry.given and 'Given' or 'Not given',self.entry.given and .35 or 1,self.entry.given and .9 or .35,.35) end
-            GameTooltip:Show()
+            local tip=linkTip(self,self.entry.item,true,self.itemName)
+            tip:AddLine(date('%d.%m.%Y %H:%M:%S',self.entry.time)..' / '..self.entry.quantity..'x',.96,.91,.81)
+            tip:AddLine(self.entry.source,.85,.77,.64)
+            if self.entry.awardedTo~='' then tip:AddLine('Awarded to: '..self.entry.awardedTo,.85,.77,.64) end
+            if not self.entry.destination then tip:AddLine(self.entry.given and 'Given' or 'Not given',self.entry.given and .35 or 1,self.entry.given and .9 or .35,.35) end
+            tip:Show()
         end)
-        row:SetScript('OnLeave',function()GameTooltip:Hide()end);U.dropRows[i]=row
+        U.dropRows[i]=row
     end
     U.dropEmpty=label(p,'',30,140,L.contentWidth-60,14,C.muted);U.dropEmpty:SetJustifyH('CENTER')
     U.dropCount=label(p,'',20,662,L.contentWidth-40,12,C.muted)
@@ -1837,7 +1874,7 @@ function U.RefreshDrop()
     for i,row in ipairs(U.dropRows)do
         local e=list[U.dropOffset+i]
         local old=row.entry
-        local refreshTip=old and GameTooltip:IsOwned(row) and (not e or old.item~=e.item
+        local refreshTip=old and ownsTip(row) and (not e or old.item~=e.item
             or old.order~=e.order or old.unit~=e.unit or old.awardedTo~=e.awardedTo or old.given~=e.given)
         row.entry=e;row:SetShown(e~=nil)
         if e then
@@ -1857,7 +1894,7 @@ function U.RefreshDrop()
             for j,value in ipairs(values)do row.cells[j]:SetText(value);row.cells[j]:SetTextColor(unpack(j==5 and dropColors[e.quality] or C.text))end
             if refreshTip then row:GetScript('OnEnter')(row) end
         elseif refreshTip then
-            GameTooltip:Hide()
+            hideTip(row)
         end
     end
     U.dropSummary:SetText(raidName and (raidName..' / Current raid session') or 'No active raid')
@@ -1869,9 +1906,9 @@ end
 
 local BUFF_ROWS=20
 local function buffTooltip(self)
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(self.tipTitle or '')
-    if self.tipDetail then GameTooltip:AddLine(self.tipDetail,.85,.85,.8,true) end
-    GameTooltip:Show()
+    local tip=hover(self,'ANCHOR_RIGHT',self.tipTitle or '')
+    if self.tipDetail then tip:AddLine(self.tipDetail,.94,.88,.77,true) end
+    tip:Show()
 end
 local supplyStyles={
     ready={'Ready',.45,.90,.49,'Interface\\RaidFrame\\ReadyCheck-Ready'},
@@ -1992,13 +2029,13 @@ function U.BuildConsumables(parent)
     local function itemCell(f,x,y,size)
         local icon=f:CreateTexture(nil,'ARTWORK');icon:SetPoint('TOPLEFT',x,-y);icon:SetSize(size,size)
         icon:SetTexCoord(.055,.945,.055,.945)
-        f:SetScript('OnEnter',function(self)
-            if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.item.link);GameTooltip:Show() end
+        bindTip(f,function(self)
+            if self.item then linkTip(self,self.item.link,true,self.item.name):Show() end
         end)
-        local function hide(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
-        f:SetScript('OnLeave',hide);f:SetScript('OnHide',hide)
         return function(v)
+            local changed=f.item~=v
             f.item=v
+            if changed then refreshTipFor(f) end
             local texture
             if v.itemID then
                 texture=select(4,A.Compat.ItemDetails(v.link))
@@ -2217,7 +2254,7 @@ function U.BuildBuffCheck(parent)
         local t=label(b,col.short,0,21,cellWidth,10,C.heading);t:SetHeight(26);t:SetJustifyH('CENTER')
         b.activeCount=label(b,'',0,46,cellWidth,11,C.gold);b.activeCount:SetHeight(17);b.activeCount:SetJustifyH('CENTER')
         S.CreateHighlight(b)
-        b.tipTitle=col.title;b:SetScript('OnEnter',buffTooltip);b:SetScript('OnLeave',function() GameTooltip:Hide() end)
+        b.tipTitle=col.title;bindTip(b,buffTooltip)
         U.buffHeaders[i]=b
     end
     for i=1,BUFF_ROWS do
@@ -2229,9 +2266,7 @@ function U.BuildBuffCheck(parent)
             cell.mark=label(cell,'',0,1,cellWidth,17,C.text);cell.mark:SetJustifyH('CENTER')
             if col.key=='elixir' or col.key=='weapon' or col.key=='special' then
                 cell.hasDetail=true;cell:EnableMouse(false)
-                cell:SetScript('OnEnter',buffTooltip)
-                local function clearTip(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
-                cell:SetScript('OnLeave',clearTip);cell:SetScript('OnHide',clearTip)
+                bindTip(cell,buffTooltip)
             end
             row.cells[j]=cell
         end
@@ -2281,8 +2316,8 @@ function U.RefreshBuffs()
                     local title=detail and (charLabel(entry.name)..' / '..col.title)
                     local changed=cell.tipTitle~=title or cell.tipDetail~=detail
                     cell.tipTitle,cell.tipDetail=title,detail;cell:EnableMouse(detail~=nil)
-                    if changed and GameTooltip:IsOwned(cell) then
-                        if detail then buffTooltip(cell) else GameTooltip:Hide() end
+                    if changed and ownsTip(cell) then
+                        if detail then buffTooltip(cell) else hideTip(cell) end
                     end
                 end
             end
@@ -2305,14 +2340,13 @@ function U.ScrollGuild(delta)
 end
 local decayLabels={checking='Checking decay history...',due='Weekly decay due',raid='Weekly decay due after the raid'}
 local function decayTooltip(self)
-    GameTooltip:SetOwner(self,'ANCHOR_TOP')
-    GameTooltip:SetText(decayLabels[self.state])
-    GameTooltip:AddLine('The week starts on Wednesday at 05:00 server time.',1,1,1,true)
+    local tip=hover(self,'ANCHOR_TOP',decayLabels[self.state])
+    tip:AddLine('The week starts on Wednesday at 05:00 server time.',.96,.91,.81,true)
     if self.state~='checking' then
-        GameTooltip:AddLine('Use /rr decay between raids to apply the weekly decay.',1,.82,.3,true)
-        GameTooltip:AddLine('Use /rr decay skip to dismiss this reminder for all officers this week without changing points.',.85,.85,.85,true)
+        tip:AddLine('Use /rr decay between raids to apply the weekly decay.',1,.80,.41,true)
+        tip:AddLine('Use /rr decay skip to dismiss this reminder for all officers this week without changing points.',.91,.83,.72,true)
     end
-    GameTooltip:Show()
+    tip:Show()
 end
 local function buildDecayWatermark(parent)
     -- Page backgrounds are opaque. Keep the lettering above their rows but
@@ -2356,13 +2390,13 @@ function U.RefreshDecayReminder()
     footer.caption:SetText(decayLabels[state])
     footer.caption:SetTextColor(unpack(state=='checking' and C.muted or C.gold))
     footer:Show()
-    if GameTooltip:IsOwned(footer) then decayTooltip(footer) end
+    if ownsTip(footer) then decayTooltip(footer) end
 end
 local function guildCharacterTooltip(self)
-    local entry=self.character;if not entry then return end
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(charLabel(entry.character))
+    local entry=self.character;if not entry then hideTip(self);return end
+    local tip=hover(self,'ANCHOR_RIGHT',charLabel(entry.character))
     local class=entry.class and (entry.class:sub(1,1):upper()..entry.class:sub(2):lower()) or 'Unknown class'
-    GameTooltip:AddLine(class..' / '..entry.rank,1,1,1);GameTooltip:Show()
+    tip:AddLine(class..' / '..entry.rank,.96,.91,.81);tip:Show()
 end
 local function manageProfile(row)
     if not row.data or not row.data.unlinked or U.accountView~='unlinked' then return end
@@ -2412,25 +2446,24 @@ function U.BuildGuild(parent)
         row.primary=CreateFrame('Button',nil,row);row.primary:SetSize(32,32);row.primary:SetPoint('LEFT',16,0)
         row.primary.icon=row.primary:CreateTexture(nil,'ARTWORK');row.primary.icon:SetAllPoints()
         S.CreateHighlight(row.primary)
-        row.primary:SetScript('OnEnter',guildCharacterTooltip);row.primary:SetScript('OnLeave',function() GameTooltip:Hide() end)
+        bindTip(row.primary,guildCharacterTooltip)
         row.manage=button(row,'Remove profile',guildColumns[4][2]+8,6,152,30,function() manageProfile(row) end,nil,13)
         row.manage:Hide()
         row.more=label(row,'',guildColumns[4][2]+guildColumns[4][3]-30,11,26,13,C.muted)
-        row:SetScript('OnEnter',function(self)
+        bindTip(row,function(self)
             if not self.data then return end
-            GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(self.data.main)
-            if self.data.key then GameTooltip:AddLine('Account ID: '..self.data.key,1,.82,.3) end
-            if self.data.noteOnly then GameTooltip:AddLine('Officer Note only; no points account yet.',1,.82,.3) end
-            if self.data.duplicate then GameTooltip:AddLine('Similar account names. Check the exact ID.',1,.5,.25) end
-            if self.data.previous then GameTooltip:AddLine('Stored characters: '..table.concat(self.data.previous,', '),.8,.8,.8,true) end
+            local tip=hover(self,'ANCHOR_RIGHT',self.data.main)
+            if self.data.key then tip:AddLine('Account ID: '..self.data.key,1,.80,.41) end
+            if self.data.noteOnly then tip:AddLine('Officer Note only; no points account yet.',1,.80,.41) end
+            if self.data.duplicate then tip:AddLine('Similar account names. Check the exact ID.',1,.5,.25) end
+            if self.data.previous then tip:AddLine('Stored characters: '..table.concat(self.data.previous,', '),.85,.77,.64,true) end
             for _,character in ipairs(self.data.characters) do
                 local class=character.class and (character.class:sub(1,1):upper()..character.class:sub(2):lower()) or '?'
-                GameTooltip:AddLine(charLabel(character.character)..' / '..class..' / '..character.rank,1,1,1,true)
+                tip:AddLine(charLabel(character.character)..' / '..class..' / '..character.rank,.96,.91,.81,true)
             end
-            if self.data.pending then GameTooltip:AddLine('Main is unavailable; this character is not merged with another account.',1,.65,.3,true) end
-            GameTooltip:Show()
+            if self.data.pending then tip:AddLine('Main is unavailable; this character is not merged with another account.',1,.65,.3,true) end
+            tip:Show()
         end)
-        row:SetScript('OnLeave',function() GameTooltip:Hide() end)
         U.guildRows[i]=row
     end
     U.guildEmpty=label(p,'',32,90,PAGE_WIDTH-64,15,C.muted);U.guildEmpty:SetJustifyH('CENTER')
@@ -2441,9 +2474,7 @@ function U.BuildGuild(parent)
     reminder.caption=label(reminder,'',8,4,314,14,C.gold)
     reminder.caption:SetJustifyH('CENTER')
     reminder:EnableMouse(true)
-    reminder:SetScript('OnEnter',decayTooltip)
-    local function hideTip(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
-    reminder:SetScript('OnLeave',hideTip);reminder:SetScript('OnHide',hideTip)
+    bindTip(reminder,decayTooltip)
     reminder:Hide()
     label(p,'Search',PAGE_WIDTH-640,y+7,68,13,C.muted)
     U.guildSearch=input(p,PAGE_WIDTH-574,y,220,30,'')
@@ -2493,7 +2524,8 @@ function U.PaintGuild()
     local manage=U.guildCanManage
     U.guildTotal=#rows;U.guildOffset=math.max(0,math.min(U.guildOffset or 0,math.max(0,#rows-GUILD_PAGE_SIZE)))
     for i,row in ipairs(U.guildRows) do
-        local data=rows[U.guildOffset+i];row.data=data
+        local data=rows[U.guildOffset+i]
+        local changed=row.data~=data;row.data=data
         row.manage:SetShown(not not (manage and data and data.unlinked))
         if data and data.unlinked then row.manage.caption:SetText(data.archived and 'Restore profile' or 'Remove profile') end
         if data then
@@ -2502,6 +2534,7 @@ function U.PaintGuild()
             row.cells[5]:SetText(fmt(data.ep));row.cells[6]:SetText(fmt(data.gp));row.cells[7]:SetText(fmt(data.pr))
             row.cells[8]:SetText(data.addon==1 and '|TInterface\\RaidFrame\\ReadyCheck-Ready:18|t' or data.addon==-1 and '|TInterface\\RaidFrame\\ReadyCheck-NotReady:18|t' or '—')
             row.primary.character=data.mainCharacter;A.Compat.ApplyClassIcon(row.primary.icon,data.mainCharacter and data.mainCharacter.class)
+            if changed then refreshTipFor(row);refreshTipFor(row.primary) end
             row.cells[2]:SetTextColor(A.Compat.ClassColor(data.primary.class))
             local maxAlts=math.floor((guildColumns[4][3]-44)/36)
             for j=1,math.min(maxAlts,#data.alts) do
@@ -2510,10 +2543,11 @@ function U.PaintGuild()
                     b=CreateFrame('Button',nil,row);b:SetSize(32,32);b:SetPoint('TOPLEFT',guildColumns[4][2]+10+(j-1)*36,-5)
                     S.CreateHighlight(b)
                     b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetAllPoints()
-                    b:SetScript('OnEnter',guildCharacterTooltip);b:SetScript('OnLeave',function() GameTooltip:Hide() end)
+                    bindTip(b,guildCharacterTooltip)
                     row.altIcons[j]=b
                 end
                 b.character=data.alts[j];A.Compat.ApplyClassIcon(b.icon,b.character.class);b:Show()
+                if changed then refreshTipFor(b) end
             end
             for j=math.min(maxAlts,#data.alts)+1,#row.altIcons do row.altIcons[j]:Hide();row.altIcons[j].character=nil end
             row.more:SetText(#data.alts>maxAlts and ('+'..(#data.alts-maxAlts)) or '')
@@ -2542,7 +2576,7 @@ for boss,file in pairs(portraits) do
 end
 local function bossTooltip(b)
     if not b.boss then return end
-    GameTooltip:SetOwner(b,'ANCHOR_LEFT');GameTooltip:SetText(b.boss)
+    local tip=hover(b,'ANCHOR_LEFT',b.boss)
     if b.done then
         -- Only look up the timestamp when it is needed, never on every roster refresh.
         if not b.killTime then
@@ -2552,12 +2586,9 @@ local function bossTooltip(b)
                 if e.id==b.killID and e.kind=='boss' and e.raid==b.raidID then b.killTime=e.time;break end
             end
         end
-        if b.killTime then GameTooltip:AddLine(date('%H:%M',b.killTime),.9,.85,.7) end
+        if b.killTime then tip:AddLine(date('%H:%M',b.killTime),.9,.85,.7) end
     end
-    GameTooltip:Show()
-end
-local function leaveBoss(b)
-    if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+    tip:Show()
 end
 local function clickBoss(b)
     local d=A.Data()
@@ -2581,7 +2612,7 @@ local function buildBossProgress(parent,y,h)
         b.check=b:CreateTexture(nil,'OVERLAY');b.check:SetTexture(tick)
         b.check:SetSize(40,40);b.check:SetPoint('CENTER',0,-13)
         if b.SetMotionScriptsWhileDisabled then b:SetMotionScriptsWhileDisabled(true) end
-        b:SetScript('OnEnter',bossTooltip);b:SetScript('OnLeave',leaveBoss);b:SetScript('OnHide',leaveBoss)
+        bindTip(b,bossTooltip)
         b:SetScript('OnClick',clickBoss)
         b:Hide();U.bossRows[i]=b
     end
@@ -2626,13 +2657,12 @@ function U.Create()
     U.activeRaidName=label(header,'None',L.utilityX-35,44,WINDOW_WIDTH-L.utilityX-22,16,{1,.65,.12,1},'body')
     local raids=CreateFrame('Button',nil,header);raids:SetPoint('LEFT',U.activeRaidLabel,'LEFT');raids:SetSize(216,28)
     S.CreateHighlight(raids)
-    raids:SetScript('OnEnter',function(self)
-        GameTooltip:SetOwner(self,'ANCHOR_BOTTOM');GameTooltip:SetText('Open guild raids')
+    bindTip(raids,function(self)
+        local tip=hover(self,'ANCHOR_BOTTOM','Open guild raids')
         local folders=A.Model.HistoryFolders(A.Data());local n=0
-        for _,r in ipairs(folders) do if r.ongoing then n=n+1;GameTooltip:AddLine(r.name..' / '..charLabel(r.owner or '?')..' / '..date('%H:%M',r.time),1,.86,.54) end end
-        if n==0 then GameTooltip:AddLine('None') end;GameTooltip:AddLine('Click for activity history.');GameTooltip:Show()
+        for _,r in ipairs(folders) do if r.ongoing then n=n+1;tip:AddLine(r.name..' / '..charLabel(r.owner or '?')..' / '..date('%H:%M',r.time),1,.86,.54) end end
+        if n==0 then tip:AddLine('None') end;tip:AddLine('Click for activity history.');tip:Show()
     end)
-    raids:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
     raids:SetScript('OnClick',function() U.Show('History') end)
     U.headerClose=S.CreateHeaderClose(header,function() f:Hide() end)
     local sidebar=CreateFrame('Frame',nil,f);U.sidebar=sidebar
@@ -2701,10 +2731,9 @@ function U.Create()
         local row=tableRow(hist,'Button',18,98+(i-1)*HISTORY_ROW_HEIGHT,PAGE_WIDTH-64,HISTORY_ROW_HEIGHT,i)
         U.historyBands[i]=row
         row:SetScript('OnClick',function(self) if self.folderID then U.ToggleHistoryGroup(self.folderID) end end)
-        row:SetScript('OnEnter',function(self)
-            if self.item then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');A.ItemPrice.Hyperlink(GameTooltip,self.item);GameTooltip:Show() end
+        bindTip(row,function(self)
+            if self.item then linkTip(self,self.item,false):Show() end
         end)
-        row:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
         row.open=label(row,'+',PAGE_WIDTH-116,4,36,18,C.gold);row.open:SetJustifyH('RIGHT')
         U.historyRows[i]=label(row,'',12,10,PAGE_WIDTH-156,12,C.text,'helper')
     end
@@ -2850,7 +2879,7 @@ function U.Create()
     for _,item in ipairs(L.navigation) do if item.build and not U.pages[item.id] then U.pages[item.id]=item.build(f,L,U) end end
     buildDecayWatermark(f)
     U.CreateResizeGrip()
-    f:SetScript('OnHide',function() U.StopResize(); if U.instancePicker then U.instancePicker:Hide() end; if U.dialog then U.dialog:Hide() end; if U.breakPicker then U.breakPicker:Hide() end; if U.bossPicker then U.bossPicker:Hide() end; if U.attendancePicker then U.attendancePicker:Hide() end; GameTooltip:Hide() end)
+    f:SetScript('OnHide',function() U.StopResize(); if U.instancePicker then U.instancePicker:Hide() end; if U.dialog then U.dialog:Hide() end; if U.breakPicker then U.breakPicker:Hide() end; if U.bossPicker then U.bossPicker:Hide() end; if U.attendancePicker then U.attendancePicker:Hide() end; hideTip() end)
     tinsert(UISpecialFrames,'RedoubtRaidToolFrame'); U.ApplyPosition(); f:Hide()
 end
 function U.ApplyPosition()
@@ -3013,7 +3042,7 @@ local function updateBossPortrait(b,name,raidID,killID,canControl)
     if canRecord then b:Enable() else b:Disable() end
     b.highlight:SetShown(canRecord)
     b:Show()
-    if GameTooltip:IsOwned(b) then bossTooltip(b) end
+    if ownsTip(b) then bossTooltip(b) end
 end
 
 local function refreshBossProgress(d,r,canControl)
@@ -3195,8 +3224,8 @@ function U.PaintHistory()
         local index=U.historyOffset+i;local entry=list[index];local band=U.historyBands[i]
         if entry and entry.source and not entry.text then entry.text,entry.item=U.historyFormat(entry.source) end
         local item=entry and entry.item
-        if band.item~=item and GameTooltip:IsOwned(band) then
-            if item then A.ItemPrice.Hyperlink(GameTooltip,item) else GameTooltip:Hide() end
+        if band.item~=item and ownsTip(band) then
+            if item then linkTip(band,item,false):Show() else hideTip(band) end
         end
         band.item=item;row:SetText(entry and entry.text or '');band.folderID=entry and entry.folderID
         band:SetShown(entry~=nil);band.open:SetShown(band.folderID~=nil)

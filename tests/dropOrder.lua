@@ -50,20 +50,36 @@ return function(a,member,rid,clock)
     local before=quotes
     u.RefreshDrop()
     assert(quotes==before and before==6,'warm quotes recomputed')
-    local tip=a.env.CreateFrame('GameTooltip')
-    a.env.GameTooltip=tip
+    local function preview(tip,ms,os)
+        local _,count=tip:GetText():gsub('Redoubt: MS ','')
+        assert(count==1 and tip:GetText():find('Redoubt: MS '..ms..' GP / OS '..os..' GP',1,true),tip:GetText())
+    end
     local first=u.dropRows[1]
     first.scripts.OnEnter(first)
-    assert(tip.link=='item:200')
+    local tip=assert(u.hoverTip)
+    assert(tip~=a.env.GameTooltip and tip:IsOwned(first) and tip.link=='item:200')
+    preview(tip,20,2)
+    -- If the client has not populated the tooltip yet, use the row's label
+    -- rather than displaying a price with no item name.
+    tip.SetHyperlink=function(self) self:ClearLines() end
+    first.scripts.OnEnter(first)
+    assert(tip:GetText():find(first.itemName or 'Loading…',1,true))
+    assert(not tip:GetText():find('Redoubt: MS ',1,true))
+    tip.SetHyperlink=nil
     cold=false
     u.RefreshDrop()
     local order={206,200,202,16868,16868,279024,18422,205}
     check(u,order)
     assert(tip.link=='item:206' and quotes==before+1)
+    preview(tip,240,24)
+    first.scripts.OnLeave(first);assert(not tip:IsShown())
     member.env.UnitClass=function()return 'Hunter','HUNTER',3 end
     local other=mount(member)
     check(other,order)
     assert(other.dropRows[1].entry.readOnly)
+    local ranged=other.dropRows[2]
+    ranged.scripts.OnEnter(ranged);preview(other.hoverTip,200,20)
+    ranged.scripts.OnLeave(ranged)
     -- Sort the entire raid before taking the 20 visible rows.
     member.Data().raids[rid].drops[7].quantity=21
     other.RefreshDrop()

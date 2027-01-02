@@ -62,6 +62,17 @@ function T.Hyperlink(tip,link,offer)
         local valid,line=pcall(preview,link,offer)
         if valid then append(tip,line) end
     end
+    return true
+end
+-- Private hover tooltips do not receive the game's item post-call. Opt in
+-- only for current items, never for a historical award or a spell link.
+function T.PreviewHyperlink(tip,link)
+    if not T.Hyperlink(tip,link) then return end
+    if tip:NumLines()>0 and C.Item(link) then
+        local ok,line=pcall(preview,link)
+        if ok then append(tip,line) end
+    end
+    return true
 end
 function T.Pending(tip,s)
     local line='Redoubt: '..C.CharacterLabel(s.winner)..' / '..s.gp..' GP / pending trade'

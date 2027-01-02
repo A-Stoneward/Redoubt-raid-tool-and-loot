@@ -7,9 +7,6 @@ return function(a,member,leader,clock,wait)
         local instances=c.Instances
         assert(loadfile('tests/ui96.lua'))()(c,nil,true)
         c.Instances=instances -- restore the actual presets after the legacy UI fixture
-        local tip=c.env.CreateFrame('GameTooltip')
-        c.env.GameTooltip=tip
-        function tip:AddLine(s) self.txt=self.txt..'\n'..s end
         for _,b in ipairs(c.UI.bossRows) do
             function b.icon:SetVertexColor(r,g,blue) self.brightness=math.max(r,g,blue) end
             function b.icon:SetDesaturated(v) self.gray=v end
@@ -19,9 +16,12 @@ return function(a,member,leader,clock,wait)
     end
     local function hover(c,b)
         b.scripts.OnEnter(b)
-        local text=c.env.GameTooltip:GetText()
+        local tip=assert(c.UI.hoverTip)
+        assert(tip~=c.env.GameTooltip and tip:IsVisible() and tip:IsOwned(b) and tip.ownerAnchor=='ANCHOR_LEFT')
+        local text=tip:GetText()
         assert(text:find(b.boss,1,true),text)
         b.scripts.OnLeave(b)
+        assert(not tip:IsShown())
         return text
     end
     local ui,other=mount(a),mount(member)
