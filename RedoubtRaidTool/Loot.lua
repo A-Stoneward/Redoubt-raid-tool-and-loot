@@ -344,13 +344,12 @@ function L.Candidate(d,name,raidRoster,guildRoster,guid,index)
     local character,why=storedCharacter(d,member,index)
     if not character and why~='Ambiguous identity' then character,why=storedCharacter(d,roster,index) end
     if not character then return nil,why=='Ambiguous identity' and why or 'Main is missing; check the Officer Note or wait for Main sync' end
-    local role=A.Model.GuildRole(member.rank);if role=='unknown' then return nil,'Unknown guild rank: '..tostring(member.rank) end
+    local role,rank=A.Model.GuildRole(member.rank);if role=='unknown' then return nil,'Unknown guild rank: '..tostring(member.rank) end
     local main=d.characters[character];local p=d.players[main]
     if d.retired and d.retired[main] then return nil,'Profile archived.' end
     local note=A.Model.MemberMain(d,member)
     if not p or not note or ((p.name or main):lower()~=note:lower() and main:lower()~=note:lower()) then return nil,'Main changed or is unavailable; check the Officer Note or wait for Main sync' end
-    local ranks={['guild master']=7,officer=6,carry=5,['core raider']=4,raider=3,member=2,newbie=1}
-    return {character=character,main=main,guid=roster.guid or member.guid,class=roster.class or member.class or d.classes[character],role=role,rank=role=='alt' and 0 or (ranks[member.rank:match('^%s*(.-)%s*$'):lower()] or 0),pr=A.Model.Priority(p.ep,p.gp)}
+    return {character=character,main=main,guid=roster.guid or member.guid,class=roster.class or member.class or d.classes[character],role=role,rank=rank,pr=A.Model.Priority(p.ep,p.gp)}
 end
 local function priced(s,c)
     return c and C.ValidClass(c.class) and (not s.prices or s.prices.ALL or s.prices[c.class])

@@ -95,7 +95,7 @@ Cancel, Reassign and Undo GP are available to the session owner in the tab.
 Break Time opens a minute picker and sends a raid warning when permitted.
 Guild history merges at login, broadcasts each change and checks once per minute (0.5.20+).
 All guild ranks can relay verified entries. Only Guild Master / Officer / Officer Alt can create changes.
-Guild main ranks: Newbie, Member, Raider, Core Raider, Carry, Officer, Guild Master.
+Guild main ranks: Member, Casual Raider, Raider, Core Raider, Officer, Guild Master.
 Alt and Officer Alt are always alternate characters.
 Export generates a complete guild backup, including balances and all history.
 Copy it into BackupTool.html to save a TXT file outside WoW.

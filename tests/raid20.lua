@@ -50,7 +50,7 @@ local function make(i,source,saved,setup)
  E.RegisterAddonMessagePrefix=function()return true end
  E.SendAddonMessage=function(pre,msg,ch,to)assert(#msg<=255);if msg:sub(1,2)=='F3' then seen[msg:sub(1,3)]=(seen[msg:sub(1,3)] or 0)+1 end;queue[#queue+1]={i,pre,msg,ch,to};return true end
  E.SendChatMessage=function(m,ch)chat[#chat+1]={i,m,ch} end
- local oldClient=(arg[1]=='lootqueue' or arg[1]=='raidawards' or arg[1]=='decayreminder') and previous and i==20 or mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
+ local oldClient=(arg[1]=='lootqueue' or arg[1]=='raidawards' or arg[1]=='decayreminder' or arg[1]=='guildranks') and previous and i==20 or mixed and i==23 or arg[1]=='checkpoint-mixed' and i==4
     or (arg[1]=='release101' or arg[1]=='release102') and previous and i==22
  local dir=source or oldClient and (assert(previous,'set RRT_PREVIOUS to an extracted older addon')..'/') or 'RedoubtRaidTool/'
  local toc=assert(io.open(dir..'RedoubtRaidTool.toc'));local src=toc:read('*a');toc:close()
@@ -517,6 +517,10 @@ a.Model.StartRaid(d,'UBRS',names[1],clock());roster(a);local groupNames={};for i
 a.Model.Checkpoint(d,'Start',groupNames,names[1],clock());a.Sync.Commit(d)
 local rid=d.activeRaid
 wait('raid start',function()return all(function(c)return c.Data().raids[rid]~=nil end)end)
+if arg[1]=='guildranks' then
+ assert(loadfile('tests/guildRanks.lua'))()(a,chars,names,main,ranks,clock,ticks,wait,all,link,history)
+ return
+end
 if arg[1]=='droporder' then
  assert(loadfile('tests/dropOrder.lua'))()(a,chars[2],rid,clock)
  return

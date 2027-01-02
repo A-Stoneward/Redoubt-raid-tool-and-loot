@@ -800,15 +800,36 @@ function M.SyncRaid(d,roster,guild,actor,stamp,complete,readOnly)
     end
     return members
 end
--- A read-only guild view; viewing guild members never registers accounts or awards points.
-local mainRanks={newbie=true,member=true,raider=true,['core raider']=true,carry=true,officer=true,['guild master']=true}
+-- Guild display order is independent of the frozen bid codes. Old clients
+-- accept only 0..7. The role distinguishes main/0 from the existing alt/0.
+-- Codes 1 and 5 are read only when displaying historical auctions.
+local mainRanks={}
+local bidRankNames={[1]='Newbie',[5]='Carry'}
+for index,rank in ipairs({
+    {name='Guild Master',code=7},
+    {name='Officer',code=6},
+    {name='Core Raider',code=4},
+    {name='Raider',code=3},
+    {name='Casual Raider',code=0},
+    {name='Member',code=2},
+}) do
+    rank.index=index
+    mainRanks[rank.name:lower()]=rank
+    bidRankNames[rank.code]=rank.name
+end
 local altRanks={alt=true,['officer alt']=true}
 function M.GuildRole(rank)
     local key=type(rank)=='string' and rank:match('^%s*(.-)%s*$'):lower() or ''
-    if mainRanks[key] then return 'main' end
-    if altRanks[key] then return 'alt' end
+    local main=mainRanks[key]
+    if main then return 'main',main.code,main.index end
+    if altRanks[key] then return 'alt',0 end
     return 'unknown'
 end
+function M.BidRankName(role,code)
+    if role=='alt' then return 'Alt' end
+    if role=='main' then return bidRankNames[code] end
+end
+-- A read-only guild view; viewing guild members never registers accounts or awards points.
 function M.GuildRows(d,guild,displayOnly)
     local directory=(displayOnly and A.Sync and A.Sync.DisplayDirectory(d)) or M.Directory(d) or {}
     local byCharacter,byPlayer={exact={},full={}},playerIndex(d)
@@ -855,8 +876,10 @@ function M.GuildRows(d,guild,displayOnly)
             if a.rankIndex~=b.rankIndex then return a.rankIndex<b.rankIndex end
             return a.character<b.character
         end)
-        row.primary=row.characters[1];row.mainCharacter=M.GuildRole(row.primary.rank)=='main' and row.primary or nil
-        row.rank=row.mainCharacter and row.mainCharacter.rank or 'Main unavailable';row.rankIndex=row.mainCharacter and row.mainCharacter.rankIndex or math.huge;row.alts={}
+        row.primary=row.characters[1]
+        local role,_,order=M.GuildRole(row.primary.rank)
+        row.mainCharacter=role=='main' and row.primary or nil
+        row.rank=row.mainCharacter and row.mainCharacter.rank or 'Main unavailable';row.rankIndex=order or math.huge;row.alts={}
         for _,character in ipairs(row.characters) do if M.GuildRole(character.rank)=='alt' then row.alts[#row.alts+1]=character end end
         rows[#rows+1]=row
     end

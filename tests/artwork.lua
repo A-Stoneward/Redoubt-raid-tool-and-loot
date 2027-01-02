@@ -458,6 +458,13 @@ return function(a)
             click(row)
             assert(not ui.hoverTip:IsShown() and page.detail.card.itemTip~=card.itemTip)
             itemTooltip(page.detail.card)
+            local archived=page.detail.card
+            for _,case in ipairs({{'main',0,'Casual Raider'},{'alt',0,'Alt'},
+                {'main',1,'Newbie'},{'main',5,'Carry'},{'main',2,'Member'}}) do
+                offer.r[1][4],offer.r[1][5]=case[1],case[2]
+                ui.RefreshLootView(archived,offer)
+                assert(archived.rows[1].cells[5]:GetText()==case[3])
+            end
             page.detail:Hide();row:Hide();row.entry=nil
             a.Loot.Sessions,a.Group.Snapshot=sessions,snapshot
         elseif id=='History' then

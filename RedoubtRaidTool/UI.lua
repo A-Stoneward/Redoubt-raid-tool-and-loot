@@ -1482,7 +1482,6 @@ local function buildCompetition(p,width,height)
     local y=rowY+visibleRows*rowHeight+12
     buildActions(p,panel,w,y,h-y-16)
 end
-local ranks={[7]='Guild Master',[6]='Officer',[5]='Carry',[4]='Core Raider',[3]='Raider',[2]='Member',[1]='Newbie',[0]='Alt'}
 local function renderBids(p,o,who,main,confirmed,picking,bidding)
     local bids=A.Loot.DisplayBids(o)
     local me=A.Compat.RosterNameKey(A.Compat.Actor())
@@ -1533,7 +1532,7 @@ local function renderBids(p,o,who,main,confirmed,picking,bidding)
             row.cells[3]:SetText(spec)
             row.cells[4]:SetText(r[3] and fmt(r[3]) or '—')
             if p.archive then
-                row.cells[5]:SetText(r[4]=='waiting' and 'Pending' or r[4]=='alt' and 'Alt' or ranks[r[5]] or '—')
+                row.cells[5]:SetText(r[4]=='waiting' and 'Pending' or A.Model.BidRankName(r[4],r[5]) or '—')
             end
         end
     end
